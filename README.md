@@ -1,11 +1,11 @@
 # x-pack
 
-`x-pack` is a Gas City v2 **mono-pack**: import it, and a city gets a full multi-agent operating setup from one directory. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
+`x-pack` is a Gas City v2 **mono-pack** normalized around Claude Code (`builtin:claude`): import it, and a city gets a full multi-agent operating setup from one directory. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
 
 - persistent coordinator and rig-owner sessions
 - Compound Engineering build, review, docs, and research formulas
 - operational orders, CLI commands, and doctor checks
-- provider hook overlays and skills
+- Claude Code hook overlays and skills
 
 To adopt it in a city, follow [IMPLEMENT.md](IMPLEMENT.md). **Importing the pack turns on background orders that close beads, migrate routing metadata, rewrite Dolt history, and prune containers**, so first get the city owner's approval for the [decisions listed there](IMPLEMENT.md#decisions-that-need-the-human-owners-approval).
 
@@ -110,7 +110,7 @@ Expected semantics:
 - `gc order check` exits `1` when no orders are due (normal).
 - `gc prime --strict <rig>/x.<agent>` emits empty output for suspended rigs (normal).
 
-The isolated suite scans every file under the pack directory, so run it on a clean export (in a checkout used as a rig, materialized `.gc-scripts/`, `.claude/`, `.agents/`, and `.beads/` cause false contract failures):
+The isolated suite scans every file under the pack directory, so run it on a clean export (in a checkout used as a rig, materialized `.gc-scripts/`, `.claude/`, and `.beads/` cause false contract failures):
 
 ```bash
 out=$(mktemp -d) && git archive HEAD | tar -x -C "$out"   # add uncommitted files with cp
