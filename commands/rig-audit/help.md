@@ -1,6 +1,6 @@
 Audit registered rigs for city.toml / .gc/site.toml parity, routes.jsonl
 consistency, external Dolt endpoint parity, materialized provider hook overlays
-(Claude and Antigravity), and broken symlinks.
+(Claude Code), and broken symlinks.
 
 Usage:
   gc <binding> rig-audit [--rig <name>] [--json]
