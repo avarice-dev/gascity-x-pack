@@ -1,9 +1,9 @@
 ## MANDATORY SKILL REQUIREMENT (READ FIRST — DO NOT SKIP)
 
 **Before reviewing anything, you MUST load and read the `repo-docs` skill and its verification/simplification references:**
-1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md` (or `.agents/skills/{{binding_prefix}}repo-docs/SKILL.md`)
-2. `.claude/skills/{{binding_prefix}}repo-docs/references/verification.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/verification.md`)
-3. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/simplification.md` — specifically the **Fact-check** section)
+1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md`
+2. `.claude/skills/{{binding_prefix}}repo-docs/references/verification.md`
+3. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md` (specifically the **Fact-check** section)
 
 ---
 

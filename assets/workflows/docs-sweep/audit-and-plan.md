@@ -1,10 +1,10 @@
 ## MANDATORY SKILL REQUIREMENT (READ FIRST — DO NOT SKIP)
 
 **Before auditing or planning anything, you MUST load and read the `repo-docs` skill and all of its reference files:**
-1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md` (or `.agents/skills/{{binding_prefix}}repo-docs/SKILL.md`)
-2. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/simplification.md`)
-3. `.claude/skills/{{binding_prefix}}repo-docs/references/terminology.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/terminology.md`)
-4. `.claude/skills/{{binding_prefix}}repo-docs/references/verification.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/verification.md`)
+1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md`
+2. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md`
+3. `.claude/skills/{{binding_prefix}}repo-docs/references/terminology.md`
+4. `.claude/skills/{{binding_prefix}}repo-docs/references/verification.md`
 
 Follow the `repo-docs` skill strictly. **Unless the target bead in `inventory.md` explicitly requests a specific layout change or new file (in which case set `allow_new_files: true` on that edit unit), do NOT reorganize the repository's existing documentation layout** (e.g., `README.md`, `architecture/`, module `README.md`s, `docs/`, `docs/evidence/`, `docs/archive/`) or create unsolicited folders/frameworks.
 

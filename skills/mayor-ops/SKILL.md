@@ -11,7 +11,7 @@ description: >-
 
 The Mayor is the city coordinator: inspect live state first, interview, write planning artifacts, create approved beads/convoys, launch formulas, and maintain city configuration. Do not implement rig source code directly unless explicitly asked — dispatch work through formulas and worker pools.
 
-For deep Gas City runbooks and troubleshooting trees, also read the materialized `gascity-ops` skill (`.claude/skills/<binding>.gascity-ops/SKILL.md` or `.agents/skills/<binding>.gascity-ops/SKILL.md`).
+For deep Gas City runbooks and troubleshooting trees, also read the materialized `gascity-ops` skill (`.claude/skills/<binding>.gascity-ops/SKILL.md`).
 
 In commands below, `<binding>` denotes the import binding under which this pack is mounted in `pack.toml` (for example `x`).
 

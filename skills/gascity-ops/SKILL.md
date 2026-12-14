@@ -27,7 +27,7 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 | `<pack>/commands/<name>/` | Pack CLI commands (`gc <binding> --help`) | `command.toml` + `help.md` + executable `run.sh` supporting `--help`, `--json`, exit `0`/`1`/`2`. |
 | `<pack>/doctor/<name>/` | Custom `gc doctor` checks | `doctor.toml` + executable `run.sh` with exit `0`=PASS, `1`=WARN, `2`=FAIL (line 1 summary, line 2 hint). |
 | `<pack>/template-fragments/` | Reusable Go prompt fragments | Invoked via `{{ template "<name>" . }}`; verify rendering with `gc prime --strict <agent>`. |
-| `<pack>/skills/` | Pack-projected skills | Materialized natively by `gc` into provider skill sinks (`.claude/skills/`, `.agents/skills/`, etc.) on supervisor ticks and worktree `PreStart`. Do not manually symlink skills into rigs. |
+| `<pack>/skills/` | Pack-projected skills | Materialized natively by `gc` into `.claude/skills/` on supervisor ticks and worktree `PreStart`. Do not manually symlink skills into rigs. |
 
 ### Non-Negotiable Invariants
 - **External Dolt (`NativeDoltStore`):** Inspect live host, port, data dir, and health via `gc <binding> dolt-status --json` and `city.toml` `[dolt]`. Rigs inherit `[dolt]` from `city.toml`.

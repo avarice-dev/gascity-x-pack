@@ -1,9 +1,9 @@
 ## MANDATORY SKILL REQUIREMENT (READ FIRST — DO NOT SKIP)
 
 **Before reviewing anything, you MUST load and read the `repo-docs` skill and its simplification/terminology references:**
-1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md` (or `.agents/skills/{{binding_prefix}}repo-docs/SKILL.md`)
-2. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/simplification.md` — specifically the **Loss-check** section)
-3. `.claude/skills/{{binding_prefix}}repo-docs/references/terminology.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/terminology.md`)
+1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md`
+2. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md` (specifically the **Loss-check** section)
+3. `.claude/skills/{{binding_prefix}}repo-docs/references/terminology.md`
 
 ---
 

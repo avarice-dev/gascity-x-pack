@@ -1,10 +1,10 @@
 ## MANDATORY SKILL REQUIREMENT (READ FIRST — DO NOT SKIP)
 
 **Before reading or editing any documentation file, you MUST load and read the `repo-docs` skill and ALL THREE of its reference files:**
-1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md` (or `.agents/skills/{{binding_prefix}}repo-docs/SKILL.md`)
-2. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/simplification.md`)
-3. `.claude/skills/{{binding_prefix}}repo-docs/references/terminology.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/terminology.md`)
-4. `.claude/skills/{{binding_prefix}}repo-docs/references/verification.md` (or `.agents/skills/{{binding_prefix}}repo-docs/references/verification.md`)
+1. `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md`
+2. `.claude/skills/{{binding_prefix}}repo-docs/references/simplification.md`
+3. `.claude/skills/{{binding_prefix}}repo-docs/references/terminology.md`
+4. `.claude/skills/{{binding_prefix}}repo-docs/references/verification.md`
 
 **Do NOT start editing until you have read these files.** Follow `repo-docs` strictly:
 - Preserve the repository's existing documentation layout unless your edit unit's `Planned Moves` explicitly specifies a new or split file requested by the sweep plan (for newly created files, record `before: 0` in `word_counts`).

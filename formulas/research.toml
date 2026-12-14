@@ -140,7 +140,7 @@ timeout = "5m"
 
 [[steps]]
 id = "light-verify"
-title = "Cross-provider fact-check and citation verification (light)"
+title = "Fact-check and citation verification (light)"
 needs = ["light-synthesize"]
 condition = "{{depth}} == light"
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.research.schema" = "research.review.v1", "gc.research.artifact_file" = "review-light.md", "gc.research.review_stage" = "light-verify", "gc.research.require_approved" = "true", "gc.research.also_validate_dossier" = "true" }

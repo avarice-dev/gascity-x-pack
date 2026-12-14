@@ -4,7 +4,7 @@ Repository-wide or scoped documentation sweep workflow.
 Audits repository documentation against the codebase and the `repo-docs` skill
 house style, plans focused edit batches of at most 1-2 doc files per worker,
 applies each batch in an isolated worker session and git worktree, integrates
-the commits onto a review branch, runs parallel cross-provider adversarial
+the commits onto a review branch, runs parallel adversarial
 fact-checking and loss/style checking, synthesizes findings, fixes blocking
 issues, and optionally pushes the sweep branch when `push=true`.
 """

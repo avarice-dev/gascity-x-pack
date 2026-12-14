@@ -41,7 +41,7 @@ Prompt rendering (`renderPrompt` / `buildTemplateData` in `cmd/gc/prompt.go`) us
 | `{{.AssignedReadyQuery}}` | Command to find pre-assigned ready work | From `Agent.EffectiveAssignedReadyQuery`. |
 | `{{.RoutedPoolQuery}}` | Command to find unassigned routed pool work | From `Agent.EffectiveRoutedPoolQuery`. |
 | `{{.SlingQuery}}` | Command template to route work to this agent | From `Agent.EffectiveSlingQuery`. |
-| `{{.ProviderKey}}` | Resolved provider name (e.g. `claude`, `codex`) | Branching on provider in prompts or template selection. |
+| `{{.ProviderKey}}` | Resolved provider name (e.g. `claude`) | Branching on provider in prompts or template selection. |
 | `{{.ProviderDisplayName}}` | Human-readable provider name (e.g. `Claude Code`) | Display representation. |
 | `{{.InstructionsFile}}` | Project instructions filename (e.g. `CLAUDE.md`, `AGENTS.md`) | Provider-aware instruction fallback. |
 | `{{.ConfigDir}}` | `Agent.SourceDir` if set, else city root | For imported-pack agents this is the declaring pack root (not `agents/<name>/`); for included city fragments it is the fragment's directory (`fragDir`). Use for declaring-pack assets (e.g. `{{.ConfigDir}}/skills/...`). |
