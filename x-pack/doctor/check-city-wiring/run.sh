@@ -39,11 +39,6 @@ for a in agents_cfg:
     if n:
         agent_by_name.setdefault(n, []).append(a)
 
-imports = set()
-pack_toml = city_dir / "pack.toml"
-if pack_toml.is_file():
-    imports.update((tomllib.loads(pack_toml.read_text()).get("imports") or {}).keys())
-
 def rel_label(p: Path) -> str:
     pr = p.resolve()
     cd = city_dir.resolve()

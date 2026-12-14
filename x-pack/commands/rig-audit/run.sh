@@ -216,22 +216,19 @@ for rname in all_names:
         if kv.get("gc.endpoint_origin") != "inherited_city" or kv.get("gc.endpoint_status") != "verified":
             issues.append(f"config.yaml endpoint parity drift (origin={kv.get('gc.endpoint_origin')}, status={kv.get('gc.endpoint_status')})")
 
-        # Existing materialized overlay JSON validity & hook-subset parity
-        for rel_overlay, src_obj, subset_fn in (
-            (".claude/settings.json", src_claude, claude_subset_ok),
-        ):
-            mat_path = rpath / rel_overlay
-            if mat_path.is_file():
-                try:
-                    data = json.loads(mat_path.read_text())
-                    if not isinstance(data, dict):
-                        issues.append(f"{rel_overlay}: top-level JSON must be an object")
-                    elif src_obj is not None:
-                        ok_sub, msg_sub = subset_fn(src_obj, mat_path)
-                        if not ok_sub:
-                            issues.append(f"{rel_overlay}: {msg_sub}")
-                except Exception as e:
-                    issues.append(f"{rel_overlay}: invalid JSON: {e}")
+        # Existing materialized Claude overlay JSON validity & hook-subset parity
+        mat_path = rpath / ".claude/settings.json"
+        if mat_path.is_file():
+            try:
+                data = json.loads(mat_path.read_text())
+                if not isinstance(data, dict):
+                    issues.append(".claude/settings.json: top-level JSON must be an object")
+                elif src_claude is not None:
+                    ok_sub, msg_sub = claude_subset_ok(src_claude, mat_path)
+                    if not ok_sub:
+                        issues.append(f".claude/settings.json: {msg_sub}")
+            except Exception as e:
+                issues.append(f".claude/settings.json: invalid JSON: {e}")
 
         # Broken symlinks
         broken = []

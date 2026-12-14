@@ -72,7 +72,7 @@ except FileNotFoundError:
 except subprocess.TimeoutExpired:
     fails.append("Docker daemon unreachable: docker info timed out after 10s")
 
-# 3. Collect rigs from .gc/site.toml
+# 2. Collect rigs from .gc/site.toml
 rigs = []
 site_toml = city_dir / ".gc" / "site.toml"
 if site_toml.is_file():
@@ -102,7 +102,7 @@ for rname, rpath in rigs:
                 fails.append(f"rig {rname}: legacy GT_ROOT present in .beads/.env")
                 break
 
-# 4. Dolt SQL checks (closed-bead worktrees -> WARN; open workflow routed_to this pack's pools -> FAIL)
+# 3. Dolt SQL checks (closed-bead worktrees -> WARN; open workflow routed_to this pack's pools -> FAIL)
 def dolt_sql(db: str, query: str):
     cmd = [
         "dolt", "--host", host, "--port", port,

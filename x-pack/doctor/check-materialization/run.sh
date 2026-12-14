@@ -86,7 +86,7 @@ if (city_dir / ".git").exists():
 
 # 4. No manual cp/ln -s of overlays or skills inside city/pack scripts
 manual_cp_re = re.compile(
-    r"(?:^|[;&|]\s*)(?:cp|install)\s+[^\n]*(?:x-pack/overlay/|\.claude/settings\.json)"
+    r"(?:^|[;&|]\s*)(?:cp|install)\s+[^\n]*(?:x-pack(?:-multi)?/overlay/|\.claude/settings\.json)"
 )
 manual_ln_re = re.compile(
     r"(?:^|[;&|]\s*)ln\s+[^\n]*\.claude/skills"
@@ -285,7 +285,7 @@ except (OSError, subprocess.SubprocessError, KeyError, TypeError, RuntimeError, 
 
 if fails:
     print(f"Materialization check failed ({len(fails)} issue(s)): " + "; ".join(fails))
-    print("Keep sources under x-pack/overlay/ (never .gc/) and skills/, remove manual rig skill symlinks/copy scripts, and let gc materialize natively.")
+    print("Keep sources under x-pack(?:-multi)?/overlay/ (never .gc/) and skills/, remove manual rig skill symlinks/copy scripts, and let gc materialize natively.")
     sys.exit(2)
 
 if warns:

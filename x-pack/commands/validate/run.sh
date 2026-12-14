@@ -119,7 +119,7 @@ else:
     err = (r.stderr or r.stdout).strip()
     record("config-validate", "fail", err[:600], r.returncode)
 
-# 2. Shebang-aware syntax check across scripts (assets/, x-pack/assets/, commands/, doctor/)
+# 2. Shebang-aware syntax check across scripts (assets/scripts, commands, doctor, overlay/.gc-scripts)
 syntax_fails = []
 shell_scripts = []
 for sub in ("assets/scripts", "commands", "doctor", "overlay/.gc-scripts"):

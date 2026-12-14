@@ -126,19 +126,50 @@ def iter_hook_commands(data, provider: str):
 def check_hook_commands(data, provider: str, label: str):
     src_gc_scripts = pack_dir / "overlay" / ".gc-scripts"
     for loc, cmd in iter_hook_commands(data, provider):
-        if "guard-city-changes.sh" in cmd:
-            fails.append(f"{label} ({loc}): references removed guard-city-changes.sh")
-            continue
         for match in gc_script_ref_re.finditer(cmd):
             rel_script = match.group(1).rstrip("\"'")
             if src_gc_scripts.is_dir() and not (src_gc_scripts / rel_script).is_file():
                 fails.append(f"{label} ({loc}): references missing .gc-scripts/{rel_script}")
+
+def check_required_claude_hooks(data, label: str):
+    if not isinstance(data, dict):
+        return
+    hooks = data.get("hooks") or {}
+    for ev in ("SessionStart", "PreCompact", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"):
+        if not isinstance(hooks.get(ev), list) or not hooks.get(ev):
+            fails.append(f"{label}: missing required Claude hook event {ev}")
+    cmds_by_ev = {}
+    for ev, cmd in iter_hook_commands(data, "claude"):
+        cmds_by_ev.setdefault(ev, []).append(cmd)
+    for ev, needle in (
+        ("PreToolUse", "guard-bd-close.sh"),
+        ("PostToolUse", "reset-stop-counter.sh"),
+        ("Stop", "guard-unclosed-bead.sh"),
+    ):
+        if not any(needle in c for c in cmds_by_ev.get(ev, [])):
+            fails.append(f"{label}: {ev} missing required hook script {needle}")
+
+def check_required_agy_hooks(data, label: str):
+    if not isinstance(data, dict):
+        return
+    for gname in (
+        "gascity-prime",
+        "gascity-nudge-drain",
+        "gascity-mail-check",
+        "gascity-guard-bd-close",
+        "gascity-reset-stop-counter",
+        "gascity-guard-unclosed-bead",
+    ):
+        if not isinstance(data.get(gname), dict) or not data.get(gname):
+            fails.append(f"{label}: missing required Antigravity hook group {gname!r}")
 
 c_src = load_json(src_claude, "source claude overlay")
 a_src = load_json(src_agy, "source antigravity overlay")
 check_agy_schema(a_src, "source antigravity overlay")
 check_hook_commands(c_src, "claude", "source claude overlay")
 check_hook_commands(a_src, "antigravity", "source antigravity overlay")
+check_required_claude_hooks(c_src, "source claude overlay")
+check_required_agy_hooks(a_src, "source antigravity overlay")
 
 # Check materialized city & rig overlays (skip city materialized check only if running inside scratch without .claude/.agents)
 is_live = (city_dir / ".claude").is_dir() or (city_dir / ".agents").is_dir()
@@ -163,8 +194,8 @@ if is_live:
             check_agy_subset(a_src, a_mat, f"{label} .agents/hooks.json")
             check_hook_commands(a_mat, "antigravity", f"{label} .agents/hooks.json")
 
-# Check scripts in pack assets/scripts
-script_dirs = [pack_dir / "assets" / "scripts"]
+# Check scripts in pack assets/scripts and overlay/.gc-scripts
+script_dirs = [pack_dir / "assets" / "scripts", pack_dir / "overlay" / ".gc-scripts"]
 checked = 0
 for sdir in script_dirs:
     if not sdir.is_dir():

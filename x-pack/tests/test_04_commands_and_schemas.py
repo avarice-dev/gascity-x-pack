@@ -569,8 +569,7 @@ class ValidatePackTestsWiring(CommandCase):
 
     def stub_pack(self, exit_code: int) -> Path:
         pack = self.mock.root / "pack"
-        for rel in ("claude/.claude/settings.json",):
-            self.write(pack / "overlay" / "per-provider" / rel, "{}")
+        self.write(pack / "overlay" / "per-provider" / "claude/.claude/settings.json", "{}")
         self.write(pack / "tests" / "run.py", (
             "import sys\n"
             f"print('- stub finding' if {exit_code} else 'OK ' + ' '.join(sys.argv[1:]), file=sys.stderr)\n"
