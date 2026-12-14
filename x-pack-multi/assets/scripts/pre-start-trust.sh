@@ -3,14 +3,13 @@
 # agents do not stall on workspace trust dialogs in new rigs or worktrees.
 #
 # Every entry is keyed strictly to GC_DIR and only the provider named by
-# GC_PROVIDER (claude, codex or antigravity) is touched; an existing Codex
-# trust_level (including "untrusted") is never changed. Set
+# GC_PROVIDER (claude or antigravity) is touched. Set
 # GC_AUTO_TRUST_PROVIDERS=0 (e.g. in city.toml [workspace.env]) to opt out.
 set -eu
 
 [ "${GC_AUTO_TRUST_PROVIDERS:-1}" != "0" ] || exit 0
 case "${GC_PROVIDER:-}" in
-  claude|codex|antigravity) PROVIDER="$GC_PROVIDER" ;;
+  claude|antigravity) PROVIDER="$GC_PROVIDER" ;;
   *) exit 0 ;;
 esac
 
@@ -80,91 +79,5 @@ if [ "$PROVIDER" = antigravity ] && [ -d "$AGY_DIR" ]; then
     chmod 600 "$tmp" && mv "$tmp" "$AGY_CFG"
   else
     rm -f "$tmp"
-  fi
-fi
-
-# 3. Codex CLI (${CODEX_HOME:-~/.codex}/config.toml project trust — in-place update + TOML parse validation)
-CODEX_DIR="${CODEX_HOME:-${HOME}/.codex}"
-CODEX_CFG="${CODEX_DIR}/config.toml"
-if [ "$PROVIDER" = codex ] && [ -d "$CODEX_DIR" ]; then
-  if ! PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CODEX_CFG" "$DIR" <<'PY'
-import os
-import re
-import sys
-import tempfile
-import tomllib
-from pathlib import Path
-
-cfg_path = Path(sys.argv[1])
-target_dir = sys.argv[2]
-text = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
-try:
-    parsed = tomllib.loads(text) if text.strip() else {}
-except Exception:
-    sys.exit(0)
-
-projects = parsed.get("projects") or {}
-existing_entry = projects.get(target_dir) if isinstance(projects, dict) else None
-# Any recorded decision, including "untrusted", belongs to the user.
-if isinstance(existing_entry, dict) and "trust_level" in existing_entry:
-    sys.exit(0)
-
-escaped = target_dir.replace("\\", "\\\\").replace('"', '\\"')
-lines = text.splitlines(keepends=True)
-
-# Find an existing [projects."<target_dir>"] or [projects.'<target_dir>'] table header.
-header_idx = None
-table_re = re.compile(r"^\s*\[(.+)\]\s*(?:#.*)?$")
-for idx, line in enumerate(lines):
-    m = table_re.match(line)
-    if not m:
-        continue
-    # Parse just this header via tomllib to match exact TOML key semantics.
-    try:
-        hdr_parsed = tomllib.loads(f"[{m.group(1)}]\n")
-    except Exception:
-        continue
-    hdr_projects = hdr_parsed.get("projects")
-    if isinstance(hdr_projects, dict) and list(hdr_projects.keys()) == [target_dir]:
-        header_idx = idx
-        break
-
-if header_idx is not None:
-    # The table has no trust_level yet, so add one right after its header.
-    if not lines[header_idx].endswith("\n"):
-        lines[header_idx] += "\n"
-    lines.insert(header_idx + 1, 'trust_level = "trusted"\n')
-    new_text = "".join(lines)
-elif isinstance(existing_entry, dict):
-    # Table exists via dotted/inline syntax we shouldn't duplicate; refuse to corrupt TOML.
-    sys.exit(0)
-else:
-    sep = "" if (not text or text.endswith("\n")) else "\n"
-    block = f'{sep}\n[projects."{escaped}"]\ntrust_level = "trusted"\n'
-    new_text = text + block
-
-# Parse-validate resulting TOML before atomic replacement.
-try:
-    validated = tomllib.loads(new_text)
-    if validated.get("projects", {}).get(target_dir, {}).get("trust_level") != "trusted":
-        sys.exit(0)
-except Exception:
-    sys.exit(0)
-
-fd, tmp = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=".config.toml.", suffix=".tmp")
-try:
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(new_text)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, cfg_path)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
-PY
-  then
-    echo "pre-start-trust: warning: failed updating Codex trust in $CODEX_CFG" >&2
   fi
 fi
