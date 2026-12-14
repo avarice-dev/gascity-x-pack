@@ -306,7 +306,7 @@ if backup_dir_raw:
         dest_root = abs_dir / ts
         try:
             dest_root.mkdir(parents=True, exist_ok=True)
-            # Test writability for agents user (gascity-dolt.service runs as agents)
+            # Test writability for the Dolt service user
             probe = dest_root / ".write-probe"
             probe.write_text("ok")
             probe.unlink()

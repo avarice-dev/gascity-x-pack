@@ -128,7 +128,6 @@ if local_agents_dir.is_dir():
 # 3. Scan prompts and workflows for YAML frontmatter (line 1 only in x-pack/agents/) & banned drift tokens
 banned_tokens = [
     "gc bd mol current",
-    "AI-CellHack2",
     "Superpowers",
     "$CLAIMED_BEAD_ID",
     "$CLAIMED_ROOT_BEAD_ID",

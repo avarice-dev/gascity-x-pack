@@ -10,7 +10,7 @@ Agents in this Gas City workspace follow a **pragmatic split**: Python runs thro
 ## Execution Policy Split
 
 ### Allowed Directly on the Host
-- Orchestration and basic utilities: `git`, `gc`, `bd`, `docker`, `jq`, `herdr`, `uv`, `buck2`, standard POSIX shell utilities.
+- Orchestration and basic utilities: `git`, `gc`, `bd`, `docker`, `jq`, `herdr`, `uv`, standard POSIX shell utilities.
 - **Python via `uv run`:** `uv` manages the interpreter and environment itself, so do not hand-roll `.venv*`.
   - *uv projects* (`pyproject.toml` with `uv.lock` or `[tool.uv]`): `uv run python …` (pass `--project <repo-root>` when the current directory isn't the repo).
   - *Other repos*, including ones whose `pyproject.toml` only configures linters or another package manager: follow the repo's `AGENTS.md`. Do not add `uv.lock` or `[tool.uv]` unasked.

@@ -1,5 +1,5 @@
 # Watchdog over the external Dolt SQL server. The bd pack's dolt-health
-# order misclassifies our loopback external server as a gc-managed local
+# order misclassifies a loopback external server as a gc-managed local
 # runtime and reports databases=[]; gc <binding> dolt-status direct-connects via
 # city.toml [dolt] and reports real reachability, per-database bead counts,
 # and city/rig endpoint parity. A non-zero exit (any issue) fails the order.
