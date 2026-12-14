@@ -24,7 +24,7 @@ All of these apply once the pack is imported. Get an explicit yes for each, or o
 
 - **Gas City** (`gc >= 1.5.1`) with formula compiler `>= 2.0.0`, initialized with `gc init` (includes built-in `core` and `bd` packs)
 - **Host tools:** `bash >= 4`, GNU `date` and `sha256sum`, `git`, `bd`, `dolt`, `jq`, `uv` (Python `>= 3.11`), and rootless Docker (`DOCKER_HOST`) for containerized builds/tests
-- **Provider:** `claude` (`builtin:claude`) configured in `city.toml` (all 32 default `agents/*/agent.toml` definitions target `claude`; custom `builtin:claude` aliases can be wired per role via `[[patches.agent]]`)
+- **Provider:** `claude` (`builtin:claude`) configured in `city.toml` (all 32 default `agents/*/agent.toml` definitions target `claude`)
 - **Session provider:** `herdr` (required for `herdr-recover` and `herdr-enter-recovery`)
 - **Linters:** `shellcheck` and `ruff` for full `gc x validate` ([setup](#shell-and-python-linters))
 
@@ -91,16 +91,13 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 | Provider | Native hooks | Pack worker guards (`PreToolUse`/`Stop`) | Skill sink | `pre-start-trust.sh` | Notes |
 |---|---|---|---|---|---|
 | `claude` (`builtin:claude`) | Yes | **Yes** (`overlay/per-provider/claude/.claude/settings.json`) | `.claude/skills/` | Exact match (`CLAUDE_CONFIG_DIR` or `~/.claude.json`) | Overlay also sets `enableAllProjectMcpServers`, `skipDangerousModePermissionPrompt`, and 1M auto-compact window |
-| Custom `builtin:claude` aliases (e.g. `claude-custom`) | Inherited from `base` | Inherited from `base` | Inherited from `base` | **Skipped** (exact `claude` provider name only) | Set `base = "builtin:claude"` in `city.toml` and `install_agent_hooks = ["claude"]` |
 
-All 32 shipped `agents/*/agent.toml` files target `provider = "claude"` with opinionated Claude model pins (some roles like `run-operator` set `effort` only and inherit `model` from the provider's `option_defaults`). To use different Claude models or a custom `builtin:claude` alias, either edit `agents/*/agent.toml` directly in your local copy or override per role in `city.toml` via `[[patches.agent]]`:
+All 32 shipped `agents/*/agent.toml` files target `provider = "claude"` (`builtin:claude`) with opinionated Claude model pins (some roles like `run-operator` set `effort` only and inherit `model` from the provider's `option_defaults`). To use different Claude models or effort levels, either edit `agents/*/agent.toml` directly in your local copy or override per role in `city.toml` via `[[patches.agent]]`:
 
 ```toml
 [[patches.agent]]
 rig = "*"
 name = "x.run-operator"
-provider = "claude-custom"
-install_agent_hooks = ["claude"]
 
 [patches.agent.option_defaults]
 model = "claude-sonnet-5-5"

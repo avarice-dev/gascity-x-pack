@@ -1322,8 +1322,8 @@ class TrustProvisioning(MockCase):
         self.assertEqual(self.configs(), set())
         self.assertFalse(uncreated.exists())
 
-    def test_unknown_provider_alias_is_a_no_op(self):
-        self.provision("claude-custom")
+    def test_unknown_provider_is_a_no_op(self):
+        self.provision("unknown-provider")
         self.assertEqual(self.configs(), set())
 
     def test_claude_writes_claude_config_only(self):
