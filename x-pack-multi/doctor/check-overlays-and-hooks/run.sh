@@ -18,7 +18,6 @@ city_dir = Path(sys.argv[1])
 pack_dir = Path(os.environ.get("PACK_DIR", str(city_dir)))
 fails = []
 warns = []
-codex_summary = ""
 
 src_claude = pack_dir / "overlay" / "per-provider" / "claude" / ".claude" / "settings.json"
 src_agy = pack_dir / "overlay" / "per-provider" / "antigravity" / ".agents" / "hooks.json"
@@ -32,13 +31,6 @@ def load_json(path: Path, label: str):
     except Exception as e:
         fails.append(f"invalid JSON in {label}: {e}")
         return None
-
-def check_claude_json(data, label: str):
-    if data is None:
-        return
-    raw = json.dumps(data)
-    if "--hook-format codex" in raw:
-        fails.append(f"{label} uses --hook-format codex (expected claude)")
 
 def check_agy_schema(data, label: str):
     if data is None:
@@ -144,12 +136,9 @@ def check_hook_commands(data, provider: str, label: str):
 
 c_src = load_json(src_claude, "source claude overlay")
 a_src = load_json(src_agy, "source antigravity overlay")
-check_claude_json(c_src, "source claude overlay")
 check_agy_schema(a_src, "source antigravity overlay")
 check_hook_commands(c_src, "claude", "source claude overlay")
 check_hook_commands(a_src, "antigravity", "source antigravity overlay")
-
-codex_summary = ""
 
 # Check materialized city & rig overlays (skip city materialized check only if running inside scratch without .claude/.agents)
 is_live = (city_dir / ".claude").is_dir() or (city_dir / ".agents").is_dir()
@@ -166,7 +155,6 @@ if is_live:
         a_path = root / ".agents" / "hooks.json"
         if c_path.is_file():
             c_mat = load_json(c_path, f"{label} .claude/settings.json")
-            check_claude_json(c_mat, f"{label} .claude/settings.json")
             check_claude_subset(c_src, c_mat, f"{label} .claude/settings.json")
             check_hook_commands(c_mat, "claude", f"{label} .claude/settings.json")
         if a_path.is_file():
@@ -174,13 +162,6 @@ if is_live:
             check_agy_schema(a_mat, f"{label} .agents/hooks.json")
             check_agy_subset(a_src, a_mat, f"{label} .agents/hooks.json")
             check_hook_commands(a_mat, "antigravity", f"{label} .agents/hooks.json")
-        codex_path = root / ".codex" / "hooks.json"
-        if codex_path.is_file():
-            codex_mat = load_json(codex_path, f"{label} .codex/hooks.json")
-            if isinstance(codex_mat, dict):
-                check_hook_commands(codex_mat, "codex", f"{label} .codex/hooks.json")
-            elif codex_mat is not None:
-                fails.append(f"{label} .codex/hooks.json: top-level JSON must be an object")
 
 # Check scripts in pack assets/scripts
 script_dirs = [pack_dir / "assets" / "scripts"]
@@ -217,11 +198,9 @@ if fails:
     sys.exit(2)
 
 summary = f"Provider hook configuration, overlays, and {checked} scripts OK"
-if codex_summary:
-    summary += f". {codex_summary}"
 if warns:
     print(f"{summary}. " + "; ".join(warns))
-    print("gc materializes overlays natively on next session start/reconcile (do not manually cp into rigs); for Codex, review /hooks.")
+    print("gc materializes overlays natively on next session start/reconcile (do not manually cp into rigs).")
     sys.exit(10)
 print(summary)
 PY

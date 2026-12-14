@@ -1,11 +1,14 @@
-# x-pack
+# x-pack-multi
 
-`x-pack` is a Gas City v2 **mono-pack**: import it, and a city gets a full multi-agent operating setup from one directory. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
+`x-pack-multi` is a Gas City v2 **mono-pack** configured for stock **Claude Code (`builtin:claude`) + Antigravity (`builtin:antigravity`)**: import it, and a city gets a full multi-agent operating setup from one directory. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
 
 - persistent coordinator and rig-owner sessions
 - Compound Engineering build, review, docs, and research formulas
 - operational orders, CLI commands, and doctor checks
-- provider hook overlays and skills
+- dual-provider (`claude` + `antigravity`) hook overlays and skills
+
+> [!NOTE]
+> **Provider assignments are swappable:** The 32 shipped `agents/*/agent.toml` roles split across `claude` (21) and `antigravity` (11) as a starting default, **not** because any role is required to stay pinned to a particular provider. You can freely swap any agent between `claude` and `antigravity` (matching `install_agent_hooks` and `option_defaults.model`) by editing `agents/*/agent.toml` or overriding it in `city.toml` via `[[patches.agent]]`. For a pure Claude Code pack, use `../x-pack` instead.
 
 To adopt it in a city, follow [IMPLEMENT.md](IMPLEMENT.md). **Importing the pack turns on background orders that close beads, migrate routing metadata, rewrite Dolt history, and prune containers**, so first get the city owner's approval for the [decisions listed there](IMPLEMENT.md#decisions-that-need-the-human-owners-approval).
 

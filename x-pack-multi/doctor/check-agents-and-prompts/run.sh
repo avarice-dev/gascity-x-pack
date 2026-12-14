@@ -41,30 +41,12 @@ agents = cfg.get("Agents") or []
 
 name_re = re.compile(r"^[a-z][a-z0-9_-]{0,17}$")
 claude_model_re = re.compile(r"^claude-[0-9a-zA-Z._-]+$")
-codex_model_re = re.compile(r"^gpt-[0-9a-zA-Z._-]+$")
 agy_model_re = re.compile(r"^gemini-[0-9a-zA-Z._-]+$")
 valid_efforts = {"low", "medium", "high"}
 hook_map = {
     "claude": "claude",
-    "codex": "codex",
     "antigravity": "antigravity",
 }
-custom_claude_providers = set()
-city_toml_path = city_dir / "city.toml"
-if city_toml_path.is_file():
-    try:
-        ct_data = tomllib.loads(city_toml_path.read_text(encoding="utf-8"))
-        for pname, pcfg in (ct_data.get("providers") or {}).items():
-            if not isinstance(pcfg, dict):
-                continue
-            base = str(pcfg.get("base") or "").strip()
-            base_leaf = base.removeprefix("builtin:")
-            if base_leaf in hook_map and pname not in hook_map:
-                hook_map[pname] = hook_map[base_leaf]
-                if base_leaf == "claude":
-                    custom_claude_providers.add(pname)
-    except (OSError, tomllib.TOMLDecodeError):
-        pass
 
 local_agents_dir = pack_dir / "agents"
 pack_agent_names = {
@@ -100,21 +82,16 @@ for a in agents:
     if expected_hook and expected_hook not in hooks:
         fails.append(f"agent {name!r} (provider={prov}) missing install_agent_hooks={expected_hook!r}")
 
-    if prov in custom_claude_providers:
-        # Custom Claude-based provider aliases may supply their own model via provider env.
-        pass
-    elif prov == "claude":
+    if prov == "claude":
         model = opt.get("model") or ""
         if model and not claude_model_re.match(model):
             fails.append(f"agent {name!r} (claude) model {model!r} is not a valid claude-* model")
-    elif prov == "codex":
-        model = opt.get("model") or ""
-        if model and not codex_model_re.match(model):
-            fails.append(f"agent {name!r} (codex) model {model!r} is not a valid gpt-* model")
     elif prov == "antigravity":
         model = opt.get("model") or ""
         if model and not agy_model_re.match(model):
             fails.append(f"agent {name!r} (antigravity) model {model!r} is not a valid gemini-* model")
+    else:
+        fails.append(f"agent {name!r} uses unsupported provider {prov!r} (expected 'claude' or 'antigravity')")
 
     effort = opt.get("effort") or ""
     if effort and effort not in valid_efforts:

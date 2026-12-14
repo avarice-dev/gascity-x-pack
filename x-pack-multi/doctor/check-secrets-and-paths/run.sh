@@ -42,7 +42,6 @@ scan_targets = [
     city_dir / "pack.toml",
     city_dir / "agents",
     pack_dir,
-    city_dir / ".codex",
     city_dir / "ui",
 ]
 skip_dirs = {".git", ".gc", ".beads", "plans", "node_modules", "__pycache__"}

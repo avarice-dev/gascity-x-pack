@@ -182,7 +182,7 @@ class PackManifests(unittest.TestCase):
         for path in sorted((PACK_DIR / "agents").glob("*/agent.toml")):
             with self.subTest(agent=path.parent.name):
                 provider = tomllib.loads(path.read_text()).get("provider")
-                self.assertIn(provider, ("claude", "codex", "antigravity"))
+                self.assertIn(provider, ("claude", "antigravity"))
 
 
 class ApproveReview(CommandCase):

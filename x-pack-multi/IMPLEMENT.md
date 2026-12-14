@@ -1,10 +1,10 @@
-# Implementing x-pack in a city
+# Implementing x-pack-multi in a city
 
-This guide covers adopting `x-pack` in a Gas City: what the owner must approve, first-run setup, provider/Dolt compatibility, and operational caveats. For a catalog of what the pack ships, see [README.md](README.md).
+This guide covers adopting `x-pack-multi` in a Gas City: what the owner must approve, first-run setup, provider/Dolt compatibility, and operational caveats. For a catalog of what the pack ships, see [README.md](README.md).
 
 ## Decisions that need the human owner's approval
 
-All of these apply once the pack is imported, except the Codex flag, which you add yourself. Get an explicit yes for each, or opt out before starting the city. "Skip" means adding the order name to `[orders] skip` in `city.toml` ([example](#dedicated-external-dolt-server)).
+All of these apply once the pack is imported. Get an explicit yes for each, or opt out before starting the city. "Skip" means adding the order name to `[orders] skip` in `city.toml` ([example](#dedicated-external-dolt-server)).
 
 | Setting | Default | Effect | How to opt out |
 |---|---|---|---|
@@ -15,17 +15,16 @@ All of these apply once the pack is imported, except the Codex flag, which you a
 | `notify-mayor-on-human-mail`, `-on-workflow-close`, `-on-stalled-bead` | On: `mail.sent`, `bead.closed`, cooldown 10m | Event-driven orders (`human-mail`, `workflow-close`) replay city events and forward best-effort alerts (failed sends queue and retry on the next matching event; `human-mail` forwards a ~500-char preview + `gc mail read <id>`). `stalled-bead` polls active non-HQ rigs, sessions, and logs | Skip each order |
 | `rig-owner-triage` | On, cooldown 3h | Nudges active/asleep rig-owners on non-suspended rigs to survey, which spends model tokens | Skip the order |
 | `herdr-enter-recovery` | On, `session.woke` | Runs `herdr-recover --apply`: sends Enter to stalled Herdr startup prompts (bypassing the manual 15s marker-age gate; still requires an idle pane) and deletes qualifying orphaned markers | Skip the order |
-| `pre-start-trust.sh` | On, every agent start | Marks `$GC_DIR` as trusted for `$GC_PROVIDER` (`claude`, `codex`, `antigravity`); preserves explicit Codex `untrusted` decisions | Set `GC_AUTO_TRUST_PROVIDERS=0` (exits before creating any dirs) |
+| `pre-start-trust.sh` | On, every agent start | Marks `$GC_DIR` as trusted for `$GC_PROVIDER` (`claude` or `antigravity`) | Set `GC_AUTO_TRUST_PROVIDERS=0` (exits before creating any dirs) |
 | Claude overlay (`skipDangerousModePermissionPrompt`, `enableAllProjectMcpServers`) | Both `true` | Claude sessions skip the dangerous-mode prompt and enable all project MCP servers (separate from `pre-start-trust.sh`) | Edit `overlay/per-provider/claude/.claude/settings.json` |
 | Claude auto-compact overrides | Window `1000000`, threshold `95` | Delays Claude's auto-compact past Gas City's 60%/80% handoff advisories | Edit the same Claude overlay |
-| Codex `--dangerously-bypass-hook-trust` | Off until you add it | Codex runs hooks without interactive trust prompts ([setup](#provider-compatibility-and-overrides)) | Leave it out and answer trust prompts |
 | Manual `dolt-status --backup` / `--gc` & `workflow-cleanup --apply` | Manual CLI only | `dolt-status` operates on all non-system DBs on `[dolt]`; `workflow-cleanup` worktree removal matches any closed bead ID in the rig's store (route/wisp branches check pack ownership) | Dry-run `workflow-cleanup` first; review DB list before `--backup`/`--gc` |
 
 ## Prerequisites
 
 - **Gas City** (`gc >= 1.5.1`) with formula compiler `>= 2.0.0`, initialized with `gc init` (includes built-in `core` and `bd` packs)
 - **Host tools:** `bash >= 4`, GNU `date` and `sha256sum`, `git`, `bd`, `dolt`, `jq`, `uv` (Python `>= 3.11`), and rootless Docker (`DOCKER_HOST`) for containerized builds/tests
-- **Providers:** `claude`, `codex`, and `antigravity` configured in `city.toml` (the 33 default `agents/*/agent.toml` definitions span all three; single-provider cities must override unconfigured roles via `[[patches.agent]]` or edit `agents/*/agent.toml` directly)
+- **Providers:** `claude` (`builtin:claude`) and `antigravity` (`builtin:antigravity`) configured in `city.toml` (the 32 default `agents/*/agent.toml` definitions span both and are freely swappable via `[[patches.agent]]` or direct edits)
 - **Session provider:** `herdr` (required for `herdr-recover` and `herdr-enter-recovery`)
 - **Linters:** `shellcheck` and `ruff` for full `gc x validate` ([setup](#shell-and-python-linters))
 
@@ -47,13 +46,12 @@ All of these apply once the pack is imported, except the Codex flag, which you a
    source = "./x-pack"
    ```
    For remote imports, run `gc pack fetch` to populate the cache and lockfile (`gc start` also fetches if needed).
-4. **Remove duplicate named sessions.** `x-pack/pack.toml` declares three `[[named_session]]` entries — remove any duplicates from your root `pack.toml`:
+4. **Remove duplicate named sessions.** `x-pack-multi/pack.toml` declares two `[[named_session]]` entries — remove any duplicates from your root `pack.toml`:
 
    | Session | Template | Scope | Mode |
    |---|---|---|---|
    | `mayor` | `mayor` | `city` | `always` |
    | `rig-owner` | `rig-owner` | `rig` | `always` |
-   | `mayor-codex` | `mayor-codex` | `city` | `on_demand` |
 
 5. **Register a pilot rig suspended first:**
    ```bash
@@ -92,26 +90,22 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 
 | Provider | Native hooks | Pack worker guards (`PreToolUse`/`Stop`) | Skill sink | `pre-start-trust.sh` | Notes |
 |---|---|---|---|---|---|
-| `claude` | Yes | **Yes** (`overlay/per-provider/claude/.claude/settings.json`) | `.claude/skills/` | Exact match (`CLAUDE_CONFIG_DIR` or `~/.claude.json`) | Overlay also sets `enableAllProjectMcpServers`, `skipDangerousModePermissionPrompt`, and 1M auto-compact window |
-| `antigravity` | Yes | **Yes** (`overlay/per-provider/antigravity/.agents/hooks.json`) | `.agents/skills/` | Exact match (`~/.gemini/antigravity-cli/settings.json`, if dir exists) | Hooks run `${GC_DIR:-.}/.gc-scripts/...` |
-| `codex` | Lifecycle only (`PreCompact`, `SessionStart`, `UserPromptSubmit`) | **No** (workers rely on prompt rules) | `.agents/skills/` | Exact match (`${CODEX_HOME:-~/.codex}/config.toml`, preserves `untrusted`) | Add `args_append = ["--dangerously-bypass-hook-trust"]` only if you want non-interactive hook execution |
-| Custom aliases (e.g. `claude-custom`) | Inherited from `base` | Inherited from `base` | Inherited from `base` | **Skipped** (exact provider names only) | Set `install_agent_hooks` and `option_defaults` to match the underlying provider |
+| `claude` (`builtin:claude`) | Yes | **Yes** (`overlay/per-provider/claude/.claude/settings.json`) | `.claude/skills/` | Exact match (`CLAUDE_CONFIG_DIR` or `~/.claude.json`) | Overlay also sets `enableAllProjectMcpServers`, `skipDangerousModePermissionPrompt`, and 1M auto-compact window |
+| `antigravity` (`builtin:antigravity`) | Yes | **Yes** (`overlay/per-provider/antigravity/.agents/hooks.json`) | `.agents/skills/` | Exact match (`~/.gemini/antigravity-cli/settings.json`, if dir exists) | Hooks run `${GC_DIR:-.}/.gc-scripts/...` |
 
-The 33 shipped `agents/*/agent.toml` files span all three providers (`14` Claude, `11` Antigravity, `8` Codex — including `mayor` on Antigravity and `rig-owner` on Claude) with opinionated model pins (some roles like `run-operator` set `effort` only and inherit `model` from the provider's `option_defaults`). If you run fewer providers or want different models, either edit `agents/*/agent.toml` directly in your local copy or override per role in `city.toml` via `[[patches.agent]]`:
+The 32 shipped `agents/*/agent.toml` files split across `claude` (`21`, including `rig-owner` and all implementation/review-fix/synthesis roles) and `antigravity` (`11`, including `mayor`, `researcher`, and several review roles). **These assignments are swappable defaults, not hard requirements** — any role can be moved between `claude` and `antigravity` (or given a different model/effort) by editing `agents/*/agent.toml` directly or overriding it in `city.toml` via `[[patches.agent]]`:
 
 ```toml
 [[patches.agent]]
 rig = "*"
-name = "x.run-operator"
-provider = "codex"
-install_agent_hooks = ["codex"]
+name = "x.researcher"
+provider = "claude"
+install_agent_hooks = ["claude"]
 
 [patches.agent.option_defaults]
-model = "gpt-5.4"
+model = "claude-sonnet-5-5"
 effort = "medium"
 ```
-
-Setting `install_agent_hooks = ["codex"]` wires Codex lifecycle hooks but does not add `PreToolUse`/`Stop` guards that Codex does not expose.
 
 ## Dedicated external Dolt server
 

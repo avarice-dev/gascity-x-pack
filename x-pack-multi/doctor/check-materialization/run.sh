@@ -36,11 +36,8 @@ for ov in overlay_roots:
     if gc_sub.exists() or gc_sub.is_symlink():
         fails.append(f"forbidden overlay subdir {rel_label(gc_sub)} (gc skipRuntimeMirror unconditionally skips .gc/)")
 
-# 2. Validate per-provider/ directory names against known providers / city.toml [providers.*]
-known_providers = {
-    "claude", "codex", "gemini", "antigravity", "kiro", "opencode",
-    "mimocode", "groq", "cerebras", "copilot", "cursor", "pi", "omp", "kimi",
-}
+# 2. Validate per-provider/ directory names against Claude/Antigravity / city.toml [providers.*]
+known_providers = {"claude", "antigravity"}
 city_toml = city_dir / "city.toml"
 if city_toml.is_file():
     try:
@@ -114,12 +111,10 @@ for sdir in (pack_dir / "assets" / "scripts",):
                 fails.append(f"{rel_label(p)}:{lineno}: manual skills symlink (let gc materialize skills natively)")
 
 # 5. Compare each scope-root projection with Gas City's catalog.
-# Gas City v1.5.1 maps provider families to these sinks. Antigravity
+# Gas City v1.5.1 maps Claude to .claude/skills. Antigravity
 # can read .agents/skills but does not itself create a scope projection.
 vendor_sinks = {
-    "claude": ".claude/skills", "codex": ".agents/skills",
-    "gemini": ".gemini/skills", "opencode": ".opencode/skills",
-    "mimocode": ".mimocode/skills", "pi": ".agents/skills",
+    "claude": ".claude/skills",
 }
 gc = os.environ.get("GC_BIN") or "gc"
 
