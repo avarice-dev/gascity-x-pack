@@ -1356,7 +1356,15 @@ class TrustProvisioning(MockCase):
 class HookOverlays(unittest.TestCase):
     def test_every_hooked_script_ships_and_is_executable(self):
         overlays = helpers.PACK_DIR / "overlay" / "per-provider"
-        for config in sorted(overlays.rglob("*.json")):
+        expected = sorted([
+            overlays / "claude" / ".claude" / "settings.json",
+            overlays / "antigravity" / ".agents" / "hooks.json",
+        ])
+        for config in expected:
+            self.assertTrue(config.is_file(), f"missing required overlay: {config}")
+        configs = sorted(overlays.rglob("*.json"))
+        self.assertEqual(configs, expected)
+        for config in configs:
             names = re.findall(r"\.gc-scripts/([\w.-]+)", config.read_text())
             self.assertTrue(names, config)
             for name in names:

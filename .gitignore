@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Ensure provider hook overlays stay tracked even if the user's global
+# gitignore excludes .claude/ or .agents/.
+!**/overlay/per-provider/
+!**/overlay/per-provider/**
+!**/overlay/per-provider/claude/.claude/
+!**/overlay/per-provider/claude/.claude/settings.json
+!**/overlay/per-provider/antigravity/.agents/
+!**/overlay/per-provider/antigravity/.agents/hooks.json
