@@ -9,7 +9,6 @@ import os
 import re
 import subprocess
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -654,12 +653,6 @@ class StopGuard(WorkerCase):
         self.assertNotIn("gc.build.blocked_claim", self.mock.bead("dr-step")["metadata"])
         self.assertEqual(json.loads(self.stop().stdout)["decision"], "block")
 
-    def test_antigravity_payload_shape(self):
-        self.claim()
-        self.assertEqual(json.loads(self.stop({"hookEventName": "Stop"}).stdout)["decision"], "continue")
-        cancelled = self.stop({"terminationReason": "USER_CANCELED"})
-        self.assertEqual(json.loads(cancelled.stdout), {"decision": "allow"})
-
     def claim_two(self):
         self.claim()
         self.mock.set_beads(
@@ -743,12 +736,6 @@ class CloseGuard(WorkerCase):
         ):
             with self.subTest(command=command):
                 self.assertExit(self.attempt(command), 0)
-
-    def test_antigravity_denial_is_json(self):
-        self.arrange()
-        proc = self.hook("guard-bd-close.sh", {"toolCall": {"args": {"CommandLine": "bd close dr-mine"}}})
-        self.assertExit(proc, 0)
-        self.assertEqual(json.loads(proc.stdout)["decision"], "deny")
 
 
 class SkipReviewGate(WorkerCase):
@@ -1306,22 +1293,19 @@ class TrustProvisioning(MockCase):
         super().setUp()
         self.work = self.mock.root / "work"
         self.work.mkdir()
-        self.codex = self.mock.root / "codex-home"
         self.claude = self.mock.root / "claude-config"
-        self.agy = self.mock.home / ".gemini" / "antigravity-cli"
-        for path in (self.codex, self.claude, self.agy, self.mock.home / ".codex"):
-            path.mkdir(parents=True)
+        self.claude.mkdir(parents=True)
 
     def provision(self, provider: str, **env):
         proc = self.mock.run(
             [TRUST], GC_DIR=str(self.work), GC_PROVIDER=provider,
-            CODEX_HOME=str(self.codex), CLAUDE_CONFIG_DIR=str(self.claude), **env,
+            CLAUDE_CONFIG_DIR=str(self.claude), **env,
         )
         self.assertExit(proc, 0)
 
     def configs(self) -> set[str]:
         found = set()
-        for root in (self.mock.home, self.codex, self.claude):
+        for root in (self.mock.home, self.claude):
             found.update(
                 str(p.relative_to(self.mock.root)) for p in root.rglob("*")
                 if p.is_file() and not p.name.startswith(".gc-pre-start")
@@ -1331,8 +1315,8 @@ class TrustProvisioning(MockCase):
     def test_opt_out_writes_nothing(self):
         uncreated = self.mock.root / "never-created-dir"
         proc = self.mock.run(
-            [TRUST], GC_DIR=str(uncreated), GC_PROVIDER="codex",
-            GC_AUTO_TRUST_PROVIDERS="0", CODEX_HOME=str(self.codex), CLAUDE_CONFIG_DIR=str(self.claude),
+            [TRUST], GC_DIR=str(uncreated), GC_PROVIDER="claude",
+            GC_AUTO_TRUST_PROVIDERS="0", CLAUDE_CONFIG_DIR=str(self.claude),
         )
         self.assertExit(proc, 0)
         self.assertEqual(self.configs(), set())
@@ -1342,29 +1326,11 @@ class TrustProvisioning(MockCase):
         self.provision("claude-custom")
         self.assertEqual(self.configs(), set())
 
-    def test_codex_uses_codex_home_only(self):
-        self.provision("codex")
-        self.assertEqual(self.configs(), {"codex-home/config.toml"})
-        config = tomllib.loads((self.codex / "config.toml").read_text())
-        self.assertEqual(config["projects"][str(self.work)]["trust_level"], "trusted")
-
-    def test_codex_keeps_an_explicit_untrusted_decision(self):
-        original = f'[projects."{self.work}"]\ntrust_level = "untrusted"\n'
-        (self.codex / "config.toml").write_text(original)
-        self.provision("codex")
-        self.assertEqual((self.codex / "config.toml").read_text(), original)
-
-    def test_claude_leaves_other_providers_alone(self):
+    def test_claude_writes_claude_config_only(self):
         self.provision("claude")
         self.assertEqual(self.configs(), {"claude-config/.claude.json"})
         config = json.loads((self.claude / ".claude.json").read_text())
         self.assertTrue(config["projects"][str(self.work)]["hasTrustDialogAccepted"])
-
-    def test_antigravity_adds_the_workspace(self):
-        self.provision("antigravity")
-        self.assertEqual(self.configs(), {"home/.gemini/antigravity-cli/settings.json"})
-        config = json.loads((self.agy / "settings.json").read_text())
-        self.assertEqual(config["trustedWorkspaces"], [str(self.work)])
 
 
 class HookOverlays(unittest.TestCase):

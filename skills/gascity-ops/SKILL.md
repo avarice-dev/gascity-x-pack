@@ -90,7 +90,6 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 ### E. Editing Hook Overlays (`<pack>/overlay/per-provider/`)
 1. Edit source overlays only (never manually `cp` them into `city/` or rigs — `gc` stages and JSON-merges `per-provider/<provider>/` natively on session start/reconcile):
    - Claude: `<pack>/overlay/per-provider/claude/.claude/settings.json` (must use `gc prime --hook --hook-format claude`).
-   - Antigravity: `<pack>/overlay/per-provider/antigravity/.agents/hooks.json` (`PreToolUse`/`PostToolUse` grouped `{matcher, hooks:[...]}`, `SessionStart`/`PreInvocation`/`PostInvocation`/`Stop` flat `{type, command, timeout}`).
    - Hook scripts live under `<pack>/overlay/.gc-scripts/` and are invoked via `"${GC_DIR:-.}/.gc-scripts/<script>"` (since `$GC_PACK_DIR` is not exported into agent sessions).
 2. Verify:
    ```bash

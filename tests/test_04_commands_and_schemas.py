@@ -182,7 +182,7 @@ class PackManifests(unittest.TestCase):
         for path in sorted((PACK_DIR / "agents").glob("*/agent.toml")):
             with self.subTest(agent=path.parent.name):
                 provider = tomllib.loads(path.read_text()).get("provider")
-                self.assertIn(provider, ("claude", "codex", "antigravity"))
+                self.assertEqual(provider, "claude")
 
 
 class ApproveReview(CommandCase):
@@ -569,7 +569,7 @@ class ValidatePackTestsWiring(CommandCase):
 
     def stub_pack(self, exit_code: int) -> Path:
         pack = self.mock.root / "pack"
-        for rel in ("claude/.claude/settings.json", "antigravity/.agents/hooks.json"):
+        for rel in ("claude/.claude/settings.json",):
             self.write(pack / "overlay" / "per-provider" / rel, "{}")
         self.write(pack / "tests" / "run.py", (
             "import sys\n"

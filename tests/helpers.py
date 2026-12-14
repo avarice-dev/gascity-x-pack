@@ -30,7 +30,7 @@ OVERLAY_SCRIPTS = PACK_DIR / "overlay" / ".gc-scripts"
 UPSTREAM_REFERENCES = PACK_DIR / "skills" / "gascity-authoring" / "references" / "upstream"
 
 SCRUBBED_PREFIXES = ("GC_", "BEADS_", "BD_", "DOLT_", "GIT_")
-SCRUBBED_NAMES = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "VIRTUAL_ENV")
+SCRUBBED_NAMES = ("CLAUDE_CONFIG_DIR", "VIRTUAL_ENV")
 
 
 def tmpdir(label: str) -> Path:
@@ -275,10 +275,6 @@ session_template = "{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}"
 
 [providers.claude]
 base = "builtin:claude"
-[providers.codex]
-base = "builtin:codex"
-[providers.antigravity]
-base = "builtin:antigravity"
 
 [[rigs]]
 name = "demo-rig"
