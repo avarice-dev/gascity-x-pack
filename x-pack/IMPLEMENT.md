@@ -39,7 +39,7 @@ All of these apply once the pack is imported. Get an explicit yes for each, or o
    cd /path/to/my-city
    ```
 2. **Stage order opt-outs and provider overrides in `city.toml`** before importing `x-pack` — add any unwanted orders to `[orders] skip`, and patch or edit any roles whose default provider you do not run ([Provider compatibility and overrides](#provider-compatibility-and-overrides)).
-3. **Add `x-pack` and fetch imports.** Clone a reviewed revision into `./x-pack` inside the city root (or reference a pinned git URL / absolute path so `validate --fast`'s scratch copy resolves it):
+3. **Add `x-pack` and fetch imports.** Copy the `x-pack/` directory from `gascity-x-pack` into `./x-pack` inside the city root, then import it in `<city>/pack.toml`:
    ```toml
    # pack.toml
    [imports.x]

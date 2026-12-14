@@ -13,13 +13,15 @@ In `x-pack-multi`, the default split between `claude` and `antigravity` is purel
 
 ## Getting Started
 
+Whichever variant you choose, **copy that subdirectory into `./x-pack` inside your city root** and import it as `[imports.x]`. The `x-pack-multi/` folder name only differs inside this repository to distinguish the two variants — placing your chosen pack at `<city>/x-pack` keeps all paths, examples, and doctor hints identical.
+
 1. Review the owner-approval checklist and prerequisites in the pack you choose:
    - Claude-only: [`x-pack/README.md`](x-pack/README.md) · [`x-pack/IMPLEMENT.md`](x-pack/IMPLEMENT.md)
    - Claude + Antigravity: [`x-pack-multi/README.md`](x-pack-multi/README.md) · [`x-pack-multi/IMPLEMENT.md`](x-pack-multi/IMPLEMENT.md)
-2. Import the chosen subdirectory in your city's `pack.toml` (for example, after cloning into `./gascity-x-pack` or copying the subdirectory into your city):
+2. Copy the chosen directory (`x-pack/` or `x-pack-multi/`) to `<city>/x-pack`, then import it in `<city>/pack.toml`:
    ```toml
    [imports.x]
-   source = "./x-pack"        # or "./x-pack-multi"
+   source = "./x-pack"
    ```
 
 ## License

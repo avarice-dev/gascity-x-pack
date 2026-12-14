@@ -13,7 +13,7 @@ Translate `sweep-plan.md` into an executable edit convoy where **every bead owns
    - Create one child bead with:
      - Title: `EDIT-NN: <short title> (<file1>[, <file2>])`
      - Description containing:
-       - Explicit **MANDATORY: Load and follow `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md` and all `references/*.md` files before editing.**
+       - Explicit **MANDATORY: Load and follow `.claude/skills/{{binding_prefix}}repo-docs/SKILL.md` (or `.agents/skills/{{binding_prefix}}repo-docs/SKILL.md`) and all `references/*.md` files before editing.**
        - `Owned Files (MAX 2): <file1>[, <file2>]`
        - The exact `Planned Moves` and `Do Not Drop` bullets copied from `sweep-plan.md`
        - `Artifact Root: <artifact_root>`

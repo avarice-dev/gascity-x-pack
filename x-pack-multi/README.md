@@ -8,7 +8,9 @@
 - dual-provider (`claude` + `antigravity`) hook overlays and skills
 
 > [!NOTE]
-> **Provider assignments are swappable:** The 32 shipped `agents/*/agent.toml` roles split across `claude` (21) and `antigravity` (11) as a starting default, **not** because any role is required to stay pinned to a particular provider. You can freely swap any agent between `claude` and `antigravity` (matching `install_agent_hooks` and `option_defaults.model`) by editing `agents/*/agent.toml` or overriding it in `city.toml` via `[[patches.agent]]`. For a pure Claude Code pack, use `../x-pack` instead.
+> **Provider assignments are swappable:** The 32 shipped `agents/*/agent.toml` roles split across `claude` (21) and `antigravity` (11) as a starting default, **not** because any role is required to stay pinned to a particular provider. You can freely swap any agent between `claude` and `antigravity` (matching `install_agent_hooks` and `option_defaults.model`) by editing `agents/*/agent.toml` or overriding it in `city.toml` via `[[patches.agent]]`. For a pure Claude Code pack, use the sibling `x-pack` directory in this repository instead.
+>
+> **Installation path:** Copy this directory into `<city>/x-pack` and import `[imports.x] source = "./x-pack"`. The `x-pack-multi/` name only distinguishes the two variants in the repository so city paths stay identical regardless of which variant you pick.
 
 To adopt it in a city, follow [IMPLEMENT.md](IMPLEMENT.md). **Importing the pack turns on background orders that close beads, migrate routing metadata, rewrite Dolt history, and prune containers**, so first get the city owner's approval for the [decisions listed there](IMPLEMENT.md#decisions-that-need-the-human-owners-approval).
 

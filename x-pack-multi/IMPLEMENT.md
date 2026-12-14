@@ -39,7 +39,7 @@ All of these apply once the pack is imported. Get an explicit yes for each, or o
    cd /path/to/my-city
    ```
 2. **Stage order opt-outs and provider overrides in `city.toml`** before importing `x-pack` — add any unwanted orders to `[orders] skip`, and patch or edit any roles whose default provider you do not run ([Provider compatibility and overrides](#provider-compatibility-and-overrides)).
-3. **Add `x-pack` and fetch imports.** Clone a reviewed revision into `./x-pack` inside the city root (or reference a pinned git URL / absolute path so `validate --fast`'s scratch copy resolves it):
+3. **Add the pack at `./x-pack` and fetch imports.** Copy the `x-pack-multi/` directory from `gascity-x-pack` into `./x-pack` inside the city root (`x-pack-multi/` is only named that way in the repository to distinguish it from the Claude-only variant; placing it at `./x-pack` keeps all city paths and doctor hints consistent), then import it in `<city>/pack.toml`:
    ```toml
    # pack.toml
    [imports.x]
@@ -91,7 +91,7 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 | Provider | Native hooks | Pack worker guards (`PreToolUse`/`Stop`) | Skill sink | `pre-start-trust.sh` | Notes |
 |---|---|---|---|---|---|
 | `claude` (`builtin:claude`) | Yes | **Yes** (`overlay/per-provider/claude/.claude/settings.json`) | `.claude/skills/` | Exact match (`CLAUDE_CONFIG_DIR` or `~/.claude.json`) | Overlay also sets `enableAllProjectMcpServers`, `skipDangerousModePermissionPrompt`, and 1M auto-compact window |
-| `antigravity` (`builtin:antigravity`) | Yes | **Yes** (`overlay/per-provider/antigravity/.agents/hooks.json`) | `.agents/skills/` | Exact match (`~/.gemini/antigravity-cli/settings.json`, if dir exists) | Hooks run `${GC_DIR:-.}/.gc-scripts/...` |
+| `antigravity` (`builtin:antigravity`) | Yes | **Yes** (`overlay/per-provider/antigravity/.agents/hooks.json`) | Reads `.agents/skills/` or `.claude/skills/` (`gc` 1.5.1 projects `.claude/skills/` for Claude; Antigravity does not create a separate `.agents/skills/` projection on its own) | Exact match (`~/.gemini/antigravity-cli/settings.json`, if dir exists) | Hooks run `${GC_DIR:-.}/.gc-scripts/...` |
 
 The 32 shipped `agents/*/agent.toml` files split across `claude` (`21`, including `rig-owner` and all implementation/review-fix/synthesis roles) and `antigravity` (`11`, including `mayor`, `researcher`, and several review roles). **These assignments are swappable defaults, not hard requirements** — any role can be moved between `claude` and `antigravity` (or given a different model/effort) by editing `agents/*/agent.toml` directly or overriding it in `city.toml` via `[[patches.agent]]`:
 
