@@ -36,11 +36,8 @@ for ov in overlay_roots:
     if gc_sub.exists() or gc_sub.is_symlink():
         fails.append(f"forbidden overlay subdir {rel_label(gc_sub)} (gc skipRuntimeMirror unconditionally skips .gc/)")
 
-# 2. Validate per-provider/ directory names against known providers / city.toml [providers.*]
-known_providers = {
-    "claude", "codex", "gemini", "antigravity", "kiro", "opencode",
-    "mimocode", "groq", "cerebras", "copilot", "cursor", "pi", "omp", "kimi",
-}
+# 2. Validate per-provider/ directory names against Claude / city.toml [providers.*]
+known_providers = {"claude"}
 city_toml = city_dir / "city.toml"
 if city_toml.is_file():
     try:
@@ -79,7 +76,7 @@ if (city_dir / ".git").exists():
                     fails.append(f"untracked overlay source file: {line}")
 
     # 3b. Materialized root outputs must NOT be tracked in git
-    for mat_rel in (".claude/settings.json", ".agents/hooks.json", ".gc-scripts", ".claude/skills", ".agents/skills"):
+    for mat_rel in (".claude/settings.json", ".gc-scripts", ".claude/skills"):
         res = subprocess.run(
             ["git", "-C", str(city_dir), "ls-files", mat_rel],
             capture_output=True, text=True,
@@ -89,10 +86,10 @@ if (city_dir / ".git").exists():
 
 # 4. No manual cp/ln -s of overlays or skills inside city/pack scripts
 manual_cp_re = re.compile(
-    r"(?:^|[;&|]\s*)(?:cp|install)\s+[^\n]*(?:x-pack/overlay/|\.claude/settings\.json|\.agents/hooks\.json)"
+    r"(?:^|[;&|]\s*)(?:cp|install)\s+[^\n]*(?:x-pack/overlay/|\.claude/settings\.json)"
 )
 manual_ln_re = re.compile(
-    r"(?:^|[;&|]\s*)ln\s+[^\n]*(?:\.agents/skills|\.claude/skills)"
+    r"(?:^|[;&|]\s*)ln\s+[^\n]*\.claude/skills"
 )
 for sdir in (pack_dir / "assets" / "scripts",):
     if not sdir.is_dir():
@@ -114,12 +111,8 @@ for sdir in (pack_dir / "assets" / "scripts",):
                 fails.append(f"{rel_label(p)}:{lineno}: manual skills symlink (let gc materialize skills natively)")
 
 # 5. Compare each scope-root projection with Gas City's catalog.
-# Gas City v1.5.1 maps provider families to these sinks. Antigravity
-# can read .agents/skills but does not itself create a scope projection.
 vendor_sinks = {
-    "claude": ".claude/skills", "codex": ".agents/skills",
-    "gemini": ".gemini/skills", "opencode": ".opencode/skills",
-    "mimocode": ".mimocode/skills", "pi": ".agents/skills",
+    "claude": ".claude/skills",
 }
 gc = os.environ.get("GC_BIN") or "gc"
 

@@ -18,10 +18,8 @@ city_dir = Path(sys.argv[1])
 pack_dir = Path(os.environ.get("PACK_DIR", str(city_dir)))
 fails = []
 warns = []
-codex_summary = ""
 
 src_claude = pack_dir / "overlay" / "per-provider" / "claude" / ".claude" / "settings.json"
-src_agy = pack_dir / "overlay" / "per-provider" / "antigravity" / ".agents" / "hooks.json"
 
 def load_json(path: Path, label: str):
     if not path.is_file():
@@ -32,38 +30,6 @@ def load_json(path: Path, label: str):
     except Exception as e:
         fails.append(f"invalid JSON in {label}: {e}")
         return None
-
-def check_claude_json(data, label: str):
-    if data is None:
-        return
-    raw = json.dumps(data)
-    if "--hook-format codex" in raw:
-        fails.append(f"{label} uses --hook-format codex (expected claude)")
-
-def check_agy_schema(data, label: str):
-    if data is None:
-        return
-    if not isinstance(data, dict) or not data:
-        fails.append(f"{label}: expected non-empty JSON object of named hook groups")
-        return
-    grouped_events = {"PreToolUse", "PostToolUse"}
-    flat_events = {"SessionStart", "PreInvocation", "PostInvocation", "Stop"}
-    for gname, gobj in data.items():
-        if not isinstance(gobj, dict):
-            fails.append(f"{label}: hook group {gname!r} must be an object")
-            continue
-        for ev, entries in gobj.items():
-            if not isinstance(entries, list):
-                fails.append(f"{label}: {gname}.{ev} must be a list")
-                continue
-            if ev in grouped_events:
-                for i, item in enumerate(entries):
-                    if not isinstance(item, dict) or not isinstance(item.get("hooks"), list):
-                        fails.append(f"{label}: {gname}.{ev}[{i}] must be grouped ({{matcher, hooks:[...]}})")
-            elif ev in flat_events:
-                for i, item in enumerate(entries):
-                    if not isinstance(item, dict) or "command" not in item or "hooks" in item:
-                        fails.append(f"{label}: {gname}.{ev}[{i}] must be flat ({{type, command, ...}})")
 
 def check_claude_subset(src, mat, label: str):
     if not isinstance(src, dict) or not isinstance(mat, dict):
@@ -79,61 +45,24 @@ def check_claude_subset(src, mat, label: str):
             if entry not in mat_list:
                 warns.append(f"{label}: pending gc materialization (source overlay updated under {ev})")
 
-def check_agy_subset(src, mat, label: str):
-    if not isinstance(src, dict) or not isinstance(mat, dict):
-        return
-    for gname, gobj in src.items():
-        mg = mat.get(gname)
-        if not isinstance(mg, dict):
-            warns.append(f"{label}: pending gc materialization (missing hook group {gname!r})")
-            continue
-        for ev, src_list in gobj.items():
-            mat_list = mg.get(ev)
-            if not isinstance(mat_list, list):
-                warns.append(f"{label}: pending gc materialization (missing {gname}.{ev})")
-                continue
-            for entry in src_list:
-                if entry not in mat_list:
-                    warns.append(f"{label}: pending gc materialization (source overlay updated in {gname}.{ev})")
-    # gc merges .agents/hooks.json additively and does not prune deleted gascity-* groups.
-    for gname in sorted(mat.keys()):
-        if gname.startswith("gascity-") and gname not in src:
-            fails.append(f"{label}: stale removed hook group {gname!r} left behind by additive merge (prune from {label})")
-
 gc_script_ref_re = re.compile(r"\.gc-scripts/([A-Za-z0-9_./-]+)")
 
-def iter_hook_commands(data, provider: str):
+def iter_hook_commands(data):
     if not isinstance(data, dict):
         return
-    if provider == "claude":
-        for ev, groups in (data.get("hooks") or {}).items():
-            if not isinstance(groups, list):
+    for ev, groups in (data.get("hooks") or {}).items():
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
                 continue
-            for group in groups:
-                if not isinstance(group, dict):
-                    continue
-                for hook in group.get("hooks") or []:
-                    if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                        yield ev, hook["command"]
-    else:
-        for gname, gobj in data.items():
-            if not isinstance(gobj, dict):
-                continue
-            for ev, entries in gobj.items():
-                if not isinstance(entries, list):
-                    continue
-                for item in entries:
-                    if not isinstance(item, dict):
-                        continue
-                    if isinstance(item.get("command"), str):
-                        yield f"{gname}.{ev}", item["command"]
-                    for hook in item.get("hooks") or []:
-                        if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                            yield f"{gname}.{ev}", hook["command"]
+            for hook in group.get("hooks") or []:
+                if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                    yield ev, hook["command"]
 
-def check_hook_commands(data, provider: str, label: str):
+def check_hook_commands(data, label: str):
     src_gc_scripts = pack_dir / "overlay" / ".gc-scripts"
-    for loc, cmd in iter_hook_commands(data, provider):
+    for loc, cmd in iter_hook_commands(data):
         if "guard-city-changes.sh" in cmd:
             fails.append(f"{label} ({loc}): references removed guard-city-changes.sh")
             continue
@@ -143,16 +72,10 @@ def check_hook_commands(data, provider: str, label: str):
                 fails.append(f"{label} ({loc}): references missing .gc-scripts/{rel_script}")
 
 c_src = load_json(src_claude, "source claude overlay")
-a_src = load_json(src_agy, "source antigravity overlay")
-check_claude_json(c_src, "source claude overlay")
-check_agy_schema(a_src, "source antigravity overlay")
-check_hook_commands(c_src, "claude", "source claude overlay")
-check_hook_commands(a_src, "antigravity", "source antigravity overlay")
+check_hook_commands(c_src, "source claude overlay")
 
-codex_summary = ""
-
-# Check materialized city & rig overlays (skip city materialized check only if running inside scratch without .claude/.agents)
-is_live = (city_dir / ".claude").is_dir() or (city_dir / ".agents").is_dir()
+# Check materialized city & rig overlays (skip city materialized check only if running inside scratch without .claude)
+is_live = (city_dir / ".claude").is_dir()
 if is_live:
     targets = [("city", city_dir)]
     site_toml = city_dir / ".gc" / "site.toml"
@@ -163,24 +86,10 @@ if is_live:
                 targets.append((f"rig:{r['name']}", (city_dir / r["path"]).resolve()))
     for label, root in targets:
         c_path = root / ".claude" / "settings.json"
-        a_path = root / ".agents" / "hooks.json"
         if c_path.is_file():
             c_mat = load_json(c_path, f"{label} .claude/settings.json")
-            check_claude_json(c_mat, f"{label} .claude/settings.json")
             check_claude_subset(c_src, c_mat, f"{label} .claude/settings.json")
-            check_hook_commands(c_mat, "claude", f"{label} .claude/settings.json")
-        if a_path.is_file():
-            a_mat = load_json(a_path, f"{label} .agents/hooks.json")
-            check_agy_schema(a_mat, f"{label} .agents/hooks.json")
-            check_agy_subset(a_src, a_mat, f"{label} .agents/hooks.json")
-            check_hook_commands(a_mat, "antigravity", f"{label} .agents/hooks.json")
-        codex_path = root / ".codex" / "hooks.json"
-        if codex_path.is_file():
-            codex_mat = load_json(codex_path, f"{label} .codex/hooks.json")
-            if isinstance(codex_mat, dict):
-                check_hook_commands(codex_mat, "codex", f"{label} .codex/hooks.json")
-            elif codex_mat is not None:
-                fails.append(f"{label} .codex/hooks.json: top-level JSON must be an object")
+            check_hook_commands(c_mat, f"{label} .claude/settings.json")
 
 # Check scripts in pack assets/scripts
 script_dirs = [pack_dir / "assets" / "scripts"]
@@ -216,12 +125,10 @@ if fails:
     print("Fix source provider hook configuration under x-pack/overlay/per-provider/ and verify script permissions/syntax.")
     sys.exit(2)
 
-summary = f"Provider hook configuration, overlays, and {checked} scripts OK"
-if codex_summary:
-    summary += f". {codex_summary}"
+summary = f"Claude hook configuration, overlays, and {checked} scripts OK"
 if warns:
     print(f"{summary}. " + "; ".join(warns))
-    print("gc materializes overlays natively on next session start/reconcile (do not manually cp into rigs); for Codex, review /hooks.")
+    print("gc materializes overlays natively on next session start/reconcile (do not manually cp into rigs).")
     sys.exit(10)
 print(summary)
 PY

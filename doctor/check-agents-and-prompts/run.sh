@@ -41,13 +41,9 @@ agents = cfg.get("Agents") or []
 
 name_re = re.compile(r"^[a-z][a-z0-9_-]{0,17}$")
 claude_model_re = re.compile(r"^claude-[0-9a-zA-Z._-]+$")
-codex_model_re = re.compile(r"^gpt-[0-9a-zA-Z._-]+$")
-agy_model_re = re.compile(r"^gemini-[0-9a-zA-Z._-]+$")
 valid_efforts = {"low", "medium", "high"}
 hook_map = {
     "claude": "claude",
-    "codex": "codex",
-    "antigravity": "antigravity",
 }
 custom_claude_providers = set()
 city_toml_path = city_dir / "city.toml"
@@ -107,14 +103,8 @@ for a in agents:
         model = opt.get("model") or ""
         if model and not claude_model_re.match(model):
             fails.append(f"agent {name!r} (claude) model {model!r} is not a valid claude-* model")
-    elif prov == "codex":
-        model = opt.get("model") or ""
-        if model and not codex_model_re.match(model):
-            fails.append(f"agent {name!r} (codex) model {model!r} is not a valid gpt-* model")
-    elif prov == "antigravity":
-        model = opt.get("model") or ""
-        if model and not agy_model_re.match(model):
-            fails.append(f"agent {name!r} (antigravity) model {model!r} is not a valid gemini-* model")
+    else:
+        fails.append(f"agent {name!r} uses unsupported non-Claude provider {prov!r} (expected 'claude' or builtin:claude alias)")
 
     effort = opt.get("effort") or ""
     if effort and effort not in valid_efforts:

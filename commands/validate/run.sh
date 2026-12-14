@@ -186,7 +186,6 @@ else:
 # 3. JSON validity on overlay/hook files
 json_targets = [
     pack_dir / "overlay" / "per-provider" / "claude" / ".claude" / "settings.json",
-    pack_dir / "overlay" / "per-provider" / "antigravity" / ".agents" / "hooks.json",
 ]
 json_fails = []
 for jf in json_targets:

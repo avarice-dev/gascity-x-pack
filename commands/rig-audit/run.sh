@@ -153,9 +153,7 @@ def audit_routes(root, label):
 city_route_issues = audit_routes(city_dir, "city") + route_config_issues
 
 src_claude_path = pack_dir / "overlay/per-provider/claude/.claude/settings.json"
-src_agy_path = pack_dir / "overlay/per-provider/antigravity/.agents/hooks.json"
 src_claude = json.loads(src_claude_path.read_text()) if src_claude_path.is_file() else None
-src_agy = json.loads(src_agy_path.read_text()) if src_agy_path.is_file() else None
 
 def claude_subset_ok(src: dict, mat_path: Path) -> tuple[bool, str]:
     if not mat_path.is_file():
@@ -173,26 +171,6 @@ def claude_subset_ok(src: dict, mat_path: Path) -> tuple[bool, str]:
         for ent in entries:
             if ent not in mlist:
                 return False, f"drifted hook entry in {ev}"
-    return True, "ok"
-
-def agy_subset_ok(src: dict, mat_path: Path) -> tuple[bool, str]:
-    if not mat_path.is_file():
-        return False, f"missing {mat_path.name}"
-    try:
-        mat = json.loads(mat_path.read_text())
-    except Exception as e:
-        return False, f"invalid JSON: {e}"
-    for gname, gobj in src.items():
-        mg = mat.get(gname)
-        if not isinstance(mg, dict):
-            return False, f"missing hook group {gname}"
-        for ev, entries in gobj.items():
-            mlist = mg.get(ev)
-            if not isinstance(mlist, list):
-                return False, f"missing {gname}.{ev}"
-            for ent in entries:
-                if ent not in mlist:
-                    return False, f"drifted hook entry in {gname}.{ev}"
     return True, "ok"
 
 def parse_yaml_kv(path: Path) -> dict:
@@ -241,7 +219,6 @@ for rname in all_names:
         # Existing materialized overlay JSON validity & hook-subset parity
         for rel_overlay, src_obj, subset_fn in (
             (".claude/settings.json", src_claude, claude_subset_ok),
-            (".agents/hooks.json", src_agy, agy_subset_ok),
         ):
             mat_path = rpath / rel_overlay
             if mat_path.is_file():
