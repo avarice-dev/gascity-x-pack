@@ -1,35 +1,18 @@
 #!/usr/bin/env sh
-# Dual-provider Stop hook (Claude Stop / Antigravity Stop):
-# auto-nudge/continue when a turn ends while this session holds an open step bead.
+# Claude Code Stop hook:
+# auto-nudge/block when a turn ends while this session holds an open step bead.
 set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=lib-worker-env.sh
 . "$SCRIPT_DIR/lib-worker-env.sh"
 
-INPUT=$(cat || true)
-PROVIDER="claude"
-if [ -n "$INPUT" ]; then
-  PROVIDER=$(printf '%s' "$INPUT" | jq -r '
-    if (.hookEventName != null or .terminationReason != null) then "antigravity" else "claude" end
-  ' 2>/dev/null || echo "claude")
-fi
+# Drain stdin (Claude Code Stop hook JSON payload)
+cat >/dev/null || true
 
 allow_stop() {
-  if [ "$PROVIDER" = "antigravity" ]; then
-    printf '{"decision":"allow"}\n'
-  fi
   exit 0
 }
-
-if [ "$PROVIDER" = "antigravity" ]; then
-  TERM_REASON=$(printf '%s' "$INPUT" | jq -r '.terminationReason // ""' 2>/dev/null || true)
-  case "$TERM_REASON" in
-    USER_CANCELED|ERROR|MAX_TOKEN_BUDGET_EXCEEDED)
-      allow_stop
-      ;;
-  esac
-fi
 
 _step_rc=0
 ROW=$(find_active_step_bead) || _step_rc=$?
@@ -41,11 +24,7 @@ COUNTER_DIR="${XDG_RUNTIME_DIR:-${GC_CITY:-/tmp}}/gc-stop-counters"
 mkdir -p "$COUNTER_DIR"
 chmod 700 "$COUNTER_DIR" 2>/dev/null || true
 
-if [ "$PROVIDER" = "antigravity" ]; then
-  DECISION="continue"
-else
-  DECISION="block"
-fi
+DECISION="block"
 
 if [ "$_step_rc" -eq 2 ]; then
   COUNTER="${COUNTER_DIR}/gc-stop-nudge-${SESS_KEY}-ambiguous"

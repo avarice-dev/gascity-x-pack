@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Dual-provider PreToolUse hook (Claude Bash / Antigravity run_command):
+# Claude Code PreToolUse hook (Bash):
 # Block raw `bd close` / `gc bd close` calls without --reason or on uninspectable
 # beads, workflow/epic/molecule containers, or beads assigned to another session.
 set -eu
@@ -9,36 +9,18 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 . "$SCRIPT_DIR/lib-worker-env.sh"
 
 INPUT=$(cat || true)
-PROVIDER="claude"
-if [ -n "$INPUT" ]; then
-  PROVIDER=$(printf '%s' "$INPUT" | jq -r '
-    if (.hookEventName != null or .toolCall != null) then "antigravity" else "claude" end
-  ' 2>/dev/null || echo "claude")
-fi
 
 allow_exit() {
-  if [ "$PROVIDER" = "antigravity" ]; then
-    printf '{"decision":"allow"}\n'
-  fi
   exit 0
 }
 
 deny_exit() {
   msg="$1"
-  if [ "$PROVIDER" = "antigravity" ]; then
-    jq -cn --arg r "$msg" '{decision: "deny", reason: $r}'
-    exit 0
-  else
-    printf '%s\n' "$msg" >&2
-    exit 2
-  fi
+  printf '%s\n' "$msg" >&2
+  exit 2
 }
 
-if [ "$PROVIDER" = "antigravity" ]; then
-  CMD=$(printf '%s' "$INPUT" | jq -r '.toolCall.args.CommandLine // ""' 2>/dev/null || true)
-else
-  CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || true)
-fi
+CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || true)
 
 [ -n "$CMD" ] || allow_exit
 

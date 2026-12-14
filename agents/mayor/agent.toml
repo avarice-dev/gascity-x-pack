@@ -1,5 +1,5 @@
 scope = "city"
-provider = "antigravity"
+provider = "claude"
 pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
-install_agent_hooks = ["antigravity"]
-option_defaults = { model = "gemini-4-neon-medium", effort = "medium" }
+install_agent_hooks = ["claude"]
+option_defaults = { model = "claude-opus-5-5", effort = "medium" }

@@ -19,9 +19,3 @@ name = "rig-owner"
 template = "rig-owner"
 scope = "rig"
 mode = "always"
-
-[[named_session]]
-name = "mayor-codex"
-template = "mayor-codex"
-scope = "city"
-mode = "on_demand"

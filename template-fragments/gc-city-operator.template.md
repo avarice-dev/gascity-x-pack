@@ -8,7 +8,7 @@ You operate inside the Gas City workspace at `{{ .CityRoot }}`. **Never guess co
 - **City config, agents, orders, formulas, hooks, Dolt, Herdr, rigs, and city invariants:** read `{{ .ConfigDir }}/skills/gascity-ops/SKILL.md` before modifying anything.
 - **Builds, tests, compilers, or containers:** read `{{ .ConfigDir }}/skills/docker-tools/SKILL.md` and the rig's `AGENTS.md`.
 - **Repository documentation:** read `{{ .ConfigDir }}/skills/repo-docs/SKILL.md`.
-- Shared pack skills are materialized natively by `gc` into provider skill directories (`.claude/skills/`, `.agents/skills/`).
+- Shared pack skills are materialized natively by `gc` into `.claude/skills/`.
 
 ### 2. Live Inspection & Verification Commands
 Prefer first-class commands over hand-rolled `jq`/`bd`/`herdr` pipelines:
@@ -32,6 +32,6 @@ When asked to hand off or recycling a long session:
    - **Workspace & city state:** branch, git status, and any active workflows/sessions.
 3. **Run `gc handoff "<subject>" "<body ...>"`** (never pass `--auto`, which skips restart and is for `PreCompact` hooks only):
    - For `mode = "always"` sessions (`mayor`, `rig-owner`), `gc handoff` mails `$GC_ALIAS`, requests a controller restart, and returns immediately — **stop calling tools and end your turn immediately** so the controller recycles the session cleanly.
-   - For `mode = "on_demand"` sessions (e.g., `mayor-codex`), `gc handoff` mails `$GC_ALIAS` without restarting; run `gc runtime request-restart` afterward only if a restart is explicitly wanted, then end your turn.
+   - For `mode = "on_demand"` sessions, `gc handoff` mails `$GC_ALIAS` without restarting; run `gc runtime request-restart` afterward only if a restart is explicitly wanted, then end your turn.
 4. **On startup after a handoff:** Read unread handoff mail (`gc mail inbox` / `gc mail read <id>`), verify live state (`gc status --json`, `git status --short`), and briefly confirm continuity.
 {{- end }}

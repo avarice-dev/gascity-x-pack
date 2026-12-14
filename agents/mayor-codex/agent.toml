@@ -1,5 +1,0 @@
-scope = "city"
-provider = "codex"
-pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
-install_agent_hooks = ["codex"]
-option_defaults = { model = "gpt-6.1-terra", effort = "medium" }
