@@ -1,0 +1,232 @@
+description = """
+Self-contained Compound Engineering full-lifecycle build workflow.
+
+Runs brainstorm requirements, implementation plan, plan review, task
+decomposition, drained implementation (separate worktrees or shared session),
+implementation summary, multi-lane code review, compound finalization, and
+optional publish—all routed to agents from this pack.
+
+The plan-review and code-review loops each allow ten attempts.
+
+Launch inputs:
+- artifact_root: {{artifact_root}}
+- context_path: {{context_path}}
+- requirements_path: {{requirements_path}}
+- plan_path: {{plan_path}}
+- decomposition_path: {{decomposition_path}}
+- drain_policy: {{drain_policy}}
+- interaction_mode: {{interaction_mode}}
+- review_mode: {{review_mode}}
+- implementation_target: {{implementation_target}}
+- push: {{push}}
+- open_pr: {{open_pr}}
+"""
+formula = "compound-build"
+version = 1
+target_required = true
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[catalog]
+name = "compound-build"
+description = "Run full Compound Engineering brainstorm, plan, decompose, work, code review, and compound finalization workflow."
+
+[metadata.gc.methodology]
+allowed_drain_policies = ["separate", "same-session"]
+implementation_strategy = "drain"
+interaction_modes = ["interactive", "autonomous", "headless"]
+review_modes = ["report", "agent", "interactive"]
+
+[vars]
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+[vars.artifact_root]
+description = "Build artifact root."
+required = true
+
+[vars.base_ref]
+description = "Branch, tag, or commit to freeze the build on. Blank uses origin's default branch, or the local default branch when there is no origin."
+default = ""
+
+[vars.context_path]
+description = "Optional source context bundle path."
+default = ""
+
+[vars.requirements_path]
+description = "Requirements artifact path to create or reuse."
+default = ""
+
+[vars.plan_path]
+description = "Plan or design artifact path to create or reuse."
+default = ""
+
+[vars.decomposition_path]
+description = "Task decomposition artifact path to create or reuse."
+default = ""
+
+[vars.drain_policy]
+description = "Implementation drain policy: separate or same-session."
+default = "separate"
+enum = ["separate", "same-session"]
+
+[vars.interaction_mode]
+description = "Workflow interaction posture: interactive, autonomous, or headless."
+default = "interactive"
+enum = ["interactive", "autonomous", "headless"]
+
+[vars.review_mode]
+description = "Review authority: report, agent, or interactive."
+default = "agent"
+enum = ["report", "agent", "interactive"]
+
+[vars.implementation_target]
+description = "Compound Engineering task implementation role (base name; binding prefix applied automatically)."
+default = "ce-work"
+
+[vars.push]
+description = "Set true to allow final publish push after all checks pass."
+default = "false"
+enum = ["true", "false"]
+
+[vars.open_pr]
+description = "Set true to allow final PR creation after all checks pass."
+default = "false"
+enum = ["true", "false"]
+
+[[steps]]
+id = "prepare"
+title = "Prepare build context"
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/compound-build/prepare.md"
+
+[[steps]]
+id = "requirements"
+title = "Compound brainstorm requirements"
+needs = ["prepare"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-brainstorm", "gc.build.artifact_schema" = "gc.build.requirements.v1", "gc.build.artifact_path_keys" = "gc.build.requirements_path,gc.var.requirements_path" }
+description_file = "../assets/workflows/compound-build/requirements.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/build-artifact-valid.sh"
+timeout = "5m"
+
+[[steps]]
+id = "plan"
+title = "Compound plan"
+needs = ["requirements"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.build.artifact_schema" = "gc.build.plan.v1", "gc.build.artifact_path_keys" = "gc.build.plan_path,gc.var.plan_path" }
+description_file = "../assets/workflows/compound-build/plan.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/build-artifact-valid.sh"
+timeout = "5m"
+
+[[steps]]
+id = "plan-review"
+title = "Compound plan review"
+needs = ["plan"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-pr-synth" }
+expand = "compound-plan-review"
+expand_vars = { binding_prefix = "{{binding_prefix}}" }
+description_file = "../assets/workflows/compound-build/plan-review.md"
+
+[[steps]]
+id = "decompose"
+title = "Decompose approved plan"
+needs = ["plan-review"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.build.artifact_schema" = "gc.build.decomposition.v1", "gc.build.artifact_path_keys" = "gc.build.decomposition_path,gc.var.decomposition_path" }
+description_file = "../assets/workflows/compound-build/decompose.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/build-artifact-valid.sh"
+timeout = "5m"
+
+[[steps]]
+id = "implement"
+title = "Drain Compound Engineering work"
+needs = ["decompose"]
+condition = "{{drain_policy}} == separate"
+description_file = "../assets/workflows/compound-build/implement.md"
+
+[steps.drain]
+context = "separate"
+formula = "compound-work"
+member_access = "exclusive"
+
+[[steps]]
+id = "implement-same-session"
+title = "Drain Compound Engineering work in one shared session"
+needs = ["decompose"]
+condition = "{{drain_policy}} == same-session"
+description_file = "../assets/workflows/compound-build/implement-same-session.md"
+
+[steps.drain]
+context = "shared"
+formula = "compound-work-item"
+on_item_failure = "skip_remaining"
+member_access = "exclusive"
+
+[steps.drain.item]
+single_lane = true
+
+[[steps]]
+id = "integrate-implementation"
+title = "Integrate implementation commits and run combined verification"
+needs = ["implement", "implement-same-session"]
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}" }
+description_file = "../assets/workflows/compound-build/integrate-implementation.md"
+
+[[steps]]
+id = "summarize-implementation"
+title = "Write canonical implementation summary"
+needs = ["integrate-implementation"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.build.artifact_schema" = "gc.build.implementation-summary.v1", "gc.build.artifact_path_keys" = "gc.build.implementation_summary_path" }
+description_file = "../assets/workflows/compound-build/summarize-implementation.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/build-artifact-valid.sh"
+timeout = "5m"
+
+[[steps]]
+id = "review"
+title = "Compound code review"
+needs = ["summarize-implementation"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.build.artifact_schema" = "gc.build.review.v1", "gc.build.artifact_path_keys" = "gc.build.review_report_path" }
+expand = "compound-code-review"
+expand_vars = { binding_prefix = "{{binding_prefix}}", artifact_root = "{{artifact_root}}", implementation_target = "{{implementation_target}}", review_mode = "{{review_mode}}", artifact_path_keys = "gc.build.review_report_path" }
+description_file = "../assets/workflows/compound-build/review.md"
+
+[[steps]]
+id = "finalize"
+title = "Compound finalization"
+needs = ["review"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-compound", "gc.build.artifact_schema" = "gc.build.final-report.v1", "gc.build.artifact_path_keys" = "gc.build.final_report_path" }
+expand = "compound-resolution"
+expand_vars = { binding_prefix = "{{binding_prefix}}", review_mode = "{{review_mode}}" }
+description_file = "../assets/workflows/compound-build/finalize.md"
+
+[[steps]]
+id = "publish"
+title = "Optionally publish build result"
+needs = ["finalize"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/compound-build/publish.md"

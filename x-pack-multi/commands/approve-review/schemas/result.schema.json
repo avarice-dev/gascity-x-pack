@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gc <binding> approve-review result",
+  "type": "object",
+  "required": ["step", "decision", "requeued"],
+  "properties": {
+    "step": {"type": "string"},
+    "decision": {"enum": ["approved", "declined"]},
+    "requeued": {"type": "boolean"}
+  }
+}

@@ -1,0 +1,27 @@
+[pack]
+name = "x-pack"
+version = "0.1.0"
+description = "Compound Engineering multi-agent workflows, coordinators, operational orders, CLI commands, doctor checks, and skills for Gas City"
+requires_gc = ">=1.5.1"
+schema = 2
+
+[agent_defaults]
+append_fragments = ["docker-tools"]
+
+[[named_session]]
+name = "mayor"
+template = "mayor"
+scope = "city"
+mode = "always"
+
+[[named_session]]
+name = "rig-owner"
+template = "rig-owner"
+scope = "rig"
+mode = "always"
+
+[[named_session]]
+name = "mayor-codex"
+template = "mayor-codex"
+scope = "city"
+mode = "on_demand"

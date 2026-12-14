@@ -1,0 +1,96 @@
+description = """
+Compound Engineering plan-review expansion.
+
+Converts Compound Engineering document-review personas into explicit Gas City
+graph lanes routed to agents from this pack.
+"""
+formula = "compound-plan-review"
+type = "expansion"
+version = 1
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+
+[[template]]
+id = "{target}.setup-compound-plan-review"
+title = "Prepare Compound Engineering plan review"
+metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+description_file = "../assets/workflows/compound-plan-review/{target}.setup-compound-plan-review.md"
+
+[[template]]
+id = "{target}.compound-plan-review-loop"
+title = "Run Compound Engineering plan review lanes until approved"
+needs = ["{target}.setup-compound-plan-review"]
+metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+description_file = "../assets/workflows/compound-plan-review/{target}.compound-plan-review-loop.md"
+
+[template.check]
+# Each review loop has a fixed ten-attempt budget.
+max_attempts = 10
+
+[template.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/design-review-approved.sh"
+timeout = "10m"
+
+[[template.children]]
+id = "{target}.coherence-review"
+title = "Compound plan review: coherence"
+metadata = { "gc.run_target" = "{binding_prefix}ce-coher-rev" }
+description_file = "../assets/workflows/compound-plan-review/{target}.coherence-review.md"
+
+[[template.children]]
+id = "{target}.feasibility-review"
+title = "Compound plan review: feasibility"
+metadata = { "gc.run_target" = "{binding_prefix}ce-feas-rev" }
+description_file = "../assets/workflows/compound-plan-review/{target}.feasibility-review.md"
+
+[[template.children]]
+id = "{target}.scope-review"
+title = "Compound plan review: scope"
+metadata = { "gc.run_target" = "{binding_prefix}ce-scope-rev" }
+description_file = "../assets/workflows/compound-plan-review/{target}.scope-review.md"
+
+[[template.children]]
+id = "{target}.architecture-review"
+title = "Compound plan review: architecture"
+metadata = { "gc.run_target" = "{binding_prefix}ce-arch-rev" }
+description_file = "../assets/workflows/compound-plan-review/{target}.architecture-review.md"
+
+[[template.children]]
+id = "{target}.synthesize-plan-review"
+title = "Synthesize Compound Engineering plan review"
+needs = [
+  "{target}.coherence-review",
+  "{target}.feasibility-review",
+  "{target}.scope-review",
+  "{target}.architecture-review",
+]
+metadata = { "gc.run_target" = "{binding_prefix}ce-pr-synth" }
+description_file = "../assets/workflows/compound-plan-review/{target}.synthesize-plan-review.md"
+
+[[template.children]]
+id = "{target}.apply-plan-findings"
+title = "Apply Compound Engineering plan findings"
+needs = ["{target}.synthesize-plan-review"]
+metadata = { "gc.run_target" = "{binding_prefix}ce-plan", "gc.continuation_group" = "compound-plan-review-fixes" }
+description_file = "../assets/workflows/compound-plan-review/{target}.apply-plan-findings.md"
+
+[[template]]
+id = "{target}"
+title = "Finalize approved Compound Engineering plan review"
+needs = ["{target}.compound-plan-review-loop"]
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.build.artifact_schema" = "gc.build.plan.v1", "gc.build.artifact_path_keys" = "gc.build.plan_path,gc.var.plan_path" }
+description_file = "../assets/workflows/compound-plan-review/{target}.md"
+
+[template.check]
+max_attempts = 3
+
+[template.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/build-artifact-valid.sh"
+timeout = "5m"

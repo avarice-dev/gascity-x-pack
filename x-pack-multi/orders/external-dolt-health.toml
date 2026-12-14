@@ -1,0 +1,14 @@
+# Watchdog over the external Dolt SQL server. The bd pack's dolt-health
+# order misclassifies our loopback external server as a gc-managed local
+# runtime and reports databases=[]; gc <binding> dolt-status direct-connects via
+# city.toml [dolt] and reports real reachability, per-database bead counts,
+# and city/rig endpoint parity. A non-zero exit (any issue) fails the order.
+[order]
+description = "Probe external Dolt server health, per-DB bead counts, and endpoint parity"
+scope = "city"
+trigger = "cooldown"
+interval = "5m"
+timeout = "120s"
+no_work_gate = true
+reserved_dispatch = true
+exec = '"$PACK_DIR/assets/scripts/external-dolt-health.sh"'

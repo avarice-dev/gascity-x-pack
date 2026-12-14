@@ -1,0 +1,16 @@
+# notify-mayor-on-stalled-bead detects workflow step beads that remain
+# in_progress while their assigned worker session produces no new activity
+# (e.g. a worker stopped after a pre-tool hook denial or wedged without closing
+# its bead). Unlike orphan-sweep (which only handles dead agents), this catches
+# alive-but-stalled workers and wakes mayor via mail --notify.
+#
+# Runs as a zero-token exec order on a 10m cooldown — mayor is never woken and
+# no LLM tokens or prompt-cache misses are incurred while workflows are healthy.
+[order]
+description = "Mail + nudge mayor when an in-progress workflow bead stalls with no worker activity"
+scope = "city"
+trigger = "cooldown"
+interval = "10m"
+timeout = "2m"
+no_work_gate = true
+exec = '"$PACK_DIR/assets/scripts/notify-mayor-on-stalled-bead.sh"'

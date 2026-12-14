@@ -1,0 +1,46 @@
+#!/usr/bin/env sh
+# Print this session's active in_progress non-container step bead.
+# Usage: current-bead [-h|--help] [--json|--id]
+set -eu
+
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=lib-worker-env.sh
+. "$SCRIPT_DIR/lib-worker-env.sh"
+
+MODE="${1:-}"
+case "$MODE" in
+  -h|--help)
+    echo "Usage: current-bead [--json|--id]"
+    exit 0
+    ;;
+  --id|--json|"")
+    ;;
+  *)
+    echo "Usage: current-bead [--json|--id]" >&2
+    exit 2
+    ;;
+esac
+
+_rc=0
+ROW=$(find_active_step_bead) || _rc=$?
+if [ "$_rc" -eq 2 ]; then
+  echo "ERROR: multiple in_progress step beads are assigned to this session (ambiguous active step)." >&2
+  exit 2
+fi
+if [ "$_rc" -eq 3 ]; then
+  echo "ERROR: could not query beads; this is not the same as having no step. Retry." >&2
+  exit 3
+fi
+if [ -z "$ROW" ]; then
+  echo "No in_progress step bead is currently assigned to this session." >&2
+  exit 1
+fi
+
+case "$MODE" in
+  --id)
+    printf '%s\n' "$ROW" | jq -r '.id'
+    ;;
+  --json|"")
+    printf '%s\n' "$ROW" | jq .
+    ;;
+esac

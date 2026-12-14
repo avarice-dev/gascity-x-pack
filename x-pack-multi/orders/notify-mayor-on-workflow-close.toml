@@ -1,0 +1,14 @@
+# notify-mayor-on-workflow-close mails + nudges the mayor whenever a workflow
+# root bead closes (pass or fail) or a workflow drain/finalize step closes
+# with gc.outcome=fail.
+#
+# Triggers on bead.closed. Best-effort deduplicated delivery: each closed bead
+# is tracked in $GC_CITY_RUNTIME_DIR/packs/x-pack/ to avoid repeat alerts.
+[order]
+description = "Mail + nudge mayor when a workflow closes or a drain/finalize step fails"
+scope = "city"
+trigger = "event"
+on = "bead.closed"
+timeout = "60s"
+no_work_gate = true
+exec = '"$PACK_DIR/assets/scripts/notify-mayor-on-workflow-close.sh"'

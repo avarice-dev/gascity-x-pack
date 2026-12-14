@@ -1,0 +1,2 @@
+description = "Inspect or recover stalled Herdr startup prompt delivery markers and report phantom panes"
+run = "run.sh"

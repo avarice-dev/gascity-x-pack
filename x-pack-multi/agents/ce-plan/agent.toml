@@ -1,0 +1,16 @@
+description = "Compound Engineering planner for implementation plans and plan-finding fixes"
+scope = "rig"
+provider = "claude"
+pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
+work_query = '"{{.RigRoot}}/.gc-scripts/worker-work-query.sh" "{{.Agent}}"'
+scale_check = '"{{.RigRoot}}/.gc-scripts/worker-scale-check.sh" "{{.Agent}}"'
+auto_reclaim_stale_claims = true
+assigned_work_defer_limit = 5
+max_session_age = "4h"
+max_session_age_jitter = "20m"
+
+install_agent_hooks = ["claude"]
+
+[option_defaults]
+model = "claude-opus-5-5"
+effort = "high"

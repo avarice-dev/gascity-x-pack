@@ -1,0 +1,71 @@
+description = """
+Self-contained Compound Engineering item implementation formula for separate drain context.
+
+Runs one implementation convoy member through `ce-work` inside an isolated
+worktree managed by `run-operator`.
+
+Launch inputs:
+- input_convoy: {{convoy_id}}
+- context_path: {{context_path}}
+- implementation_target: {{implementation_target}}
+- summary_path: {{summary_path}}
+"""
+formula = "compound-work"
+version = 1
+target_required = true
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars]
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+[vars.artifact_root]
+description = "Optional artifact root directory for per-item summaries."
+default = ""
+
+[vars.base_ref]
+description = "Branch, tag, or commit to freeze the build on. Blank uses origin's default branch, or the local default branch when there is no origin."
+default = ""
+
+[vars.context_path]
+description = "Optional context bundle path."
+default = ""
+
+[vars.implementation_target]
+description = "Compound Engineering implementation role (base name; binding prefix applied automatically)."
+default = "ce-work"
+
+[vars.summary_path]
+description = "Optional per-item summary path."
+default = ""
+
+[[steps]]
+id = "prepare-worktree"
+title = "Prepare item worktree"
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/compound-work/prepare-worktree.md"
+
+[[steps]]
+id = "implement"
+title = "Implement Compound work item"
+needs = ["prepare-worktree"]
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.build.artifact_schema" = "gc.build.implementation-summary.v1", "gc.build.artifact_path_keys" = "gc.implementation.summary_path,gc.build.implementation_summary_path,gc.var.summary_path" }
+description_file = "../assets/workflows/compound-work/implement.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/build-artifact-valid.sh"
+timeout = "5m"
+
+[[steps]]
+id = "close-source-anchor"
+title = "Close owned source anchor"
+needs = ["implement"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/compound-work/close-source-anchor.md"

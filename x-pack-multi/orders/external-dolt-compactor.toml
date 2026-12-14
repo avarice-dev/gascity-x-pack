@@ -1,0 +1,11 @@
+# Flatten Dolt commit history and reclaim storage on the external server.
+# Reuses the bd pack's gc dolt compact (threshold-gated flatten + bare GC),
+# pointed at city.toml [dolt] via GC_DOLT_MANAGED_LOCAL=0.
+[order]
+description = "Flatten Dolt commit history and reclaim storage on the external server"
+scope = "city"
+trigger = "cooldown"
+interval = "6h"
+timeout = "5h"
+idempotent = true
+exec = '"$PACK_DIR/assets/scripts/dolt-compact.sh"'

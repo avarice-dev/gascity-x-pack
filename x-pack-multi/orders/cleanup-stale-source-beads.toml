@@ -1,0 +1,14 @@
+# cleanup-stale-source-beads periodically closes orphaned synthetic input
+# convoys (gc.synthetic=true, "input convoy for <id>") and their source beads
+# once every attached graph.v2 workflow has closed.
+#
+# Zero-token exec order on a 4h cooldown — keeps completed runs from piling up
+# as "stalled" on the dashboard without waking any LLM.
+[order]
+description = "Close orphaned source beads and synthetic input convoys after workflows finish"
+scope = "city"
+trigger = "cooldown"
+interval = "4h"
+timeout = "10m"
+no_work_gate = true
+exec = '"$PACK_DIR/assets/scripts/cleanup-stale-source-beads.sh"'

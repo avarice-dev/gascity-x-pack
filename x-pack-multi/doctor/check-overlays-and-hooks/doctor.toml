@@ -1,0 +1,2 @@
+description = "Verify provider hook overlays, effective Stop guards for mayors and owners, and script syntax and permissions"
+run = "run.sh"

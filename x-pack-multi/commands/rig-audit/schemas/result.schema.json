@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gc <binding> rig-audit report",
+  "type": "object",
+  "required": ["ok", "rigs", "city_route_issues"],
+  "properties": {
+    "ok": {"type": "boolean"},
+    "city_route_issues": {"type": "array", "items": {"type": "string"}},
+    "rigs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rig", "path", "prefix", "ok", "issues"],
+        "properties": {
+          "rig": {"type": "string"},
+          "path": {"type": "string"},
+          "prefix": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "issues": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,102 @@
+description = """
+Bounded fact-check, scope-fidelity critique, and gap-fill review expansion for deep research.
+
+Runs fact-checking and scope/quality critique in parallel, fills any blocking
+evidence gaps, revises the dossier, and re-verifies up to 2 total attempts.
+"""
+formula = "research-deep-review"
+type = "expansion"
+version = 1
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+
+[vars.depth]
+description = "Research depth forwarded from parent research formula."
+default = "deep"
+enum = ["light", "deep"]
+
+[[template]]
+id = "{target}.review-loop"
+title = "Run deep research adversarial critique and gap-fill loop"
+condition = "{{depth}} == deep"
+metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+description_file = "../assets/workflows/research-deep-review/{target}.review-loop.md"
+
+[template.check]
+max_attempts = 2
+
+[template.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/research-review-approved.sh"
+timeout = "10m"
+
+[[template.children]]
+id = "{target}.fact-check"
+title = "Deep research review: fact-check and citations"
+metadata = { "gc.run_target" = "{binding_prefix}ce-maint-rev", "gc.research.schema" = "research.review.v1", "gc.research.artifact_file" = "review-fact-check.md", "gc.research.review_stage" = "fact-check" }
+description_file = "../assets/workflows/research-deep-review/{target}.fact-check.md"
+
+[template.children.check]
+max_attempts = 3
+
+[template.children.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/research-check.sh"
+timeout = "5m"
+
+[[template.children]]
+id = "{target}.adversarial-critique"
+title = "Deep research review: scope fidelity, depth, and blind-spot audit"
+metadata = { "gc.run_target" = "{binding_prefix}ce-adv-rev", "gc.research.schema" = "research.review.v1", "gc.research.artifact_file" = "review-adversarial.md", "gc.research.review_stage" = "adversarial-critique" }
+description_file = "../assets/workflows/research-deep-review/{target}.adversarial-critique.md"
+
+[template.children.check]
+max_attempts = 3
+
+[template.children.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/research-check.sh"
+timeout = "5m"
+
+[[template.children]]
+id = "{target}.gap-fill"
+title = "Deep research review: targeted gap-fill investigation"
+needs = ["{target}.fact-check", "{target}.adversarial-critique"]
+metadata = { "gc.run_target" = "{binding_prefix}researcher", "gc.research.schema" = "research.gap_fill.v1", "gc.research.artifact_file" = "gap-fill.md" }
+description_file = "../assets/workflows/research-deep-review/{target}.gap-fill.md"
+
+[template.children.check]
+max_attempts = 3
+
+[template.children.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/research-check.sh"
+timeout = "5m"
+
+[[template.children]]
+id = "{target}.revise-dossier"
+title = "Deep research review: revise dossier and record verdict"
+needs = ["{target}.gap-fill"]
+metadata = { "gc.run_target" = "{binding_prefix}researcher", "gc.continuation_group" = "research-deep-review-fixes", "gc.research.schema" = "research.dossier.v1", "gc.research.artifact_file" = "dossier.md" }
+description_file = "../assets/workflows/research-deep-review/{target}.revise-dossier.md"
+
+[template.children.check]
+max_attempts = 3
+
+[template.children.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/research-check.sh"
+timeout = "5m"
+
+[[template]]
+id = "{target}"
+title = "Confirm approved deep research review"
+needs = ["{target}.review-loop"]
+condition = "{{depth}} == deep"
+metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+description_file = "../assets/workflows/research-deep-review/{target}.md"

@@ -1,0 +1,2 @@
+description = "Verify agent names, provider/hook parity, canonical models, shared agent.toml keys, and clean prompts"
+run = "run.sh"
