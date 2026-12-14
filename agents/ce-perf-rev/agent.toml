@@ -1,0 +1,16 @@
+description = "Compound Engineering conditional code reviewer for performance"
+scope = "rig"
+provider = "codex"
+pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
+work_query = '"{{.RigRoot}}/.gc-scripts/worker-work-query.sh" "{{.Agent}}"'
+scale_check = '"{{.RigRoot}}/.gc-scripts/worker-scale-check.sh" "{{.Agent}}"'
+auto_reclaim_stale_claims = true
+assigned_work_defer_limit = 5
+max_session_age = "4h"
+max_session_age_jitter = "20m"
+
+install_agent_hooks = ["codex"]
+
+[option_defaults]
+model = "gpt-6.2-sol"
+effort = "medium"

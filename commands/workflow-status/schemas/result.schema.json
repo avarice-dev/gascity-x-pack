@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gc <binding> workflow-status report",
+  "type": "object",
+  "required": ["ok", "workflows", "live_session_count", "human_gates", "alerts"],
+  "properties": {
+    "ok": {"type": "boolean"},
+    "workflows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "scope",
+          "id",
+          "title",
+          "status",
+          "convoys",
+          "active_steps",
+          "ready_steps",
+          "waiting_steps",
+          "stalled"
+        ],
+        "properties": {
+          "scope": {"type": "string"},
+          "id": {"type": "string"},
+          "title": {"type": ["string", "null"]},
+          "status": {"type": ["string", "null"]},
+          "convoys": {"type": "array", "items": {"type": "string"}},
+          "active_steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+          "ready_steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+          "waiting_steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+          "stalled": {"type": "boolean"}
+        }
+      }
+    },
+    "live_session_count": {"type": "integer", "minimum": 0},
+    "human_gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["scope", "id", "title", "type", "assignee", "status"],
+        "properties": {
+          "scope": {"type": "string"},
+          "id": {"type": "string"},
+          "title": {"type": ["string", "null"]},
+          "type": {"type": ["string", "null"]},
+          "assignee": {"type": ["string", "null"]},
+          "status": {"type": ["string", "null"]},
+          "report_sha": {"type": "string"}
+        }
+      }
+    },
+    "alerts": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "required": ["id", "title", "status", "assignee", "run_target"],
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": ["string", "null"]},
+        "status": {"type": "string"},
+        "assignee": {"type": "string"},
+        "run_target": {"type": "string"}
+      }
+    }
+  }
+}

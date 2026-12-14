@@ -1,0 +1,50 @@
+description = """
+Internal single-batch documentation edit formula drained by `docs-sweep`.
+
+Each invocation handles a single edit bead owning at most 1-2 documentation
+files inside an isolated git worktree, strictly following the `repo-docs` skill.
+"""
+formula = "docs-sweep-edit"
+version = 2
+target_required = true
+internal = true
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars]
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+[vars.worker_target]
+description = "Worker role that applies the 1-2 doc file edits (base name; binding prefix applied automatically)."
+default = "ce-work"
+
+[[steps]]
+id = "prepare-worktree"
+title = "Prepare isolated worktree for doc edit bead"
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/docs-sweep-edit/prepare-worktree.md"
+
+[[steps]]
+id = "edit-docs"
+title = "Edit assigned 1-2 docs following repo-docs skill"
+needs = ["prepare-worktree"]
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.docs_sweep.schema" = "docs-sweep.edit.v1" }
+description_file = "../assets/workflows/docs-sweep-edit/edit-docs.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/docs-sweep-check.sh"
+timeout = "5m"
+
+[[steps]]
+id = "close-edit-anchor"
+title = "Verify 1-2 file boundary and close edit bead"
+needs = ["edit-docs"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/docs-sweep-edit/close-edit-anchor.md"

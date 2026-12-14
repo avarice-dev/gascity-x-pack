@@ -1,0 +1,2 @@
+description = "Dry-run or apply safe cleanup of orphaned convoys, stale gc.routed_to, closed-bead worktrees, and stuck wisps"
+run = "run.sh"

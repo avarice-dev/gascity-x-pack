@@ -1,0 +1,65 @@
+description = """
+Compound Engineering final resolution expansion.
+
+Collects artifacts, verifies unresolved review state, and records a single
+finalize result routed to agents from this pack.
+"""
+formula = "compound-resolution"
+type = "expansion"
+version = 1
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+
+[vars.review_mode]
+description = "Review authority propagated from compound-build: report, agent, or interactive."
+default = "agent"
+enum = ["report", "agent", "interactive"]
+
+[[template]]
+id = "{target}.inventory-artifacts"
+title = "Inventory Compound Engineering artifacts"
+metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+description_file = "../assets/workflows/compound-resolution/{target}.inventory-artifacts.md"
+
+[[template]]
+id = "{target}.verify-resolution-report"
+title = "Verify read-only review resolution (report mode)"
+needs = ["{target}.inventory-artifacts"]
+condition = "{{review_mode}} == report"
+metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+description_file = "../assets/workflows/compound-resolution/{target}.verify-resolution-report.md"
+
+[[template]]
+id = "{target}.review-resolution"
+title = "Verify Compound Engineering review resolution"
+needs = ["{target}.inventory-artifacts"]
+condition = "{{review_mode}} != report"
+metadata = { "gc.run_target" = "{binding_prefix}ce-pr-resolver" }
+description_file = "../assets/workflows/compound-resolution/{target}.review-resolution.md"
+
+[[template]]
+id = "{target}.synthesize-resolution"
+title = "Synthesize Compound Engineering resolution"
+needs = ["{target}.verify-resolution-report", "{target}.review-resolution"]
+metadata = { "gc.run_target" = "{binding_prefix}ce-compound" }
+description_file = "../assets/workflows/compound-resolution/{target}.synthesize-resolution.md"
+
+[[template]]
+id = "{target}"
+title = "Finalize Compound Engineering build result"
+needs = ["{target}.synthesize-resolution"]
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.build.artifact_schema" = "gc.build.final-report.v1", "gc.build.artifact_path_keys" = "gc.build.final_report_path" }
+description_file = "../assets/workflows/compound-resolution/{target}.md"
+
+[template.check]
+max_attempts = 3
+
+[template.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/build-artifact-valid.sh"
+timeout = "5m"

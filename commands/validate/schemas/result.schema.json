@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gc <binding> validate report",
+  "type": "object",
+  "required": ["ok", "mode", "checks"],
+  "properties": {
+    "ok": {"type": "boolean"},
+    "mode": {"enum": ["fast", "full"]},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["check", "status", "detail", "exit_code"],
+        "properties": {
+          "check": {"type": "string"},
+          "status": {"enum": ["pass", "warn", "fail", "skipped_stopped"]},
+          "detail": {"type": "string"},
+          "exit_code": {"type": "integer"}
+        }
+      }
+    }
+  }
+}

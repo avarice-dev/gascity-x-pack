@@ -1,0 +1,11 @@
+[order]
+description = "Prune stopped Gas City (gc.managed=true) containers and networks (opt-in for unlabeled host pruning)"
+scope = "city"
+trigger = "cooldown"
+interval = "1h"
+timeout = "10m"
+no_work_gate = true
+exec = '"$PACK_DIR/assets/scripts/docker-cleanup.sh"'
+
+[order.env]
+GC_DOCKER_PRUNE_UNLABELED = "0"

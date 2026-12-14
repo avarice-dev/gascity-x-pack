@@ -1,0 +1,8 @@
+[order]
+description = "Clear stale gc.routed_to on graph.v2-wrapped source beads"
+scope = "city"
+trigger = "cooldown"
+interval = "5m"
+timeout = "60s"
+no_work_gate = true
+exec = '"$PACK_DIR/assets/scripts/workflow-hygiene.sh"'

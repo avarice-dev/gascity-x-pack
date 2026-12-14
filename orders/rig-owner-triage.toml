@@ -1,0 +1,16 @@
+# rig-owner-triage nudges every rig-owner session to run a survey pass on its
+# own rig (survey beads, write rollups, refresh its ASCII status file).
+#
+# City-scoped: the nudge script enumerates every rig-owner session city-wide,
+# so one instance covers the whole city. Left rig-scoped, each per-rig import
+# would register its own instance and every rig-owner would be nudged N times
+# per tick. Zero-token exec order on a 3h cooldown — no LLM call unless a
+# rig-owner actually writes a rollup during its survey.
+[order]
+description = "Nudge every rig-owner to survey its rig and refresh rollups + status file"
+scope = "city"
+trigger = "cooldown"
+interval = "3h"
+timeout = "60s"
+no_work_gate = true
+exec = '"$PACK_DIR/assets/scripts/rig-owner-triage.sh"'

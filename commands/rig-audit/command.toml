@@ -1,0 +1,2 @@
+description = "Audit rig registration, routes.jsonl, Dolt endpoint parity, hook overlays, and broken symlinks"
+run = "run.sh"

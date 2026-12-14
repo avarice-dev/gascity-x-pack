@@ -1,0 +1,2 @@
+description = "Validate city config in an isolated scratch copy, check script/JSON syntax, and run doctor checks"
+run = "run.sh"

@@ -1,0 +1,5 @@
+provider = "claude"
+scope = "rig"
+pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
+install_agent_hooks = ["claude"]
+option_defaults = { model = "claude-opus-5-5", effort = "high" }

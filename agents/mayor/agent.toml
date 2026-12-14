@@ -1,0 +1,5 @@
+scope = "city"
+provider = "antigravity"
+pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
+install_agent_hooks = ["antigravity"]
+option_defaults = { model = "gemini-4-neon-medium", effort = "medium" }
