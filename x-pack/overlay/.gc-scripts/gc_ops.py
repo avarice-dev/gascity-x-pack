@@ -1889,372 +1889,6 @@ def cmd_diff_guard(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_approve(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    state = resolve_requirements_state(repo)
-    if not state["path"]:
-        emit_stderr_digest("approve", ["no REQUIREMENTS.md found to approve"])
-        return EXIT_FAIL
-    target = Path(state["path"])
-    sha = sha256_file(target)
-    slug = re.sub(r"[^a-z0-9-]+", "-", (args.slug or f"approve-{sha[:8]}").lower()).strip("-") or f"approve-{sha[:8]}"
-    out_path = repo / PROPOSALS_DIR_REL / f"{slug}.yaml"
-    doc = {
-        "schema": "requirements-approval.v1",
-        "status": "approved",
-        "target_path": state["rel_path"],
-        "approved_sha256": sha,
-        "approved_by": args.by or "owner",
-        "approval_ref": args.ref or "direct-owner-cli",
-    }
-    if not args.dry_run:
-        atomic_write_text(out_path, dump_yaml(doc) + "\n")
-    result = {"ok": True, "path": str(out_path), "approved_sha256": sha, "dry_run": bool(args.dry_run)}
-    print(json.dumps(result, indent=2, sort_keys=True) if args.format == "json" else f"approved {state['rel_path']} ({sha[:12]}) -> {out_path}")
-    return EXIT_OK
-
-
-def _replace_yaml_contract_block(text: str, new_yaml: str) -> str:
-    """Replace the single fenced yaml contract block while preserving surrounding prose."""
-    normalized = text.replace("\r\n", "\n")
-    m_sec = re.search(r"(?ms)^##\s+Canonical Contract\s*$(.*?)(?=^##\s|\Z)", normalized)
-    if m_sec:
-        sec_start = m_sec.start(1)
-        sec_text = m_sec.group(1)
-        matches = list(_FENCED_YAML_RE.finditer(sec_text))
-        if len(matches) != 1:
-            raise YamlError(f"expected exactly 1 fenced yaml contract block, found {len(matches)}")
-        m = matches[0]
-        abs_start = sec_start + m.start(1)
-        abs_end = sec_start + m.end(1)
-    else:
-        matches = list(_FENCED_YAML_RE.finditer(normalized))
-        if len(matches) != 1:
-            raise YamlError(f"expected exactly 1 fenced yaml contract block, found {len(matches)}")
-        m = matches[0]
-        abs_start = m.start(1)
-        abs_end = m.end(1)
-    return normalized[:abs_start] + new_yaml + normalized[abs_end:]
-
-
-def _replace_frontmatter_block(text: str, new_fm: dict[str, Any]) -> str:
-    normalized = text.replace("\r\n", "\n")
-    if not normalized.startswith("---\n"):
-        raise YamlError("missing opening YAML frontmatter delimiter '---'")
-    lines = normalized.split("\n")
-    end_idx: int | None = None
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-    if end_idx is None:
-        raise YamlError("missing closing YAML frontmatter delimiter '---'")
-    body = "\n".join(lines[end_idx + 1 :])
-    return "---\n" + dump_yaml(new_fm) + "\n---\n" + body
-
-
-def _merge_requirement_entries(
-    existing: list[Any],
-    proposal: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[str], list[str], list[str]]:
-    """Merge remove/requirements/add/update lists from proposal into existing entries."""
-    entries: list[dict[str, Any]] = [dict(e) for e in existing if isinstance(e, dict)]
-    index_by_id: dict[str, int] = {}
-    for idx, e in enumerate(entries):
-        rid = str(e.get("id", "")).strip()
-        if rid:
-            index_by_id[rid] = idx
-
-    removed_ids: list[str] = []
-    added_ids: list[str] = []
-    updated_ids: list[str] = []
-
-    raw_remove = proposal.get("remove")
-    if raw_remove is not None:
-        if not isinstance(raw_remove, list):
-            raise YamlError("proposal.remove must be a list")
-        remove_set: set[str] = set()
-        for item in raw_remove:
-            if isinstance(item, dict):
-                rid = str(item.get("id", "")).strip()
-            else:
-                rid = str(item).strip()
-            if rid:
-                remove_set.add(rid)
-        if remove_set:
-            kept: list[dict[str, Any]] = []
-            for e in entries:
-                rid = str(e.get("id", "")).strip()
-                if rid in remove_set:
-                    removed_ids.append(rid)
-                else:
-                    kept.append(e)
-            entries = kept
-            index_by_id = {
-                str(e.get("id", "")).strip(): idx
-                for idx, e in enumerate(entries)
-                if str(e.get("id", "")).strip()
-            }
-
-    for key in ("requirements", "add", "update"):
-        raw_items = proposal.get(key)
-        if raw_items is None:
-            continue
-        if not isinstance(raw_items, list):
-            raise YamlError(f"proposal.{key} must be a list")
-        for idx, item in enumerate(raw_items):
-            if not isinstance(item, dict):
-                raise YamlError(f"proposal.{key}[{idx}] must be a mapping")
-            rid = str(item.get("id", "")).strip()
-            if not rid:
-                raise YamlError(f"proposal.{key}[{idx}].id is required")
-            if rid in index_by_id:
-                pos = index_by_id[rid]
-                merged = dict(entries[pos])
-                merged.update(item)
-                entries[pos] = merged
-                if rid not in updated_ids:
-                    updated_ids.append(rid)
-            else:
-                entries.append(dict(item))
-                index_by_id[rid] = len(entries) - 1
-                if rid not in added_ids:
-                    added_ids.append(rid)
-
-    return entries, added_ids, updated_ids, removed_ids
-
-
-def cmd_apply_proposal(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    if not repo.is_dir():
-        emit_stderr_digest("apply-proposal", [f"repo not found: {repo}"])
-        return EXIT_TEMPFAIL
-
-    prop_arg = Path(args.proposal)
-    if prop_arg.is_absolute():
-        proposal_path = prop_arg
-    else:
-        cand = repo / prop_arg
-        proposal_path = cand if cand.exists() else prop_arg.resolve()
-    if not proposal_path.is_file():
-        emit_stderr_digest("apply-proposal", [f"proposal file not found: {proposal_path}"])
-        return EXIT_FAIL
-
-    try:
-        proposal = parse_yaml_strict(proposal_path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, YamlError) as exc:
-        emit_stderr_digest("apply-proposal", [f"invalid proposal YAML {proposal_path}: {exc}"])
-        return EXIT_FAIL
-    if not isinstance(proposal, dict):
-        emit_stderr_digest("apply-proposal", ["proposal file must be a YAML mapping"])
-        return EXIT_FAIL
-
-    state = resolve_requirements_state(repo)
-    if state["status"] in ("conflict", "duplicate_identical", "symlink_escape", "schema_invalid"):
-        emit_stderr_digest("apply-proposal", state["errors"])
-        return EXIT_FAIL
-
-    bootstrapped = state["status"] == "missing"
-    if bootstrapped:
-        rel_target = CANONICAL_REQ_REL
-        target = repo / rel_target
-        fm: dict[str, Any] = {
-            "schema": "requirements.v1",
-            "enforce_mode": str(proposal.get("enforce_mode") or "bootstrap"),
-            "location_policy": "canonical",
-        }
-        if proposal.get("ratified_by"):
-            fm["ratified_by"] = str(proposal["ratified_by"]).strip()
-        contract: dict[str, Any] = {"requirements": [], "components": {}}
-        existing_text = ""
-        fm_changed = True
-    else:
-        rel_target = state["rel_path"]
-        target = Path(state["path"])
-        existing_text = target.read_text(encoding="utf-8", errors="replace")
-        try:
-            fm, contract = extract_requirements_contract(existing_text)
-        except YamlError as exc:
-            emit_stderr_digest("apply-proposal", [f"cannot parse existing {rel_target}: {exc}"])
-            return EXIT_FAIL
-        fm = dict(fm)
-        fm_changed = False
-        if proposal.get("enforce_mode") is not None:
-            fm["enforce_mode"] = str(proposal["enforce_mode"]).strip()
-            fm_changed = True
-        if proposal.get("ratified_by") is not None:
-            fm["ratified_by"] = str(proposal["ratified_by"]).strip()
-            fm_changed = True
-
-    def _build_proposal_text() -> tuple[str, list[str], list[str], list[str]]:
-        raw_reqs = contract.get("requirements")
-        if raw_reqs is None:
-            raw_reqs = []
-        if not isinstance(raw_reqs, list):
-            raise YamlError("existing contract.requirements must be a list")
-        merged_reqs, added, updated, removed = _merge_requirement_entries(raw_reqs, proposal)
-        new_contract = dict(contract)
-        new_contract["requirements"] = merged_reqs
-
-        if "components" in proposal:
-            prop_comps = proposal.get("components")
-            if not isinstance(prop_comps, dict):
-                raise YamlError("proposal.components must be a mapping")
-            cur_comps = new_contract.get("components")
-            if cur_comps is None:
-                cur_comps = {}
-            if not isinstance(cur_comps, dict):
-                raise YamlError("existing contract.components must be a mapping")
-            merged_comps = dict(cur_comps)
-            for cname, cval in prop_comps.items():
-                if isinstance(cval, dict) and isinstance(merged_comps.get(cname), dict):
-                    mc = dict(merged_comps[cname])
-                    mc.update(cval)
-                    merged_comps[cname] = mc
-                else:
-                    merged_comps[cname] = cval
-            new_contract["components"] = merged_comps
-
-        extra_body = proposal.get("body") if proposal.get("body") is not None else proposal.get("markdown")
-        extra_md = ""
-        if extra_body is not None:
-            if not isinstance(extra_body, str):
-                raise YamlError("proposal.body/markdown must be a string")
-            extra_md = extra_body.strip()
-
-        new_yaml = dump_yaml(new_contract)
-        if bootstrapped:
-            title = str(proposal.get("title") or "Requirements").strip()
-            parts = [
-                "---",
-                dump_yaml(fm),
-                "---",
-                "",
-                f"# {title}",
-                "",
-                "## Canonical Contract",
-                "",
-                "```yaml",
-                new_yaml,
-                "```",
-            ]
-            if extra_md:
-                parts.extend(["", extra_md])
-            rendered = "\n".join(parts) + "\n"
-        else:
-            rendered = _replace_yaml_contract_block(existing_text, new_yaml)
-            if fm_changed:
-                rendered = _replace_frontmatter_block(rendered, fm)
-            if extra_md:
-                base = rendered.rstrip("\n")
-                rendered = f"{base}\n\n{extra_md}\n"
-            elif not rendered.endswith("\n"):
-                rendered += "\n"
-        return rendered, added, updated, removed
-
-    try:
-        new_text, added_ids, updated_ids, removed_ids = _build_proposal_text()
-    except YamlError as exc:
-        emit_stderr_digest("apply-proposal", [str(exc)])
-        return EXIT_FAIL
-
-    # Validate candidate before any atomic write.
-    with tempfile.TemporaryDirectory(prefix="gc-req-validate-") as td:
-        cand_path = Path(td) / ".requirements-candidate.md"
-        cand_path.write_text(new_text, encoding="utf-8")
-        errors, info = validate_requirements_file(repo, cand_path, require_tracked=False)
-    if errors:
-        emit_stderr_digest("apply-proposal", errors)
-        return EXIT_FAIL
-
-    new_sha = sha256_text(new_text)
-    approver = (args.by or str(proposal.get("approved_by") or "") or str(proposal.get("ratified_by") or "") or "owner").strip()
-    approval_ref = (args.ref or str(proposal.get("approval_ref") or "") or "apply-proposal-cli").strip()
-
-    updated_proposal = dict(proposal)
-    if str(updated_proposal.get("schema") or "").strip() not in ("requirements-approval.v1", "requirements.proposal.v1"):
-        updated_proposal["schema"] = "requirements-approval.v1"
-    updated_proposal["status"] = "approved"
-    updated_proposal["target_path"] = rel_target
-    updated_proposal["approved_sha256"] = new_sha
-    updated_proposal["approved_by"] = approver
-    updated_proposal["approval_ref"] = approval_ref
-
-    proposals_dir = (repo / PROPOSALS_DIR_REL).resolve()
-    prop_resolved = proposal_path.resolve()
-    approval_path = prop_resolved
-    extra_approval_path: Path | None = None
-    if prop_resolved.parent != proposals_dir or prop_resolved.suffix != ".yaml":
-        slug = re.sub(r"[^a-z0-9-]+", "-", proposal_path.stem.lower()).strip("-") or f"approve-{new_sha[:8]}"
-        extra_approval_path = repo / PROPOSALS_DIR_REL / f"{slug}.yaml"
-        approval_path = extra_approval_path
-
-    if not args.dry_run:
-        atomic_write_text(target, new_text)
-        atomic_write_text(proposal_path, dump_yaml(updated_proposal) + "\n")
-        if extra_approval_path is not None:
-            approval_doc = {
-                "schema": "requirements-approval.v1",
-                "status": "approved",
-                "target_path": rel_target,
-                "approved_sha256": new_sha,
-                "approved_by": approver,
-                "approval_ref": approval_ref,
-            }
-            atomic_write_text(extra_approval_path, dump_yaml(approval_doc) + "\n")
-
-    result = {
-        "ok": True,
-        "path": str(target),
-        "rel_path": rel_target,
-        "proposal_path": str(proposal_path),
-        "approval_path": str(approval_path),
-        "approved_sha256": new_sha,
-        "bootstrapped": bootstrapped,
-        "added": added_ids,
-        "updated": updated_ids,
-        "removed": removed_ids,
-        "ids": info["ids"],
-        "dry_run": bool(args.dry_run),
-    }
-    if args.format == "json":
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        action = "bootstrapped" if bootstrapped else "updated"
-        prefix = "dry-run: would have " if args.dry_run else ""
-        print(
-            f"{prefix}{action} {rel_target} (sha256={new_sha[:12]}, "
-            f"added={len(added_ids)}, updated={len(updated_ids)}, removed={len(removed_ids)}) -> {approval_path}"
-        )
-    return EXIT_OK
-
-
-def cmd_migrate(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    legacy = repo / LEGACY_REQ_REL
-    canonical = repo / CANONICAL_REQ_REL
-    if canonical.exists() and not legacy.exists():
-        print(json.dumps({"ok": True, "action": "noop", "path": CANONICAL_REQ_REL}) if args.format == "json" else "already canonical")
-        return EXIT_OK
-    if not legacy.exists():
-        emit_stderr_digest("migrate", ["no root REQUIREMENTS.md found to migrate"])
-        return EXIT_FAIL
-    if canonical.exists():
-        emit_stderr_digest("migrate", [f"both {LEGACY_REQ_REL} and {CANONICAL_REQ_REL} exist; resolve conflict manually"])
-        return EXIT_FAIL
-    if args.apply:
-        canonical.parent.mkdir(parents=True, exist_ok=True)
-        if is_git_repo(repo) and git_is_tracked(repo, LEGACY_REQ_REL):
-            git_run(repo, "mv", LEGACY_REQ_REL, CANONICAL_REQ_REL, check=True)
-        else:
-            os.replace(legacy, canonical)
-        msg = f"migrated {LEGACY_REQ_REL} -> {CANONICAL_REQ_REL}"
-    else:
-        msg = f"dry-run: would move {LEGACY_REQ_REL} -> {CANONICAL_REQ_REL} (pass --apply to execute)"
-    print(json.dumps({"ok": True, "applied": bool(args.apply), "from": LEGACY_REQ_REL, "to": CANONICAL_REQ_REL}) if args.format == "json" else msg)
-    return EXIT_OK
-
-
 # ---------------------------------------------------------------------------
 # Hygiene checks: provenance, doc-bloat, comments, stale-refs, commits, gate, audit
 # ---------------------------------------------------------------------------
@@ -2771,36 +2405,6 @@ def _emit_check_result(check_name: str, findings: list[dict[str, Any]], fmt: str
     return EXIT_FAIL if blocking else EXIT_OK
 
 
-def cmd_provenance(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    try:
-        findings = run_provenance(repo, resolve_diff_range(repo, args.diff, args.base_sha, args.head_sha), args.full, parse_csv_arg(args.files))
-    except OpsError as exc:
-        emit_stderr_digest("provenance", [str(exc)])
-        return EXIT_TEMPFAIL
-    return _emit_check_result("provenance", findings, args.format, args.max_stderr)
-
-
-def cmd_doc_bloat(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    try:
-        findings = run_doc_bloat(repo, resolve_diff_range(repo, args.diff, args.base_sha, args.head_sha), args.full, parse_csv_arg(args.files))
-    except OpsError as exc:
-        emit_stderr_digest("doc-bloat", [str(exc)])
-        return EXIT_TEMPFAIL
-    return _emit_check_result("doc-bloat", findings, args.format, args.max_stderr)
-
-
-def cmd_comments(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    try:
-        findings = run_comments(repo, resolve_diff_range(repo, args.diff, args.base_sha, args.head_sha), args.full, parse_csv_arg(args.files))
-    except OpsError as exc:
-        emit_stderr_digest("comments", [str(exc)])
-        return EXIT_TEMPFAIL
-    return _emit_check_result("comments", findings, args.format, args.max_stderr)
-
-
 def cmd_stale_refs(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
@@ -2815,17 +2419,6 @@ def cmd_stale_refs(args: argparse.Namespace) -> int:
         atomic_write_text(Path(args.output), _format_findings(findings, "json") + "\n")
     rc = _emit_check_result("stale-refs", findings, args.format, args.max_stderr)
     return EXIT_OK if args.no_fail_on_findings else rc
-
-
-def cmd_commits(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    try:
-        msg_file = Path(args.message_file) if args.message_file else None
-        findings = run_commits(repo, args.diff, args.message, msg_file)
-    except OpsError as exc:
-        emit_stderr_digest("commits", [str(exc)])
-        return EXIT_TEMPFAIL
-    return _emit_check_result("commits", findings, args.format, args.max_stderr)
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -3379,10 +2972,8 @@ _GIT_RO_SUBCOMMANDS = {
     "rev-parse", "cat-file", "check-ignore", "describe", "shortlog",
 }
 _GC_OPS_SAFE_SUBCOMMANDS = {
-    "apply-proposal", "approve", "migrate",
     "resolve", "validate", "query", "diff-guard", "audit", "discover-gates",
-    "doc-prescan", "stale-refs", "provenance", "comments", "doc-bloat", "gate",
-    "receipt", "verify-anchors", "repo-map", "classify-tier", "tier",
+    "doc-prescan", "stale-refs", "gate", "receipt", "repo-map",
 }
 _INLINE_WRITE_RE = re.compile(
     r"""(?:open\s*\([^)]*['"](?:w|a|x|wb|ab|r\+|w\+|a\+|rb\+|wb\+|ab\+)['"]|"""
@@ -3838,7 +3429,6 @@ class ReviewLane:
     step: str
     pattern: str = ""
     always: bool = False
-    optional: bool = False
     aliases: tuple[str, ...] = ()
 
 
@@ -3864,7 +3454,7 @@ CODE_REVIEW_LANES = (
                r"(\.tsx|\.jsx|\.vue|\.svelte|frontend|ui/|browser|dom|component)", aliases=("frontend-races",)),
     ReviewLane("testing", "ce-test-rev", "testing-review", r"(test|spec|_test\.)"),
     ReviewLane("agent-native", "ce-agent-rev", "agent-native-review", r"(agent|prompt|skill|template|mcp|tool)"),
-    ReviewLane("learnings", "ce-learnings", "learnings-research", optional=True),
+    ReviewLane("learnings", "ce-learnings", "learnings-research"),
 )
 PLAN_REVIEW_LANES = (
     ReviewLane("coherence", "ce-coher-rev", "coherence-review", always=True, aliases=("plan-coherence", "ce-plan-coh")),
@@ -4579,90 +4169,6 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
     return EXIT_FAIL if errors else EXIT_OK
 
 
-def cmd_validate_doc_claims(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    files = parse_csv_arg(args.files)
-    if not files:
-        emit_stderr_digest("validate-doc-claims", ["--files is required"])
-        return EXIT_USAGE
-    findings = run_stale_refs(repo, None, True, files)
-    return _emit_check_result("validate-doc-claims", findings, args.format, args.max_stderr)
-
-
-_ANCHOR_REF_RE = re.compile(r"`([A-Za-z0-9_./-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?`")
-
-
-def cmd_verify_anchors(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    targets: list[Path] = []
-    if args.files:
-        targets = [repo / f if not Path(f).is_absolute() else Path(f) for f in parse_csv_arg(args.files)]
-    else:
-        sol_dir = Path(args.dir) if args.dir else (repo / "docs" / "solutions")
-        if sol_dir.is_dir():
-            targets = sorted(sol_dir.rglob("*.md"))
-    errors: list[dict[str, Any]] = []
-    checked = 0
-    for doc in targets:
-        if not doc.is_file():
-            continue
-        rel_doc = doc.relative_to(repo).as_posix() if doc.is_relative_to(repo) else str(doc)
-        for lineno, line in _read_lines_numbered(doc):
-            for m in _ANCHOR_REF_RE.finditer(line):
-                checked += 1
-                ref_rel, start_s, end_s = m.group(1), m.group(2), m.group(3)
-                ref_path = repo / ref_rel
-                if not ref_path.is_file():
-                    errors.append({"file": rel_doc, "line": lineno, "ref": m.group(0), "reason": "file not found"})
-                    continue
-                total_lines = len(ref_path.read_text(encoding="utf-8", errors="ignore").splitlines())
-                end_line = int(end_s or start_s)
-                if end_line > total_lines:
-                    errors.append({"file": rel_doc, "line": lineno, "ref": m.group(0), "reason": f"line {end_line} > EOF ({total_lines})"})
-    out = {"ok": not errors, "files": len(targets), "anchors_checked": checked, "errors": errors}
-    if args.format == "json":
-        print(json.dumps(out, indent=2, sort_keys=True))
-    elif errors:
-        emit_stderr_digest("verify-anchors", [f"{e['file']}:{e['line']} {e['ref']}: {e['reason']}" for e in errors])
-    else:
-        print(f"verify-anchors: ok ({checked} anchors across {len(targets)} files)")
-    return EXIT_FAIL if errors else EXIT_OK
-
-
-def _classify_tier_data(repo: Path, diff_range: str | None, request_text: str) -> dict[str, Any]:
-    files = git_changed_files(repo, diff_range) if is_git_repo(repo) else []
-    exec_lines = _count_executable_lines(repo, diff_range) if is_git_repo(repo) else 0
-    joined = " ".join(files).lower() + " " + request_text.lower()
-    sensitive = bool(re.search(r"(auth|crypto|secret|security|migrat|schema|breaking|architecture|refactor|multi-rig|rewrite)", joined))
-    if sensitive or exec_lines >= 200 or len(files) >= 10:
-        tier = "deep"
-        reason = "sensitive scope or large multi-file change"
-    elif exec_lines > 0 and exec_lines <= 30 and len(files) <= 2 and not sensitive:
-        tier = "tiny"
-        reason = "small bounded change (<=30 executable lines, <=2 files)"
-    elif re.search(r"\b(typo|rename|bump|one-line|tiny|comment fix)\b", request_text, re.IGNORECASE) and not sensitive:
-        tier = "tiny"
-        reason = "request indicates tiny bounded edit"
-    else:
-        tier = "standard"
-        reason = "default balanced workflow tier"
-    return {"schema": "gc.classify_tier.v1", "tier": tier, "executable_lines": exec_lines, "files_count": len(files), "sensitive": sensitive, "reason": reason}
-
-
-def cmd_classify_tier(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    req = args.request or ""
-    if args.request_file and Path(args.request_file).is_file():
-        req = Path(args.request_file).read_text(encoding="utf-8", errors="replace")
-    data = _classify_tier_data(repo, args.diff, req)
-    print(data["tier"] if args.format == "text" else json.dumps(data, indent=2, sort_keys=True))
-    return EXIT_OK
-
-
-def cmd_tier(args: argparse.Namespace) -> int:
-    return cmd_classify_tier(args)
-
-
 def cmd_repo_map(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
@@ -5093,96 +4599,6 @@ def cmd_teardown(args: argparse.Namespace) -> int:
     if args.artifact_root and (rc := _teardown_receipt(args, root, launcher)) != EXIT_OK:
         return rc
     return _cleanup_worktrees(args.root_id, root, launcher)
-
-
-def cmd_profile(args: argparse.Namespace) -> int:
-    root = Path(args.artifact_root)
-    if not root.is_dir():
-        emit_stderr_digest("profile", [f"artifact root not found: {root}"])
-        return EXIT_TEMPFAIL
-    total_bytes = 0
-    file_count = 0
-    largest = ("", 0)
-    oversized: list[dict[str, Any]] = []
-    for p in sorted(root.rglob("*")):
-        if not p.is_file():
-            continue
-        sz = p.stat().st_size
-        total_bytes += sz
-        file_count += 1
-        rel = p.relative_to(root).as_posix()
-        if sz > largest[1]:
-            largest = (rel, sz)
-        if sz > CONTEXT_MAX_BYTES:
-            oversized.append({"path": rel, "bytes": sz, "limit": CONTEXT_MAX_BYTES})
-    out = {
-        "schema": "gc.profile.v1",
-        "artifact_root": str(root),
-        "file_count": file_count,
-        "total_bytes": total_bytes,
-        "largest_file": {"path": largest[0], "bytes": largest[1]},
-        "oversized": oversized,
-    }
-    print(json.dumps(out, indent=2, sort_keys=True))
-    return EXIT_OK
-
-
-def cmd_repair(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    if not repo.is_dir():
-        emit_stderr_digest("repair", [f"repo not found: {repo}"])
-        return EXIT_TEMPFAIL
-    actions: list[str] = []
-    if (repo / "plans").exists() and is_git_repo(repo) and not git_is_ignored(repo, "plans/"):
-        gi = repo / ".gitignore"
-        if args.apply:
-            existing = gi.read_text(encoding="utf-8") if gi.is_file() else ""
-            sep = "" if (not existing or existing.endswith("\n")) else "\n"
-            atomic_write_text(gi, existing + sep + "plans/\n")
-            actions.append("added plans/ to .gitignore")
-        else:
-            actions.append("would add plans/ to .gitignore")
-    out = {"ok": True, "applied": bool(args.apply), "actions": actions}
-    print(json.dumps(out, indent=2, sort_keys=True))
-    return EXIT_OK
-
-
-def cmd_rollback(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    if not is_git_repo(repo):
-        emit_stderr_digest("rollback", [f"not a git repository: {repo}"])
-        return EXIT_TEMPFAIL
-    prefix = "refs/gc-checkpoints/"
-    if args.action == "list":
-        proc = git_run(repo, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
-        refs = [{"ref": ln.split()[0], "sha": ln.split()[1]} for ln in proc.stdout.splitlines() if ln.strip()]
-        print(json.dumps({"refs": refs}, indent=2, sort_keys=True))
-        return EXIT_OK
-    name = re.sub(r"[^A-Za-z0-9._/-]+", "-", (args.name or "").strip()).strip("/")
-    if not name:
-        emit_stderr_digest("rollback", ["--name is required for create|restore|delete"])
-        return EXIT_USAGE
-    ref = f"{prefix}{name}"
-    if args.action == "create":
-        target = args.ref or "HEAD"
-        git_run(repo, "update-ref", ref, target, check=True)
-        sha = git_run(repo, "rev-parse", ref, check=True).stdout.strip()
-        print(json.dumps({"ok": True, "action": "create", "ref": ref, "sha": sha}, sort_keys=True))
-        return EXIT_OK
-    if args.action == "delete":
-        git_run(repo, "update-ref", "-d", ref, check=True)
-        print(json.dumps({"ok": True, "action": "delete", "ref": ref}, sort_keys=True))
-        return EXIT_OK
-    if args.action == "restore":
-        sha = git_run(repo, "rev-parse", "--verify", ref).stdout.strip()
-        if not sha:
-            emit_stderr_digest("rollback", [f"checkpoint not found: {ref}"])
-            return EXIT_FAIL
-        if args.apply:
-            git_run(repo, "reset", "--hard", sha, check=True)
-        print(json.dumps({"ok": True, "action": "restore", "ref": ref, "sha": sha, "applied": bool(args.apply)}, sort_keys=True))
-        return EXIT_OK
-    return EXIT_USAGE
 
 
 def _gc_bin() -> str:
@@ -6438,7 +5854,6 @@ def cmd_validate_verify_evidence(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-VERIFY_MODES = ("item", "integration", "repro-red", "fix-green")
 # Timeout, runner-setup and signal exit codes: the gate did not judge the tree.
 _GATE_INFRA_CODES = frozenset({124, 125, 126, 127, 130, 137, 143})
 # repro-red additionally refuses pass, usage/interrupt/collection errors and any signal.
@@ -7703,49 +7118,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--approval", default=None)
     p.set_defaults(func=cmd_diff_guard)
 
-    # 5. approve
-    p = sub.add_parser("approve", help="Record owner approval SHA for REQUIREMENTS.md")
-    add_repo_fmt(p, "text")
-    p.add_argument("--slug", default="")
-    p.add_argument("--by", default="owner")
-    p.add_argument("--ref", default="")
-    p.add_argument("--dry-run", action="store_true")
-    p.set_defaults(func=cmd_approve)
-
-    # 5b. apply-proposal
-    p = sub.add_parser("apply-proposal", help="Validate, apply, and approve a requirements YAML proposal")
-    p.add_argument("proposal", help="Path to YAML proposal file (e.g. plans/requirements-proposals/<slug>.yaml)")
-    add_repo_fmt(p, "text")
-    p.add_argument("--by", default="", help="Approver identity (defaults to proposal field or 'owner')")
-    p.add_argument("--ref", default="", help="Approval reference (defaults to proposal field or 'apply-proposal-cli')")
-    p.add_argument("--dry-run", action="store_true")
-    p.set_defaults(func=cmd_apply_proposal)
-
-    # 6. migrate
-    p = sub.add_parser("migrate", help="Migrate root REQUIREMENTS.md to docs/REQUIREMENTS.md")
-    add_repo_fmt(p, "text")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(func=cmd_migrate)
-
-    # 7. provenance
-    p = sub.add_parser("provenance", help="Check diff/repo for leaked workflow/bead IDs or AI chatter")
-    add_repo_fmt(p, "text")
-    add_diff_flags(p)
-    p.set_defaults(func=cmd_provenance)
-
-    # 8. doc-bloat
-    p = sub.add_parser("doc-bloat", help="Check for unsolicited doc dirs and doc-line inflation")
-    add_repo_fmt(p, "text")
-    add_diff_flags(p)
-    p.set_defaults(func=cmd_doc_bloat)
-
-    # 9. comments
-    p = sub.add_parser("comments", help="Check comments for hack-justifying/hedging/AI chatter")
-    add_repo_fmt(p, "text")
-    add_diff_flags(p)
-    p.set_defaults(func=cmd_comments)
-
-    # 10. stale-refs
+    # 5. stale-refs
     p = sub.add_parser("stale-refs", help="Check Markdown links, anchors, and backticked paths")
     add_repo_fmt(p, "text")
     p.add_argument("--diff", default=None)
@@ -7756,16 +7129,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-fail-on-findings", action="store_true", help="Exit 0 when the scan ran, whatever it found")
     p.set_defaults(func=cmd_stale_refs)
 
-    # 11. commits
-    p = sub.add_parser("commits", help="Check commit messages for provenance leaks")
-    add_repo_fmt(p, "text")
-    p.add_argument("--diff", default=None)
-    p.add_argument("--message", default=None)
-    p.add_argument("--message-file", default=None)
-    p.add_argument("--max-stderr", type=int, default=DEFAULT_MAX_STDERR)
-    p.set_defaults(func=cmd_commits)
-
-    # 12. gate
+    # 6. gate
     p = sub.add_parser("gate", help="Run consolidated diff-guard + hygiene gate bundle")
     add_repo_fmt(p, "text")
     add_diff_flags(p)
@@ -7894,37 +7258,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", choices=("json", "text"), default="json")
     p.set_defaults(func=cmd_findings_mechanics)
 
-    # 23. validate-doc-claims
-    p = sub.add_parser("validate-doc-claims", help="Validate doc claims against repository")
-    add_repo_fmt(p, "text")
-    p.add_argument("--files", required=True)
-    p.add_argument("--max-stderr", type=int, default=DEFAULT_MAX_STDERR)
-    p.set_defaults(func=cmd_validate_doc_claims)
-
-    # 24. verify-anchors
-    p = sub.add_parser("verify-anchors", help="Verify file:line anchors in docs/solutions/")
-    add_repo_fmt(p, "json")
-    p.add_argument("--dir", default="")
-    p.add_argument("--files", default="")
-    p.set_defaults(func=cmd_verify_anchors)
-
-    # 25. classify-tier
-    p = sub.add_parser("classify-tier", help="Classify change/request into tiny|standard|deep")
-    add_repo_fmt(p, "json")
-    p.add_argument("--diff", default=None)
-    p.add_argument("--request", default="")
-    p.add_argument("--request-file", default="")
-    p.set_defaults(func=cmd_classify_tier)
-
-    # 26. tier
-    p = sub.add_parser("tier", help="Alias for classify-tier")
-    add_repo_fmt(p, "json")
-    p.add_argument("--diff", default=None)
-    p.add_argument("--request", default="")
-    p.add_argument("--request-file", default="")
-    p.set_defaults(func=cmd_tier)
-
-    # 27. repo-map
+    # 23. repo-map
     p = sub.add_parser("repo-map", help="Generate bounded <=40KB Markdown repo map")
     add_repo_fmt(p, "text")
     p.add_argument("--output", default="")
@@ -7958,27 +7292,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tier", default="")
     p.set_defaults(func=cmd_teardown)
 
-    # 29. profile
-    p = sub.add_parser("profile", help="Inspect artifact root sizes and ACP limits")
-    p.add_argument("--artifact-root", required=True)
-    p.set_defaults(func=cmd_profile)
-
-    # 30. repair
-    p = sub.add_parser("repair", help="Safe deterministic workspace repair (dry-run default)")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(func=cmd_repair)
-
-    # 31. rollback
-    p = sub.add_parser("rollback", help="Manage refs/gc-checkpoints/<name> git checkpoints")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--action", choices=("create", "list", "restore", "delete"), default="list")
-    p.add_argument("--name", default="")
-    p.add_argument("--ref", default="HEAD")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(func=cmd_rollback)
-
-    # 32. mint-convoy
+    # mint-convoy
     p = sub.add_parser("mint-convoy", help="Idempotent convoy & child bead minter for build and docs-sweep plans")
     p.add_argument("--root", required=True, help="Workflow root bead ID")
     p.add_argument("--plan", required=True, help="Path to plan/decomposition markdown file")
