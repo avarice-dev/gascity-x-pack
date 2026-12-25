@@ -188,6 +188,53 @@ metadata_value() {
   ' <<< "$json" || fail_infra "cannot extract bead metadata key $key"
 }
 
+# Resolve work_dir from step bead -> root bead -> unwrapped source anchor bead
+# (gc.source_anchor_id or gc.input_convoy_id -> gc.drain_member_id).
+# Usage: resolve_anchor_work_dir "$BEAD_JSON" "$ROOT_JSON" "$GC_ERR"
+resolve_anchor_work_dir() {
+  local bead_json="$1" root_json="$2" err_file="$3"
+  local wd="" anchor_id="" input_convoy="" convoy_json="" synth_kind="" anchor_json=""
+
+  wd="$(metadata_value "$bead_json" "gc.work_dir")"
+  [ -n "$wd" ] || wd="$(metadata_value "$bead_json" "work_dir")"
+  if [ -n "$wd" ]; then
+    printf '%s\n' "$wd"
+    return 0
+  fi
+
+  wd="$(metadata_value "$root_json" "gc.work_dir")"
+  [ -n "$wd" ] || wd="$(metadata_value "$root_json" "work_dir")"
+  if [ -n "$wd" ]; then
+    printf '%s\n' "$wd"
+    return 0
+  fi
+
+  anchor_id="$(metadata_value "$root_json" "gc.source_anchor_id")"
+  if [ -z "$anchor_id" ]; then
+    input_convoy="$(metadata_value "$root_json" "gc.input_convoy_id")"
+    if [ -n "$input_convoy" ]; then
+      convoy_json="$(fetch_bead_json "$input_convoy" "$err_file")"
+      synth_kind="$(metadata_value "$convoy_json" "gc.synthetic_kind")"
+      if [ "$synth_kind" = "drain-unit-convoy" ]; then
+        anchor_id="$(metadata_value "$convoy_json" "gc.drain_member_id")"
+      else
+        anchor_id="$input_convoy"
+      fi
+    fi
+  fi
+
+  if [ -n "$anchor_id" ]; then
+    anchor_json="$(fetch_bead_json "$anchor_id" "$err_file")"
+    wd="$(metadata_value "$anchor_json" "gc.work_dir")"
+    [ -n "$wd" ] || wd="$(metadata_value "$anchor_json" "work_dir")"
+    if [ -n "$wd" ]; then
+      printf '%s\n' "$wd"
+      return 0
+    fi
+  fi
+  return 0
+}
+
 # 4-leg federated molecule member reader using `gc ready` (never `gc bd list --metadata-field`).
 # Runs all 4 status legs concurrently and fails closed if any leg fails.
 gmol_ready() {

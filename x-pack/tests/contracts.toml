@@ -203,9 +203,9 @@ builtin = true
 
 [keys."gc.bugfix.artifact_root"]
 scope = "root"
-terminal = true
 producers = ["compound-bugfix/fix", "compound-bugfix/reproduce", "compound-bugfix/review-and-receipt"]
-consumers = []
+consumers = ["gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/verify-project.sh"]
+optional = ["gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/verify-project.sh"]
 
 [keys."gc.bugfix.base_sha"]
 scope = "root"
@@ -386,13 +386,14 @@ scope = "root"
 optional_input = true
 terminal = true
 producers = []
-consumers = ["gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh"]
-optional = ["gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh"]
+consumers = ["gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh"]
+optional = ["gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh"]
 
 [keys."gc.build.integration_worktree"]
 scope = "root"
 producers = ["compound-build/integrate-implementation"]
-consumers = ["compound-build/publish", "compound-code-review/apply-review-findings", "compound-resolution/review-resolution"]
+consumers = ["compound-build/publish", "compound-code-review/apply-review-findings", "compound-resolution/review-resolution", "gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh"]
+optional = ["gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh"]
 
 [keys."gc.build.plan_path"]
 scope = "root"
@@ -1146,8 +1147,8 @@ scope = "root"
 optional_input = true
 terminal = true
 producers = []
-consumers = ["gc-scripts/checks/transition.sh"]
-optional = ["gc-scripts/checks/transition.sh"]
+consumers = ["gc-scripts/checks/lib-check-helpers.sh", "gc-scripts/checks/transition.sh"]
+optional = ["gc-scripts/checks/lib-check-helpers.sh", "gc-scripts/checks/transition.sh"]
 
 [keys."gc.source_bead_id"]
 builtin = true
@@ -1314,9 +1315,9 @@ consumers = ["gc-scripts/checks/docs-sweep-check.sh"]
 [bare_keys."work_dir"]
 scope = "anchor"
 producers = ["compound-work-item/implement-item", "compound-work/prepare-worktree", "docs-sweep-edit/prepare-worktree"]
-consumers = ["compound-build/integrate-implementation", "compound-work/implement", "docs-sweep-edit/edit-docs", "docs-sweep/integrate-edits", "gc-scripts/checks/docs-sweep-check.sh", "gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/transition.sh", "gc-scripts/checks/verify-project.sh", "gc-scripts/checks/worktree-commit-hygiene.sh", "gc-scripts/finish-work"]
+consumers = ["compound-build/integrate-implementation", "compound-work/implement", "docs-sweep-edit/edit-docs", "docs-sweep/integrate-edits", "gc-scripts/checks/docs-sweep-check.sh", "gc-scripts/checks/lib-check-helpers.sh", "gc-scripts/checks/transition.sh", "gc-scripts/checks/worktree-commit-hygiene.sh", "gc-scripts/finish-work"]
 inherited = ["compound-build/integrate-implementation", "docs-sweep/integrate-edits"]
-optional = ["gc-scripts/checks/repo-guard-check.sh", "gc-scripts/checks/transition.sh", "gc-scripts/checks/verify-project.sh", "gc-scripts/checks/worktree-commit-hygiene.sh", "gc-scripts/finish-work"]
+optional = ["gc-scripts/checks/lib-check-helpers.sh", "gc-scripts/checks/transition.sh", "gc-scripts/checks/worktree-commit-hygiene.sh", "gc-scripts/finish-work"]
 [bare_keys."work_dir".guards]
 "gc-scripts/checks/docs-sweep-check.sh" = "gc.docs_sweep.schema=docs-sweep.edit.v1"
 

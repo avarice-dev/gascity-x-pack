@@ -89,13 +89,13 @@ if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
     ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
   fi
   if [ -z "$REPO_PATH" ]; then
-    REPO_PATH="$(metadata_value "$BEAD_JSON" "gc.work_dir")"
-    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$BEAD_JSON" "work_dir")"
-    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
-    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "work_dir")"
+    REPO_PATH="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
+    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
+    [ -n "$REPO_PATH" ] || REPO_PATH="$(resolve_anchor_work_dir "$BEAD_JSON" "$ROOT_JSON" "$GC_ERR")"
   fi
   if [ -z "$ARTIFACT_ROOT" ]; then
     ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.build.artifact_root")"
+    [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.bugfix.artifact_root")"
     [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
     [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.var.artifact_root")"
   fi

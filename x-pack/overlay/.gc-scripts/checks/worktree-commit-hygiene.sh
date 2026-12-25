@@ -70,6 +70,9 @@ if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
     fi
     REPO_PATH="${R_GC_WD:-$R_WD}"
   fi
+  if [ -z "$REPO_PATH" ]; then
+    REPO_PATH="$(resolve_anchor_work_dir "$BEAD_JSON" "$ROOT_JSON" "$GC_ERR")"
+  fi
   [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$BEAD_JSON" "base_sha")"
   [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.build.base_sha")"
   [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.base_sha")"

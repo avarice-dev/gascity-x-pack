@@ -59,13 +59,11 @@ if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
     ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
   fi
   if [ -z "$REPO_PATH" ]; then
-    REPO_PATH="$(metadata_value "$BEAD_JSON" "gc.work_dir")"
-    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$BEAD_JSON" "work_dir")"
-    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
-    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "work_dir")"
+    REPO_PATH="$(resolve_anchor_work_dir "$BEAD_JSON" "$ROOT_JSON" "$GC_ERR")"
   fi
   if [ -z "$ARTIFACT_ROOT" ]; then
     ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.build.artifact_root")"
+    [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.bugfix.artifact_root")"
     [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.var.artifact_root")"
   fi
   REPRO_CMD="$(metadata_value "$ROOT_JSON" "gc.bugfix.repro_cmd")"
@@ -93,7 +91,7 @@ record_failure_and_exit() {
   mkdir -p "$state_dir" 2>/dev/null || state_dir="${TMPDIR:-/tmp}"
   state_file="${state_dir}/verify-project-${GC_BEAD_ID:-local}.digests"
   printf '%s\n' "$digest" >> "$state_file" 2>/dev/null || true
-  count="$(grep -c "^${digest}$" "$state_file" 2>/dev/null || echo 1)"
+  count="$(grep -c "^${digest}$" "$state_file" 2>/dev/null)" || count=1
   if [ "${count:-1}" -ge 3 ]; then
     fail_hard "identical verification failure repeated ${count}x (digest=${digest:0:12}): $(printf '%s' "$output" | head -c 400)"
   fi

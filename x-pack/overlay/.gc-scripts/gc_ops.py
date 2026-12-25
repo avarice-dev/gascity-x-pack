@@ -2612,16 +2612,121 @@ def cmd_select_lanes(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _validate_lane_payload(data: Any, source_name: str) -> list[str]:
+REVIEW_NON_LANE_FILES = frozenset({
+    "findings-ledger.json",
+    "ledger-summary.json",
+    "lanes.json",
+    "verdict.json",
+    "receipt.json",
+    "pre-scan.json",
+})
+
+PLAN_REVIEW_LANE_PREFIXES = ("ce-scope-rev", "ce-feas-rev", "ce-coher-rev")
+CODE_REVIEW_OWNERS = ("downstream-resolver", "rig-owner", "human", "release")
+
+
+def _normalize_finding_title(title: str) -> str:
+    return re.sub(r"\s+", " ", title.strip().lower())
+
+
+def _detect_lane_mode(data: dict[str, Any], mode: str) -> str:
+    if mode in ("code", "plan", "generic"):
+        return mode
+    findings = data.get("findings")
+    if isinstance(findings, list) and findings:
+        has_plan = any(
+            isinstance(f, dict) and (("section" in f or "finding_type" in f) and "file" not in f and "line" not in f)
+            for f in findings
+        )
+        has_code = any(
+            isinstance(f, dict) and ("file" in f or "line" in f)
+            for f in findings
+        )
+        if has_plan and not has_code:
+            return "plan"
+        if has_code:
+            return "code"
+    reviewer = str(data.get("reviewer") or "").strip().lower()
+    if any(reviewer == p or reviewer.startswith(f"{p}-") for p in PLAN_REVIEW_LANE_PREFIXES):
+        return "plan"
+    if "deferred_questions" in data and "testing_gaps" not in data:
+        return "plan"
+    return "code"
+
+
+def _validate_lane_payload(data: Any, source_name: str, mode: str = "auto") -> list[str]:
     errs: list[str] = []
     if not isinstance(data, dict):
         return [f"{source_name}: root must be a JSON object"]
-    for req in ("reviewer", "findings", "residual_risks", "testing_gaps"):
-        if req not in data:
-            errs.append(f"{source_name}: missing required top-level key {req!r}")
+    eff_mode = _detect_lane_mode(data, mode)
     if not isinstance(data.get("reviewer"), str) or not data.get("reviewer", "").strip():
         errs.append(f"{source_name}: reviewer must be a non-empty string")
     findings = data.get("findings")
+    if eff_mode == "generic":
+        if "reviewer" not in data:
+            errs.append(f"{source_name}: missing required top-level key 'reviewer'")
+        if not isinstance(findings, list):
+            errs.append(f"{source_name}: findings must be a list")
+            return errs
+        for i, f in enumerate(findings):
+            p = f"{source_name}: findings[{i}]"
+            if not isinstance(f, dict):
+                errs.append(f"{p} must be an object")
+                continue
+            title = f.get("title")
+            if not isinstance(title, str) or not title.strip():
+                errs.append(f"{p}.title must be a non-empty string")
+            if f.get("severity") not in ("P0", "P1", "P2", "P3"):
+                errs.append(f"{p}.severity must be P0|P1|P2|P3, got {f.get('severity')!r}")
+            if "confidence" in f and (f.get("confidence") not in (0, 25, 50, 75, 100) or isinstance(f.get("confidence"), bool)):
+                errs.append(f"{p}.confidence must be one of 0,25,50,75,100, got {f.get('confidence')!r}")
+            if "evidence" in f and (not isinstance(f.get("evidence"), list) or len(f.get("evidence")) < 1):
+                errs.append(f"{p}.evidence must be a non-empty list")
+        return errs
+
+    if eff_mode == "plan":
+        for req in ("reviewer", "findings", "residual_risks", "deferred_questions"):
+            if req not in data:
+                errs.append(f"{source_name}: missing required top-level key {req!r}")
+        if not isinstance(findings, list):
+            errs.append(f"{source_name}: findings must be a list")
+            return errs
+        for k in ("residual_risks", "deferred_questions"):
+            if not isinstance(data.get(k), list):
+                errs.append(f"{source_name}: {k} must be a list")
+        req_fields = (
+            "title", "severity", "section", "why_it_matters", "finding_type",
+            "autofix_class", "confidence", "evidence",
+        )
+        for i, f in enumerate(findings):
+            p = f"{source_name}: findings[{i}]"
+            if not isinstance(f, dict):
+                errs.append(f"{p} must be an object")
+                continue
+            missing = [rf for rf in req_fields if rf not in f]
+            if missing:
+                errs.append(f"{p} missing fields: {missing}")
+            for sk in ("title", "section", "why_it_matters"):
+                if sk in f and (not isinstance(f.get(sk), str) or not f.get(sk, "").strip()):
+                    errs.append(f"{p}.{sk} must be a non-empty string")
+            if f.get("severity") not in ("P0", "P1", "P2", "P3"):
+                errs.append(f"{p}.severity must be P0|P1|P2|P3, got {f.get('severity')!r}")
+            if f.get("finding_type") not in ("error", "omission"):
+                errs.append(f"{p}.finding_type must be error|omission, got {f.get('finding_type')!r}")
+            if f.get("autofix_class") not in ("gated_auto", "manual", "advisory"):
+                errs.append(f"{p}.autofix_class must be gated_auto|manual|advisory, got {f.get('autofix_class')!r}")
+            if f.get("confidence") not in (0, 25, 50, 75, 100) or isinstance(f.get("confidence"), bool):
+                errs.append(f"{p}.confidence must be one of 0,25,50,75,100, got {f.get('confidence')!r}")
+            if "suggested_fix" in f and f["suggested_fix"] is not None and not isinstance(f["suggested_fix"], str):
+                errs.append(f"{p}.suggested_fix must be a string or null")
+            ev = f.get("evidence")
+            if not isinstance(ev, list) or len(ev) < 1:
+                errs.append(f"{p}.evidence must be a non-empty list")
+        return errs
+
+    for req in ("reviewer", "findings", "residual_risks", "testing_gaps"):
+        if req not in data:
+            errs.append(f"{source_name}: missing required top-level key {req!r}")
     if not isinstance(findings, list):
         errs.append(f"{source_name}: findings must be a list")
         return errs
@@ -2646,8 +2751,8 @@ def _validate_lane_payload(data: Any, source_name: str) -> list[str]:
             errs.append(f"{p}.confidence must be one of 0,25,50,75,100, got {f.get('confidence')!r}")
         if f.get("autofix_class") not in ("gated_auto", "manual", "advisory"):
             errs.append(f"{p}.autofix_class must be gated_auto|manual|advisory, got {f.get('autofix_class')!r}")
-        if f.get("owner") not in ("downstream-resolver", "human", "release"):
-            errs.append(f"{p}.owner must be downstream-resolver|human|release, got {f.get('owner')!r}")
+        if f.get("owner") not in CODE_REVIEW_OWNERS:
+            errs.append(f"{p}.owner must be {'|'.join(CODE_REVIEW_OWNERS)}, got {f.get('owner')!r}")
         line = f.get("line")
         if type(line) is not int or line < 1:
             errs.append(f"{p}.line must be integer >= 1, got {line!r}")
@@ -2665,30 +2770,29 @@ def cmd_findings_mechanics(args: argparse.Namespace) -> int:
     if not input_dir.is_dir():
         emit_stderr_digest("findings-mechanics", [f"input dir not found: {input_dir}"])
         return EXIT_TEMPFAIL
-    files = sorted(input_dir.glob("*.json"))
-    if not files:
+    lane_files = [f for f in sorted(input_dir.glob("*.json")) if f.name not in REVIEW_NON_LANE_FILES]
+    if not lane_files:
         emit_stderr_digest("findings-mechanics", [f"no lane JSON files found in {input_dir}"])
         return EXIT_FAIL
     errors: list[str] = []
     total_findings = 0
-    for f in files:
-        if f.name in ("findings-ledger.json", "verdict.json", "receipt.json", "pre-scan.json"):
-            continue
+    mode = getattr(args, "mode", "auto")
+    for f in lane_files:
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"{f.name}: invalid JSON: {exc}")
             continue
-        errors.extend(_validate_lane_payload(data, f.name))
+        errors.extend(_validate_lane_payload(data, f.name, mode=mode))
         if isinstance(data, dict) and isinstance(data.get("findings"), list):
             total_findings += len(data["findings"])
-    out = {"ok": not errors, "files_checked": len(files), "total_findings": total_findings, "errors": errors}
+    out = {"ok": not errors, "files_checked": len(lane_files), "total_findings": total_findings, "errors": errors}
     if args.format == "json":
         print(json.dumps(out, indent=2, sort_keys=True))
     elif errors:
         emit_stderr_digest("findings-mechanics", errors)
     else:
-        print(f"findings-mechanics: ok ({len(files)} files, {total_findings} findings)")
+        print(f"findings-mechanics: ok ({len(lane_files)} files, {total_findings} findings)")
     return EXIT_FAIL if errors else EXIT_OK
 
 
@@ -2712,21 +2816,25 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
         emit_stderr_digest("review-ledger", [f"input dir not found: {input_dir}"])
         return EXIT_TEMPFAIL
 
-    ledger_path = Path(args.output or args.ledger) if (args.output or args.ledger) else None
+    ledger_path = Path(args.ledger) if args.ledger else None
+    output_path = Path(args.output) if args.output else None
+    read_path = ledger_path if ledger_path else output_path
+    skip_paths = {p.resolve() for p in (ledger_path, output_path) if p}
+
     prior_map: dict[str, dict[str, Any]] = {}
-    if ledger_path and ledger_path.is_file():
+    if read_path and read_path.is_file():
         try:
-            prev = json.loads(ledger_path.read_text(encoding="utf-8"))
+            prev = json.loads(read_path.read_text(encoding="utf-8"))
             for item in prev.get("findings", []):
                 if isinstance(item, dict) and item.get("key"):
                     prior_map[str(item["key"])] = item
         except (OSError, json.JSONDecodeError) as exc:
-            emit_stderr_digest("review-ledger", [f"corrupt prior ledger {ledger_path}: {exc}"])
+            emit_stderr_digest("review-ledger", [f"corrupt prior ledger {read_path}: {exc}"])
             return EXIT_TEMPFAIL
 
     current_map: dict[str, dict[str, Any]] = {}
     for f in sorted(input_dir.glob("*.json")):
-        if f.name in ("findings-ledger.json", "verdict.json", "receipt.json", "pre-scan.json"):
+        if f.name in REVIEW_NON_LANE_FILES or f.resolve() in skip_paths:
             continue
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
@@ -2737,10 +2845,9 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
         for item in data.get("findings", []):
             if not isinstance(item, dict):
                 continue
-            fp = str(item.get("file", ""))
-            ln = int(item.get("line", 1) or 1)
-            title = str(item.get("title", "")).strip()
-            key_src = f"{reviewer}|{fp}|{ln}|{title.lower()}"
+            loc = str(item.get("file") or item.get("section") or "").strip()
+            title = str(item.get("title", ""))
+            key_src = f"{reviewer}|{loc}|{_normalize_finding_title(title)}"
             key = sha256_text(key_src)[:16]
             entry = dict(item)
             entry["key"] = key
@@ -2752,13 +2859,17 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
             current_map[key] = entry
 
     merged: list[dict[str, Any]] = list(current_map.values())
+    newly_resolved: list[dict[str, Any]] = []
     resolved_count = 0
     for key, prev_item in prior_map.items():
         if key not in current_map:
             resolved_entry = dict(prev_item)
-            resolved_entry["status"] = "resolved"
+            if prev_item.get("status", "open") == "open":
+                resolved_entry["status"] = "resolved"
+                resolved_entry["resolved_attempt"] = args.attempt
+                newly_resolved.append(resolved_entry)
+                resolved_count += 1
             merged.append(resolved_entry)
-            resolved_count += 1
 
     open_blocking = sum(1 for item in current_map.values() if item["blocking"])
     open_advisory = sum(1 for item in current_map.values() if not item["blocking"])
@@ -2770,7 +2881,8 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
     else:
         verdict = "revise"
 
-    out = {
+    sort_key = lambda x: (x.get("status") != "open", not x.get("blocking", False), x.get("key", ""))
+    base_out = {
         "schema": "gc.review_ledger.v1",
         "mode": args.mode,
         "attempt": args.attempt,
@@ -2780,14 +2892,20 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
         "open_blocking": open_blocking,
         "open_advisory": open_advisory,
         "resolved_count": resolved_count,
-        "findings": sorted(merged, key=lambda x: (x["status"] != "open", not x.get("blocking", False), x.get("key", ""))),
     }
+    ledger_out = {**base_out, "findings": sorted(merged, key=sort_key)}
+    summary_out = {**base_out, "findings": sorted(list(current_map.values()) + newly_resolved, key=sort_key)}
+
     if ledger_path:
-        atomic_write_json(ledger_path, out)
+        atomic_write_json(ledger_path, ledger_out)
+    if output_path and (not ledger_path or output_path.resolve() != ledger_path.resolve()):
+        atomic_write_json(output_path, ledger_out if not ledger_path else summary_out)
+
+    print_out = summary_out if (ledger_path and output_path and output_path.resolve() != ledger_path.resolve()) else ledger_out
     if args.format == "text":
         print(f"verdict={verdict} open_blocking={open_blocking} open_advisory={open_advisory} resolved={resolved_count}")
     else:
-        print(json.dumps(out, indent=2, sort_keys=True))
+        print(json.dumps(print_out, indent=2, sort_keys=True))
     if args.fail_on_blocking and open_blocking > 0:
         return EXIT_FAIL
     return EXIT_OK
@@ -3870,6 +3988,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 22. findings-mechanics
     p = sub.add_parser("findings-mechanics", help="Validate lane JSON files against findings schema")
     p.add_argument("--input-dir", required=True)
+    p.add_argument("--mode", choices=("auto", "code", "plan", "generic"), default="auto")
     p.add_argument("--format", choices=("json", "text"), default="json")
     p.set_defaults(func=cmd_findings_mechanics)
 

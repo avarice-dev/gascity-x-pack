@@ -56,6 +56,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -z "${GC_BEAD_ID:-}" ] && [ "$ACTION" = "teardown" ] && [ -x "$SCRIPT_DIR/../current-bead" ]; then
+  GC_BEAD_ID="$("$SCRIPT_DIR/../current-bead" --id 2>/dev/null || true)"
+  export GC_BEAD_ID
+fi
+
 require_check_env gc jq
 GC_OPS="$SCRIPT_DIR/../gc_ops.py"
 GC_ERR="$(mktemp)"
@@ -243,7 +248,8 @@ EOF
     ;;
 
   integrate)
-    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
+    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
+    [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
     [ -n "$INT_WT" ] || INT_WT="$REPO_PATH"
     [ -d "$INT_WT" ] || fail_artifact "integration worktree not found: $INT_WT"
     INT_SHA="$(git -C "$INT_WT" rev-parse HEAD 2>/dev/null)" || fail_infra "git rev-parse HEAD failed in $INT_WT"
@@ -287,11 +293,46 @@ EOF
       IFS=',' read -r -a SKIP_LANES <<< "$SKIPPED_CSV"
       for lane in "${SKIP_LANES[@]}"; do
         [ -n "$lane" ] || continue
-        LANE_ID="$(printf '%s\n' "$GMOL_JSON" | jq -r --arg lane "$lane" --arg attempt "$ATTEMPT" '
+        LANE_KEY="$lane"
+        ALT_KEYS_JSON="[]"
+        case "$lane" in
+          ce-maint-rev)  LANE_KEY="maintainability" ;;
+          ce-adv-rev)    LANE_KEY="adversarial" ;;
+          ce-sec-rev)    LANE_KEY="security" ;;
+          ce-perf-rev)   LANE_KEY="performance" ;;
+          ce-rel-rev)    LANE_KEY="reliability" ;;
+          ce-api-rev)    LANE_KEY="api-contract"; ALT_KEYS_JSON='["api-contracts"]' ;;
+          ce-mig-rev)    LANE_KEY="data-migration"; ALT_KEYS_JSON='["data-migrations"]' ;;
+          ce-deploy-ver) LANE_KEY="deployment-verification"; ALT_KEYS_JSON='["deployment"]' ;;
+          ce-fe-race-rev) LANE_KEY="julik-frontend-races"; ALT_KEYS_JSON='["frontend-races"]' ;;
+          ce-test-rev)   LANE_KEY="testing" ;;
+          ce-agent-rev)  LANE_KEY="agent-native" ;;
+          ce-learnings)  LANE_KEY="learnings" ;;
+          ce-std-rev)    LANE_KEY="standards" ;;
+          ce-corr-rev)   LANE_KEY="correctness" ;;
+        esac
+        LANE_ID="$(printf '%s\n' "$GMOL_JSON" | jq -r \
+          --arg lane "$lane" \
+          --arg lane_key "$LANE_KEY" \
+          --argjson alt_keys "$ALT_KEYS_JSON" \
+          --arg attempt "$ATTEMPT" '
           .[]
           | select((.status // "") != "closed")
-          | select((.metadata["ce.review_key"] // .metadata["gc.step_ref"] // "") | test($lane))
-          | select(($attempt == "") or ((.metadata["gc.attempt"] // "") == $attempt))
+          | select((.metadata["ce.review_key"] // "") != "gap-analysis")
+          | select((.metadata["ce.review_key"] // "") != "gap-analysis-review")
+          | select(((.metadata["gc.step_ref"] // "") | test("gap-analysis-review")) | not)
+          | (.metadata["ce.review_key"] // "") as $rk
+          | (.metadata["gc.run_target"] // "") as $rt
+          | select(
+              ($rk == $lane_key)
+              or ($rk == $lane)
+              or (($alt_keys | index($rk)) != null)
+              or ($rt == $lane)
+              or ($rt | endswith("/" + $lane))
+              or ($rt | endswith("." + $lane))
+              or ($rt | endswith(":" + $lane))
+            )
+          | select(($attempt == "") or ((if (.metadata["gc.attempt"] // "") == "" then "1" else .metadata["gc.attempt"] end) == $attempt))
           | .id
         ' | head -n 1 || true)"
         [ -n "$LANE_ID" ] && SKIP_IDS+=("$LANE_ID")
@@ -322,10 +363,21 @@ EOF
       R_ARGS=(receipt --repo "$REPO_PATH" --artifact-root "$ARTIFACT_ROOT" --tier "$TIER" --publish-mode "$PUBLISH_MODE" --workflow-id "$ROOT_ID")
       [ -n "$BASE_SHA" ] && R_ARGS+=(--base-sha "$BASE_SHA")
       [ -n "$HEAD_SHA" ] && R_ARGS+=(--head-sha "$HEAD_SHA")
-      run_py "$GC_OPS" "${R_ARGS[@]}" >/dev/null 2>&1 || true
+      if [ -f "$ARTIFACT_ROOT/code-review/findings-ledger.json" ]; then
+        R_ARGS+=(--ledger "$ARTIFACT_ROOT/code-review/findings-ledger.json")
+      elif [ -f "$ARTIFACT_ROOT/code-review/ledger-summary.json" ]; then
+        R_ARGS+=(--ledger "$ARTIFACT_ROOT/code-review/ledger-summary.json")
+      fi
+      R_OUT=""
+      R_RC=0
+      R_OUT="$(run_py "$GC_OPS" "${R_ARGS[@]}" 2>&1)" || R_RC=$?
+      if [ "$R_RC" -ne 0 ]; then
+        echo "transition (teardown): gc_ops.py receipt failed (exit $R_RC): $(printf '%s' "$R_OUT" | tail -c 400 | tr '\n' ' ')" >&2
+      fi
     fi
     # Remove clean, already-registered worktree directory if distinct from rig root.
-    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
+    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
+    [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
     if [ -n "$INT_WT" ] && [ -d "$INT_WT" ] && [ "$INT_WT" != "$REPO_PATH" ]; then
       if [ -z "$(git -C "$INT_WT" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
         git -C "$REPO_PATH" worktree remove "$INT_WT" >/dev/null 2>&1 || true

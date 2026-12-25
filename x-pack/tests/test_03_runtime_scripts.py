@@ -1560,6 +1560,147 @@ class GcOpsUnitTests(unittest.TestCase):
             )
             self.assertNotEqual(p_bad.returncode, 0, p_bad.stdout + p_bad.stderr)
 
+    def test_findings_mechanics_ignores_metadata_and_validates_modes_and_owner(self):
+        with TempGitRepo() as repo:
+            code_dir = repo.path / "code-iter"
+            code_dir.mkdir()
+            (code_dir / "lanes.json").write_text(json.dumps({"selected": ["ce-corr-rev"], "skipped": []}))
+            (code_dir / "ledger-summary.json").write_text(json.dumps({"schema": "gc.review_ledger.v1", "findings": []}))
+            (code_dir / "correctness.json").write_text(json.dumps({
+                "reviewer": "ce-corr-rev",
+                "findings": [{
+                    "title": "Owner uses rig-owner enum",
+                    "severity": "P2",
+                    "file": "app.py",
+                    "line": 10,
+                    "why_it_matters": "Needs owner action",
+                    "autofix_class": "manual",
+                    "owner": "rig-owner",
+                    "requires_verification": True,
+                    "confidence": 75,
+                    "evidence": ["def f(): pass"],
+                    "pre_existing": False,
+                }],
+                "residual_risks": [],
+                "testing_gaps": [],
+            }))
+            fm_code = self.run_ops("findings-mechanics", "--input-dir", str(code_dir))
+            self.assertEqual(fm_code.returncode, 0, fm_code.stdout + fm_code.stderr)
+            payload = json.loads(fm_code.stdout)
+            self.assertEqual(payload["files_checked"], 1)
+            self.assertEqual(payload["total_findings"], 1)
+
+            # Strict code mode rejects plan-review findings lacking file/line/owner/etc.
+            plan_dir = repo.path / "plan-iter"
+            plan_dir.mkdir()
+            (plan_dir / "lanes.json").write_text(json.dumps({"selected": ["ce-coher-rev"]}))
+            (plan_dir / "ledger-summary.json").write_text(json.dumps({"findings": []}))
+            (plan_dir / "coherence.json").write_text(json.dumps({
+                "reviewer": "ce-coher-rev-1",
+                "findings": [{
+                    "title": "Missing edge case",
+                    "severity": "P1",
+                    "section": "U9 palette, Approach",
+                    "finding_type": "omission",
+                    "autofix_class": "gated_auto",
+                    "suggested_fix": "Document the rule.",
+                    "confidence": 100,
+                    "why_it_matters": "Implementers must guess.",
+                    "evidence": ["Quoted sentence."],
+                }],
+                "residual_risks": [],
+                "deferred_questions": [],
+            }))
+            (plan_dir / "feasibility.json").write_text(json.dumps({
+                "reviewer": "ce-feas-rev-1",
+                "findings": [],
+                "residual_risks": [],
+                "deferred_questions": [],
+            }))
+            fm_plan_auto = self.run_ops("findings-mechanics", "--input-dir", str(plan_dir))
+            self.assertEqual(fm_plan_auto.returncode, 0, fm_plan_auto.stdout + fm_plan_auto.stderr)
+            self.assertEqual(json.loads(fm_plan_auto.stdout)["files_checked"], 2)
+
+            fm_plan_explicit = self.run_ops("findings-mechanics", "--input-dir", str(plan_dir), "--mode", "plan")
+            self.assertEqual(fm_plan_explicit.returncode, 0, fm_plan_explicit.stdout + fm_plan_explicit.stderr)
+
+            fm_plan_as_code = self.run_ops("findings-mechanics", "--input-dir", str(plan_dir), "--mode", "code")
+            self.assertNotEqual(fm_plan_as_code.returncode, 0, fm_plan_as_code.stdout + fm_plan_as_code.stderr)
+
+            fm_generic = self.run_ops("findings-mechanics", "--input-dir", str(plan_dir), "--mode", "generic")
+            self.assertEqual(fm_generic.returncode, 0, fm_generic.stdout + fm_generic.stderr)
+
+    def test_review_ledger_persists_across_iterations_and_ignores_line_shifts(self):
+        with TempGitRepo() as repo:
+            root = repo.path / "review"
+            iter1 = root / "iter-1"
+            iter2 = root / "iter-2"
+            iter3 = root / "iter-3"
+            for d in (iter1, iter2, iter3):
+                d.mkdir(parents=True)
+            ledger = root / "findings-ledger.json"
+
+            # Iter 1: 2 findings (one fixed in iter 2, one shifts lines in iter 2)
+            (iter1 / "lanes.json").write_text(json.dumps({"selected": ["ce-corr-rev"]}))
+            (iter1 / "ledger-summary.json").write_text(json.dumps({"findings": [{"key": "stale"}]}))
+            (iter1 / "correctness.json").write_text(json.dumps({
+                "reviewer": "ce-corr-rev",
+                "findings": [
+                    {"title": "Fixed bug", "severity": "P1", "file": "a.py", "line": 10, "confidence": 100, "autofix_class": "gated_auto", "pre_existing": False},
+                    {"title": "Shifted  bug", "severity": "P2", "file": "b.py", "line": 20, "confidence": 75, "autofix_class": "manual", "pre_existing": False},
+                ],
+            }))
+            r1 = self.run_ops(
+                "review-ledger", "--input-dir", str(iter1),
+                "--ledger", str(ledger), "--output", str(iter1 / "ledger-summary.json"),
+                "--attempt", "1", "--max-attempts", "4", "--mode", "code",
+            )
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertTrue(ledger.is_file())
+            s1 = json.loads((iter1 / "ledger-summary.json").read_text())
+            self.assertEqual((s1["open_blocking"], s1["open_advisory"], s1["resolved_count"]), (1, 1, 0))
+            self.assertEqual(s1["verdict"], "revise")
+
+            # Iter 2: "Fixed bug" gone, "Shifted bug" moves from line 20 -> 21 with normalized spacing
+            (iter2 / "correctness.json").write_text(json.dumps({
+                "reviewer": "ce-corr-rev",
+                "findings": [
+                    {"title": "shifted bug", "severity": "P2", "file": "b.py", "line": 21, "confidence": 75, "autofix_class": "manual", "pre_existing": False},
+                ],
+            }))
+            r2 = self.run_ops(
+                "review-ledger", "--input-dir", str(iter2),
+                "--ledger", str(ledger), "--output", str(iter2 / "ledger-summary.json"),
+                "--attempt", "2", "--max-attempts", "4", "--mode", "code",
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            s2 = json.loads((iter2 / "ledger-summary.json").read_text())
+            self.assertEqual((s2["open_blocking"], s2["open_advisory"], s2["resolved_count"]), (0, 1, 1))
+            self.assertEqual(s2["verdict"], "approve")
+            shifted = next(f for f in s2["findings"] if f["status"] == "open")
+            self.assertEqual((shifted["first_seen_attempt"], shifted["last_seen_attempt"]), (1, 2))
+            cum2 = json.loads(ledger.read_text())
+            self.assertEqual(len(cum2["findings"]), 2)
+
+            # Iter 3: same shifted bug remains; already-resolved finding must NOT be double-counted
+            (iter3 / "correctness.json").write_text(json.dumps({
+                "reviewer": "ce-corr-rev",
+                "findings": [
+                    {"title": "shifted bug", "severity": "P2", "file": "b.py", "line": 22, "confidence": 75, "autofix_class": "manual", "pre_existing": False},
+                ],
+            }))
+            r3 = self.run_ops(
+                "review-ledger", "--input-dir", str(iter3),
+                "--ledger", str(ledger), "--output", str(iter3 / "ledger-summary.json"),
+                "--attempt", "3", "--max-attempts", "4", "--mode", "code",
+            )
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            s3 = json.loads((iter3 / "ledger-summary.json").read_text())
+            self.assertEqual(s3["resolved_count"], 0)
+            self.assertEqual(len(s3["findings"]), 1)
+            cum3 = json.loads(ledger.read_text())
+            self.assertEqual(len(cum3["findings"]), 2)
+
 
 class GuardHookTests(unittest.TestCase):
     HOOK = OVERLAY_SCRIPTS / "guard-hook.sh"

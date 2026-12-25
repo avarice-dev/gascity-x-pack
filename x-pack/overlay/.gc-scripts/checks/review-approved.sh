@@ -373,7 +373,8 @@ case "$KIND" in
     if [ -n "$INT_VERIFIED_SHA" ] && [ "$INT_VERIFIED_SHA" != "$INT_SHA" ]; then
       fail_artifact "gc.build.integration_verified_sha ($INT_VERIFIED_SHA) does not match integration_sha ($INT_SHA)"
     fi
-    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
+    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
+    [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
     [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
     if [ -n "$INT_WT" ] && [ -d "$INT_WT" ] && command -v git >/dev/null 2>&1; then
       if LIVE_HEAD="$(git -C "$INT_WT" rev-parse HEAD 2>/dev/null)"; then
@@ -429,7 +430,8 @@ case "$KIND" in
       if [ -z "$INT_SHA" ] || [ "$REVIEWED_SHA" != "$INT_SHA" ]; then
         fail_artifact "reviewed SHA ${REVIEWED_SHA:-<missing>} does not match target SHA ${INT_SHA:-<missing>} (attempt=${ATTEMPT:-unset})"
       fi
-      INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
+      INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
+      [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
       [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
       if [ -n "$INT_WT" ] && [ -d "$INT_WT" ] && command -v git >/dev/null 2>&1; then
         if LIVE_HEAD="$(git -C "$INT_WT" rev-parse HEAD 2>/dev/null)"; then
