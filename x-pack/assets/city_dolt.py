@@ -16,7 +16,7 @@ def database(root, host, port):
     path = root / ".beads" / "metadata.json"
     meta = json.loads(path.read_text())
     if not isinstance(meta, dict):
-        raise ValueError(f"{path}: expected an object")
+        raise TypeError(f"{path}: expected an object")
     if (meta.get("dolt_mode"), meta.get("dolt_server_host"), str(meta.get("dolt_server_port"))) != ("server", host, port):
         raise ValueError(f"{path}: expected server endpoint {host}:{port}")
     db = meta.get("dolt_database")

@@ -13,6 +13,7 @@ Supports six YAML-frontmatter markdown schemas:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import re
 import sys
@@ -23,7 +24,7 @@ _PARENT_DIR = str(Path(__file__).resolve().parent.parent)
 if _PARENT_DIR not in sys.path:
     sys.path.insert(0, _PARENT_DIR)
 
-from gc_ops import YamlError, parse_yaml_strict
+from gc_ops import YamlError, parse_yaml_strict  # noqa: E402
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 CITATION_RE = re.compile(
@@ -92,7 +93,7 @@ def parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     except YamlError as exc:
         raise ValueError(f"{path}: invalid YAML frontmatter: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError(f"{path}: YAML frontmatter must be a mapping")
+        raise TypeError(f"{path}: YAML frontmatter must be a mapping")
     return data, body
 
 
@@ -189,7 +190,7 @@ def validate_scope(
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "research.scope.v1":
@@ -244,9 +245,12 @@ def validate_scope(
             if not isinstance(spec, dict):
                 errors.append("spike_spec mapping is required when spike_needed is true")
             else:
-                for key in ("hypothesis", "method", "success_signal"):
-                    if not is_nonempty_str(spec.get(key)):
-                        errors.append(f"spike_spec.{key} must be a non-empty string")
+                spike_errors = [
+                    f"spike_spec.{key} must be a non-empty string"
+                    for key in ("hypothesis", "method", "success_signal")
+                    if not is_nonempty_str(spec.get(key))
+                ]
+                errors.extend(spike_errors)
 
     if len(body.strip()) < 50:
         errors.append("scope body must be at least 50 characters of markdown")
@@ -258,7 +262,7 @@ def validate_evidence(path: Path, expected_depth: str, expected_lane: str) -> li
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "research.evidence.v1":
@@ -291,7 +295,7 @@ def validate_spike(path: Path, scope_path: str) -> list[str]:
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "research.spike.v1":
@@ -319,22 +323,19 @@ def validate_spike(path: Path, scope_path: str) -> list[str]:
             errors.append("command_or_env must be non-empty when status is 'ran'")
         if not is_nonempty_str(fm.get("result_summary")):
             errors.append("result_summary must be non-empty when status is 'ran'")
-    elif status == "skipped":
-        if verdict != "skipped":
-            errors.append("verdict must be 'skipped' when status is 'skipped'")
+    elif status == "skipped" and verdict != "skipped":
+        errors.append("verdict must be 'skipped' when status is 'skipped'")
 
     if scope_path:
         sp = Path(scope_path)
         if sp.is_file():
-            try:
+            with contextlib.suppress(OSError, UnicodeDecodeError, ValueError, TypeError):
                 sfm, _ = parse_frontmatter(sp)
                 needed = sfm.get("spike_needed")
                 if needed is True and status == "skipped":
                     errors.append("spike status is 'skipped' but scope.md has spike_needed: true")
                 elif needed is False and status == "ran":
                     errors.append("spike status is 'ran' but scope.md has spike_needed: false")
-            except Exception:
-                pass
 
     if len(body.strip()) < 30:
         errors.append("spike body must be at least 30 characters of markdown")
@@ -346,7 +347,7 @@ def validate_gap_fill(path: Path) -> list[str]:
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "research.gap_fill.v1":
@@ -384,7 +385,7 @@ def validate_dossier(
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "research.dossier.v1":
@@ -433,9 +434,11 @@ def validate_dossier(
             if not isinstance(dp, dict):
                 errors.append(f"decision_points[{idx}] must be a mapping")
                 continue
-            for key in ("id", "title", "recommendation"):
-                if not is_nonempty_str(dp.get(key)):
-                    errors.append(f"decision_points[{idx}].{key} must be a non-empty string")
+                errors.extend(
+                    f"decision_points[{idx}].{key} must be a non-empty string"
+                    for key in ("id", "title", "recommendation")
+                    if not is_nonempty_str(dp.get(key))
+                )
             opts = dp.get("options")
             if not isinstance(opts, list) or len(opts) < 2:
                 errors.append(f"decision_points[{idx}].options must be a list with >= 2 options")
@@ -468,7 +471,7 @@ def validate_review(
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "research.review.v1":

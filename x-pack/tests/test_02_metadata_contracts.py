@@ -74,7 +74,7 @@ class Contract:
         self._units: dict[tuple[str, str], set[str]] = {}
 
     @classmethod
-    def load(cls) -> "Contract":
+    def load(cls) -> Contract:
         return cls(tomllib.loads(CONTRACT_PATH.read_text()))
 
     def expand(self, names) -> set[str]:
@@ -819,7 +819,7 @@ class MetadataContracts(unittest.TestCase):
 
     def test_skill_markdown_links_resolve(self):
         link_re = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
-        roots = sorted((PACK_DIR / "skills").glob("ce-*")) + [PACK_DIR / "skills" / "repo-docs"]
+        roots = [*sorted((PACK_DIR / "skills").glob("ce-*")), PACK_DIR / "skills" / "repo-docs"]
         broken = []
         for root in roots:
             for md in sorted(root.rglob("*.md")):
@@ -909,7 +909,7 @@ class CheckersCatchRegressions(unittest.TestCase):
 class AuditRegressions(unittest.TestCase):
     """Wording that fixed an earlier finding and must not quietly disappear."""
 
-    REQUIRED = {
+    REQUIRED: dict[str, str] = {  # noqa: RUF012
         "compound-resolution/review-resolution": "strictly read-only",
         "compound-build/publish": "gc.build.code_review_sha == INT_SHA",
         "compound-work-item/implement-item": "Leave the source anchor open",

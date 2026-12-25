@@ -23,7 +23,7 @@ _PARENT_DIR = str(Path(__file__).resolve().parent.parent)
 if _PARENT_DIR not in sys.path:
     sys.path.insert(0, _PARENT_DIR)
 
-from gc_ops import YamlError, parse_yaml_strict
+from gc_ops import YamlError, parse_yaml_strict  # noqa: E402
 
 PROTECTED_REQUIREMENTS_PATHS = frozenset({"REQUIREMENTS.md", "docs/REQUIREMENTS.md"})
 
@@ -47,7 +47,7 @@ def parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     except YamlError as exc:
         raise ValueError(f"{path}: invalid YAML frontmatter: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError(f"{path}: YAML frontmatter must be a mapping")
+        raise TypeError(f"{path}: YAML frontmatter must be a mapping")
     return data, body
 
 
@@ -55,7 +55,7 @@ def validate_plan(path: Path, include_archive: bool, repo_root: Path | None) -> 
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "docs-sweep.plan.v1":
@@ -149,13 +149,12 @@ def validate_plan(path: Path, include_archive: bool, repo_root: Path | None) -> 
                     continue
                 if target.is_dir():
                     errors.append(f"{prefix} ({uid}): path is a directory, not a file: {raw_rel!r}")
-                elif not target.exists():
+                elif not target.exists() and not unit.get("allow_new_files"):
                     # Allow new index/doc files only if explicitly marked new_file: true
-                    if not unit.get("allow_new_files"):
-                        errors.append(
-                            f"{prefix} ({uid}): file does not exist in repo: {raw_rel!r} "
-                            "(set allow_new_files: true if intentionally creating it)"
-                        )
+                    errors.append(
+                        f"{prefix} ({uid}): file does not exist in repo: {raw_rel!r} "
+                        "(set allow_new_files: true if intentionally creating it)"
+                    )
 
     return errors
 
@@ -168,7 +167,7 @@ def commit_range_errors(work_dir: Path, base_sha: str, head_sha: str, owned_file
     """
 
     def git(*args: str) -> str:
-        proc = subprocess.run(["git", "-C", str(work_dir), *args], capture_output=True)
+        proc = subprocess.run(["git", "-C", str(work_dir), *args], capture_output=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"git {args[0]} failed in {work_dir}: {proc.stderr.decode(errors='replace').strip()}")
         return proc.stdout.decode(errors="surrogateescape")
@@ -223,6 +222,7 @@ def validate_edit(
         ["git", "-C", str(work_dir), "status", "--porcelain", "--untracked-files=all"],
         capture_output=True,
         text=True,
+        check=False,
     )
     if st.returncode != 0:
         errors.append(f"git status failed in {work_dir}: {st.stderr.strip()}")
@@ -235,6 +235,7 @@ def validate_edit(
         ["git", "-C", str(work_dir), "rev-parse", "HEAD"],
         capture_output=True,
         text=True,
+        check=False,
     )
     if head.returncode != 0:
         errors.append(f"git rev-parse HEAD failed in {work_dir}")
@@ -253,6 +254,7 @@ def validate_edit(
         ["git", "-C", str(work_dir), "merge-base", "--is-ancestor", base_sha, "HEAD"],
         capture_output=True,
         text=True,
+        check=False,
     )
     if anc.returncode != 0:
         errors.append(f"base_sha ({base_sha}) is not an ancestor of HEAD ({head_sha}) in {work_dir}")
@@ -261,6 +263,7 @@ def validate_edit(
         ["git", "-C", str(work_dir), "rev-list", "--count", f"{base_sha}..HEAD"],
         capture_output=True,
         text=True,
+        check=False,
     )
     if cnt.returncode != 0 or int((cnt.stdout or "0").strip() or "0") < 1:
         errors.append(f"worktree {work_dir} has no commits beyond base_sha ({base_sha})")
@@ -271,6 +274,7 @@ def validate_edit(
         ["git", "-C", str(work_dir), "diff", "--name-only", diff_range],
         capture_output=True,
         text=True,
+        check=False,
     )
     if diff.returncode != 0:
         errors.append(f"git diff {diff_range} failed in {work_dir}: {diff.stderr.strip()}")
@@ -289,7 +293,7 @@ def validate_edit(
 
     try:
         fm, _ = parse_frontmatter(summary_path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         errors.append(str(exc))
         return errors
 
@@ -300,7 +304,7 @@ def validate_edit(
     fm_files = fm.get("owned_files")
     if not isinstance(fm_files, list) or not (1 <= len(fm_files) <= 2):
         errors.append(f"summary owned_files must be a list of 1-2 files, got {fm_files!r}")
-    elif set(str(f).strip() for f in fm_files) != set(owned_files):
+    elif {str(f).strip() for f in fm_files} != set(owned_files):
         errors.append(
             f"summary owned_files ({sorted(str(f).strip() for f in fm_files)}) "
             f"does not match expected owned_files ({sorted(owned_files)})"
@@ -310,9 +314,11 @@ def validate_edit(
     if not isinstance(checks, dict):
         errors.append("summary checks must be a mapping with loss_check, fact_check, links_and_fences")
     else:
-        for key in ("loss_check", "fact_check", "links_and_fences"):
-            if checks.get(key) != "pass":
-                errors.append(f"summary checks.{key} must be 'pass', got {checks.get(key)!r}")
+        errors.extend(
+            f"summary checks.{key} must be 'pass', got {checks.get(key)!r}"
+            for key in ("loss_check", "fact_check", "links_and_fences")
+            if checks.get(key) != "pass"
+        )
 
     return errors
 
@@ -325,7 +331,7 @@ def validate_review(
     errors: list[str] = []
     try:
         fm, _ = parse_frontmatter(path)
-    except Exception as exc:
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
         return [str(exc)]
 
     if fm.get("schema") != "docs-sweep.review.v1":

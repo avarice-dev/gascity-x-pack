@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -23,9 +23,9 @@ def parse_ts(val: Any) -> float | None:
     try:
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.timestamp()
-    except Exception:
+    except (ValueError, TypeError):
         return None
 
 
@@ -36,9 +36,7 @@ def is_synthetic_convoy(bead: dict[str, Any]) -> bool:
     meta = bead.get("metadata") or {}
     if str(meta.get("gc.synthetic") or "").lower() == "true":
         return True
-    if str(meta.get("gc.synthetic_kind") or "").strip():
-        return True
-    return False
+    return bool(str(meta.get("gc.synthetic_kind") or "").strip())
 
 
 def synthetic_convoy_source_id(bead: dict[str, Any]) -> str | None:

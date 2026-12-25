@@ -15,9 +15,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
-import yaml
-
 import helpers
+import yaml
 from helpers import OVERLAY_SCRIPTS, PACK_DIR, MockGCEnv, TempGitRepo, bead
 
 CHECKS = OVERLAY_SCRIPTS / "checks"
@@ -566,7 +565,7 @@ class WorkerCase(MockCase):
 
 
 class FinishWork(WorkerCase):
-    WORKER = {"GC_TEMPLATE": "demo-rig/demo.ce-work"}
+    WORKER: dict[str, str] = {"GC_TEMPLATE": "demo-rig/demo.ce-work"}  # noqa: RUF012
 
     def finish(self, *args, cwd=None, **env):
         return self.script("finish-work", *args, cwd=cwd, **{**self.WORKER, **env})
@@ -1118,13 +1117,13 @@ class NotificationOrders(MockCase):
             }},
         }
         fake_gc, _ = self.make_fake_gc(head_seq=5, events=[ev], beads={})
-        env = dict(
-            GC_BIN=str(fake_gc),
-            GC_CITY_PATH=str(self.mock.city),
-            GC_PACK_STATE_DIR=str(state_dir),
-            GC_NOTIFY_WF_RECIPIENT="x.mayor",
-            GC_NOTIFY_WF_MAX_EMPTY_RETRIES="2",
-        )
+        env = {
+            "GC_BIN": str(fake_gc),
+            "GC_CITY_PATH": str(self.mock.city),
+            "GC_PACK_STATE_DIR": str(state_dir),
+            "GC_NOTIFY_WF_RECIPIENT": "x.mayor",
+            "GC_NOTIFY_WF_MAX_EMPTY_RETRIES": "2",
+        }
         p1 = self.mock.run([self.WF_SCRIPT], **env)
         self.assertExit(p1, 1, "queuing retry")
         s1 = json.loads((state_dir / "notify-mayor-on-workflow-close-state.json").read_text())
@@ -1142,7 +1141,7 @@ class MockFidelity(MockCase):
 
     def advertised(self, *command: str) -> set[str]:
         proc = subprocess.run(
-            [*command, "--help"], capture_output=True, text=True, cwd=self.mock.root, timeout=30,
+            [*command, "--help"], check=False, capture_output=True, text=True, cwd=self.mock.root, timeout=30,
             env=helpers.clean_env(HOME=str(self.mock.home), GC_HOME=str(self.mock.home / ".gc")),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -1279,7 +1278,7 @@ class CheckDockerHost(unittest.TestCase):
             ["bash", "-euo", "pipefail", "-c",
              'source "$1"; sh -c \'printf %s "${DOCKER_HOST-unset}"\'',
              "bash", str(CHECKS / "lib-check-helpers.sh")],
-            env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
+            check=False, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout
@@ -1441,7 +1440,7 @@ class GcOpsUnitTests(unittest.TestCase):
         env = {"HOME": "/tmp", "PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
         return subprocess.run(
             ["python3", str(self.GC_OPS), *args],
-            input=stdin, capture_output=True, text=True, env=env, timeout=timeout,
+            check=False, input=stdin, capture_output=True, text=True, env=env, timeout=timeout,
         )
 
     def test_help_and_import_under_minimal_path(self):
@@ -1771,7 +1770,7 @@ class GuardHookTests(unittest.TestCase):
         payload = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "src/main.py"}})
         t0 = time.monotonic()
         proc = subprocess.run(
-            [str(self.HOOK), "pre"], input=payload, capture_output=True, text=True,
+            [str(self.HOOK), "pre"], check=False, input=payload, capture_output=True, text=True,
             env={"HOME": "/tmp", "PATH": "/usr/local/bin:/usr/bin:/bin"}, timeout=5,
         )
         elapsed_ms = (time.monotonic() - t0) * 1000
@@ -1786,7 +1785,7 @@ class GuardHookTests(unittest.TestCase):
                 "tool_input": {"file_path": str(repo.path / "docs" / "REQUIREMENTS.md")},
             })
             proc = subprocess.run(
-                [str(self.HOOK), "pre"], input=payload, capture_output=True, text=True,
+                [str(self.HOOK), "pre"], check=False, input=payload, capture_output=True, text=True,
                 env={
                     "HOME": "/tmp", "PATH": "/usr/local/bin:/usr/bin:/bin",
                     "GC_WORK_DIR": str(repo.path),
@@ -1904,7 +1903,7 @@ class GcOpsHookAndProposalTests(unittest.TestCase):
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
         return subprocess.run(
             ["python3", str(self.GC_OPS), *args],
-            input=stdin, capture_output=True, text=True, env=env, cwd=cwd, timeout=30,
+            check=False, input=stdin, capture_output=True, text=True, env=env, cwd=cwd, timeout=30,
         )
 
     def hook_pre(self, cmd: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
@@ -2013,7 +2012,7 @@ class ScGx9PortabilityAndFallbackTests(unittest.TestCase):
                 proc = subprocess.run(
                     ["bash", "-euo", "pipefail", "-c", 'source "$1"; resolve_rig_root "$2"',
                      "bash", str(checks / "lib-check-helpers.sh"), str(arg)],
-                    env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
+                    check=False, env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(proc.stdout.strip(), expected)
@@ -2021,7 +2020,7 @@ class ScGx9PortabilityAndFallbackTests(unittest.TestCase):
         bad = subprocess.run(
             ["bash", "-euo", "pipefail", "-c", 'source "$1"; resolve_rig_root "$2"',
              "bash", str(CHECKS / "lib-check-helpers.sh"), str(CHECKS)],
-            env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
+            check=False, env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
         )
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("pack source path", bad.stderr)
@@ -2040,7 +2039,7 @@ class ScGx9PortabilityAndFallbackTests(unittest.TestCase):
         docker.chmod(0o755)
         proc = subprocess.run(
             ["bash", str(PACK_DIR / "assets" / "scripts" / "docker-cleanup.sh")],
-            env={"PATH": f"{fake_bin}:/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": str(tmp)},
+            check=False, env={"PATH": f"{fake_bin}:/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": str(tmp)},
             capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -2057,7 +2056,7 @@ class ScGx9PortabilityAndFallbackTests(unittest.TestCase):
         isolated_cwd.mkdir()
         proc = subprocess.run(
             ["bash", str(isolated_script)],
-            cwd=isolated_cwd, env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
+            check=False, cwd=isolated_cwd, env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("city.toml", proc.stderr)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -14,8 +15,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from gc_ops import YamlError, parse_yaml_strict
-
+from gc_ops import YamlError, parse_yaml_strict  # noqa: E402
 
 FRONT_MATTER_RE = re.compile(r"\A---\n(?P<front>.*?)\n---(?:\n|\Z)(?P<body>.*)\Z", re.DOTALL)
 SCHEMA_ROOT = Path(__file__).resolve().parent / "schemas" / "build"
@@ -81,11 +81,11 @@ def schema_roots() -> list[Path]:
     roots = []
     if SCHEMA_ROOT.is_dir():
         roots.append(SCHEMA_ROOT)
-    for raw in os.environ.get("GC_BUILD_SCHEMA_ROOTS", "").split(os.pathsep):
-        raw = raw.strip()
-        if not raw:
+    for raw_entry in os.environ.get("GC_BUILD_SCHEMA_ROOTS", "").split(os.pathsep):
+        cleaned = raw_entry.strip()
+        if not cleaned:
             continue
-        root = Path(raw)
+        root = Path(cleaned)
         if root.is_dir():
             roots.append(root)
     return roots
@@ -165,9 +165,8 @@ def validate_upstream(trace: dict[str, Any]) -> list[dict[str, Any]]:
         if ":" not in hash_value:
             raise ValidationError(f"trace.upstream[{index}].hash must include a hash or revision scheme")
         ids = raw.get("ids")
-        if ids is not None:
-            if not isinstance(ids, list) or not all(isinstance(item, str) and item.strip() for item in ids):
-                raise ValidationError(f"trace.upstream[{index}].ids must be a list of non-empty strings")
+        if ids is not None and (not isinstance(ids, list) or not all(isinstance(item, str) and item.strip() for item in ids)):
+            raise ValidationError(f"trace.upstream[{index}].ids must be a list of non-empty strings")
         upstream.append(raw)
     return upstream
 
@@ -277,7 +276,7 @@ def validate_required_sections(body: str, schema: dict[str, Any]) -> None:
         if not match:
             raise ValidationError(f"missing required body section {section!r}")
         positions.append((section, match.start()))
-    for (left_name, left_pos), (right_name, right_pos) in zip(positions, positions[1:], strict=False):
+    for (left_name, left_pos), (right_name, right_pos) in itertools.pairwise(positions):
         if left_pos >= right_pos:
             raise ValidationError(f"body section {left_name!r} must appear before {right_name!r}")
 

@@ -14,6 +14,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -118,10 +119,8 @@ def atomic_write_text(path: Path, text: str) -> None:
             os.fsync(fh.fileno())
         os.replace(tmp_name, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 
@@ -501,13 +500,12 @@ def _split_mapping_kv(content: str, lineno: int) -> tuple[Any, str] | None:
                 depth += 1
             elif c in "]}":
                 depth = max(0, depth - 1)
-            elif c == ":" and depth == 0:
-                if i + 1 == n or content[i + 1] in (" ", "\t"):
-                    key_raw = content[:i].strip()
-                    if not key_raw:
-                        raise YamlError(f"line {lineno}: empty mapping key")
-                    val_raw = content[i + 1 :].strip()
-                    return _parse_scalar(key_raw, lineno), val_raw
+            elif c == ":" and depth == 0 and (i + 1 == n or content[i + 1] in (" ", "\t")):
+                key_raw = content[:i].strip()
+                if not key_raw:
+                    raise YamlError(f"line {lineno}: empty mapping key")
+                val_raw = content[i + 1 :].strip()
+                return _parse_scalar(key_raw, lineno), val_raw
         i += 1
     return None
 
@@ -916,6 +914,7 @@ def git_run(repo: Path, *args: str, check: bool = False) -> subprocess.Completed
         text=True,
         encoding="utf-8",
         errors="replace",
+        check=False,
     )
     if check and proc.returncode != 0:
         raise OpsError(f"git {' '.join(args)} failed in {repo}: {proc.stderr.strip()}")
@@ -1084,11 +1083,10 @@ def resolve_requirements_state(repo: Path) -> dict[str, Any]:
         state["mode"] = enforce if enforce in ("bootstrap", "strict") else "bootstrap"
         loc_policy = str(fm.get("location_policy", "canonical")).strip().lower()
         state["location_policy"] = loc_policy
-        if target_rel == LEGACY_REQ_REL:
-            if loc_policy != "root-legacy" or not str(fm.get("legacy_reason", "")).strip():
-                state["errors"].append(
-                    "root REQUIREMENTS.md requires location_policy: root-legacy and non-empty legacy_reason"
-                )
+        if target_rel == LEGACY_REQ_REL and (loc_policy != "root-legacy" or not str(fm.get("legacy_reason", "")).strip()):
+            state["errors"].append(
+                "root REQUIREMENTS.md requires location_policy: root-legacy and non-empty legacy_reason"
+            )
     except YamlError as exc:
         state["status"] = "schema_invalid"
         state["errors"].append(f"frontmatter error: {exc}")
@@ -1134,9 +1132,13 @@ def validate_requirements_file(repo: Path, target: Path, *, require_tracked: boo
     if rel in (CANONICAL_REQ_REL, LEGACY_REQ_REL) and has_symlink_component(repo.resolve(), rel):
         errors.append(f"{rel} contains a symlink component")
 
-    if require_tracked and is_git_repo(repo) and rel in (CANONICAL_REQ_REL, LEGACY_REQ_REL):
-        if not git_is_tracked(repo, rel):
-            errors.append(f"{rel} must be git-tracked")
+    if (
+        require_tracked
+        and is_git_repo(repo)
+        and rel in (CANONICAL_REQ_REL, LEGACY_REQ_REL)
+        and not git_is_tracked(repo, rel)
+    ):
+        errors.append(f"{rel} must be git-tracked")
 
     text = target.read_text(encoding="utf-8", errors="replace")
     info["sha256"] = sha256_text(text)
@@ -1144,7 +1146,7 @@ def validate_requirements_file(repo: Path, target: Path, *, require_tracked: boo
     try:
         fm, contract = extract_requirements_contract(text)
     except YamlError as exc:
-        return errors + [f"schema_invalid: {exc}"], info
+        return [*errors, f"schema_invalid: {exc}"], info
 
     schema = fm.get("schema")
     if schema != "requirements.v1":
@@ -1337,10 +1339,14 @@ def cmd_query(args: argparse.Namespace) -> int:
             rid = str(r.get("id", ""))
             if id_filter and rid not in id_filter:
                 continue
-            if (comp_filter or paths) and r.get("component") and str(r["component"]) not in matched_comps:
+            if (
+                (comp_filter or paths)
+                and r.get("component")
+                and str(r["component"]) not in matched_comps
+                and not rid.startswith(("SYS-", "NG-"))
+            ):
                 # Always keep SYS-* and NG-* active.
-                if not rid.startswith(("SYS-", "NG-")):
-                    continue
+                continue
             matched_reqs.append(r)
 
     payload: dict[str, Any] = {
@@ -1640,13 +1646,13 @@ def cmd_apply_proposal(args: argparse.Namespace) -> int:
             fm["ratified_by"] = str(proposal["ratified_by"]).strip()
             fm_changed = True
 
-    try:
+    def _build_proposal_text() -> tuple[str, list[str], list[str], list[str]]:
         raw_reqs = contract.get("requirements")
         if raw_reqs is None:
             raw_reqs = []
         if not isinstance(raw_reqs, list):
             raise YamlError("existing contract.requirements must be a list")
-        merged_reqs, added_ids, updated_ids, removed_ids = _merge_requirement_entries(raw_reqs, proposal)
+        merged_reqs, added, updated, removed = _merge_requirement_entries(raw_reqs, proposal)
         new_contract = dict(contract)
         new_contract["requirements"] = merged_reqs
 
@@ -1694,16 +1700,20 @@ def cmd_apply_proposal(args: argparse.Namespace) -> int:
             ]
             if extra_md:
                 parts.extend(["", extra_md])
-            new_text = "\n".join(parts) + "\n"
+            rendered = "\n".join(parts) + "\n"
         else:
-            new_text = _replace_yaml_contract_block(existing_text, new_yaml)
+            rendered = _replace_yaml_contract_block(existing_text, new_yaml)
             if fm_changed:
-                new_text = _replace_frontmatter_block(new_text, fm)
+                rendered = _replace_frontmatter_block(rendered, fm)
             if extra_md:
-                base = new_text.rstrip("\n")
-                new_text = f"{base}\n\n{extra_md}\n"
-            elif not new_text.endswith("\n"):
-                new_text += "\n"
+                base = rendered.rstrip("\n")
+                rendered = f"{base}\n\n{extra_md}\n"
+            elif not rendered.endswith("\n"):
+                rendered += "\n"
+        return rendered, added, updated, removed
+
+    try:
+        new_text, added_ids, updated_ids, removed_ids = _build_proposal_text()
     except YamlError as exc:
         emit_stderr_digest("apply-proposal", [str(exc)])
         return EXIT_FAIL
@@ -1839,7 +1849,7 @@ def _looks_like_bead_id(token: str) -> bool:
     low = token.lower()
     if low in _SAFE_KEBAB_WORDS:
         return False
-    left, right = low.split("-", 1)
+    _left, right = low.split("-", 1)
     if right in _ENGLISH_RIGHT_PARTS:
         return False
     # Real bead IDs are usually mixed consonant-heavy tokens or contain digits.
@@ -1973,13 +1983,21 @@ def run_doc_bloat(repo: Path, diff_range: str | None, full: bool, explicit_files
             if rel.startswith(d):
                 findings.append({"check": "doc-bloat", "severity": "blocking", "file": rel, "line": 1, "rule": "unsolicited_doc_dir", "message": f"unsolicited documentation directory {d}"})
                 break
-        if rel.startswith("docs/archive/") and not cfg["include_archive"] and "docs/archive/" not in allow_dirs:
-            if rel != "docs/archive/README.md":
-                findings.append({"check": "doc-bloat", "severity": "advisory", "file": rel, "line": 1, "rule": "archive_hoarding", "message": "new/changed file under docs/archive/ without opt-in"})
+        if (
+            rel.startswith("docs/archive/")
+            and not cfg["include_archive"]
+            and "docs/archive/" not in allow_dirs
+            and rel != "docs/archive/README.md"
+        ):
+            findings.append({"check": "doc-bloat", "severity": "advisory", "file": rel, "line": 1, "rule": "archive_hoarding", "message": "new/changed file under docs/archive/ without opt-in"})
     # Check plans/ gitignore preflight when plans/ exists.
-    if (repo / "plans").exists() and is_git_repo(repo):
-        if not git_is_ignored(repo, "plans/") and not git_is_ignored(repo, "plans/_probe"):
-            findings.append({"check": "doc-bloat", "severity": "blocking", "file": ".gitignore", "line": 1, "rule": "plans_not_gitignored", "message": "plans/ directory exists but is not gitignored"})
+    if (
+        (repo / "plans").exists()
+        and is_git_repo(repo)
+        and not git_is_ignored(repo, "plans/")
+        and not git_is_ignored(repo, "plans/_probe")
+    ):
+        findings.append({"check": "doc-bloat", "severity": "blocking", "file": ".gitignore", "line": 1, "rule": "plans_not_gitignored", "message": "plans/ directory exists but is not gitignored"})
     # Check doc line growth on diff.
     if not full and is_git_repo(repo):
         added = git_added_lines_by_file(repo, diff_range)
@@ -2272,8 +2290,8 @@ def run_commits(repo: Path, diff_range: str | None, message: str | None, message
     proc = git_run(repo, "log", "--format=%H%x00%B%x1e", rng)
     if proc.returncode != 0:
         return findings
-    for rec in proc.stdout.split("\x1e"):
-        rec = rec.strip()
+    for raw_rec in proc.stdout.split("\x1e"):
+        rec = raw_rec.strip()
         if not rec or "\x00" not in rec:
             continue
         sha, body = rec.split("\x00", 1)
@@ -2732,7 +2750,8 @@ def _split_shell_segments(cmd: str) -> list[list[tuple[bool, str]]]:
             segments.append(cur)
             cur = []
 
-    try:
+    def _scan_quoted() -> None:
+        nonlocal cur, word, i
         while i < n:
             c = cmd[i]
             if c == "\\":
@@ -2774,7 +2793,6 @@ def _split_shell_segments(cmd: str) -> list[list[tuple[bool, str]]]:
                     j += 1
                 i = j
             elif c in "<>":
-                # Handle &>, &>> where '&' was already consumed as part of word
                 if word == "&" and c == ">":
                     word = None
                     j = i + 1
@@ -2783,7 +2801,6 @@ def _split_shell_segments(cmd: str) -> list[list[tuple[bool, str]]]:
                     cur.append((True, "&" + cmd[i:j]))
                     i = j
                 elif word is not None and word.isdigit():
-                    # File descriptor prefix like 2> or 1>>
                     fd = word
                     word = None
                     j = i + 1
@@ -2802,6 +2819,9 @@ def _split_shell_segments(cmd: str) -> list[list[tuple[bool, str]]]:
                 word = (word or "") + c
                 i += 1
         flush_seg()
+
+    try:
+        _scan_quoted()
     except ValueError:
         # Unbalanced quotes: fall back to line-based splitting so nothing is hidden.
         segments = []
@@ -2892,11 +2912,11 @@ def _strip_command_wrappers(words: list[str]) -> list[str]:
             i += 1
             while i < len(words) and words[i].startswith("-"):
                 f = words[i]
-                if base == "nice" and f in ("-n", "--adjustment") and i + 1 < len(words):
-                    i += 2
-                elif base == "env" and f in ("-u", "-C", "--unset", "--chdir") and i + 1 < len(words):
-                    i += 2
-                elif base == "sudo" and f in ("-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-U") and i + 1 < len(words):
+                if (
+                    (base == "nice" and f in ("-n", "--adjustment"))
+                    or (base == "env" and f in ("-u", "-C", "--unset", "--chdir"))
+                    or (base == "sudo" and f in ("-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-U"))
+                ) and i + 1 < len(words):
                     i += 2
                 else:
                     i += 1
@@ -3131,9 +3151,10 @@ def _bash_mutates_requirements(cmd: str) -> bool:
             subcmd = words[sub_idx].lower()
             if subcmd in _GIT_RO_SUBCOMMANDS:
                 continue
-            if subcmd in ("checkout", "restore", "reset", "rm", "mv", "clean"):
-                if any(_is_requirements_path(t) for t in words[sub_idx + 1 :]):
-                    return True
+            if subcmd in ("checkout", "restore", "reset", "rm", "mv", "clean") and any(
+                _is_requirements_path(t) for t in words[sub_idx + 1 :]
+            ):
+                return True
             continue
         # 6. tee / rm / truncate / etc.
         if head in ("tee", "rm", "truncate", "unlink", "shred", "touch", "chmod", "chown", "ln", "patch", "ed", "ex", "vim", "vi", "nano"):
@@ -3204,9 +3225,10 @@ def _bash_mutates_requirements(cmd: str) -> bool:
                     if _is_requirements_path(dest):
                         return True
                     norm_dest = dest.replace("\\", "/").rstrip("/").lower()
-                    if norm_dest in (".", "docs") or norm_dest.endswith("/docs"):
-                        if any(Path(op).name.lower() == "requirements.md" for op in operands[:-1]):
-                            return True
+                    if (norm_dest in (".", "docs") or norm_dest.endswith("/docs")) and any(
+                        Path(op).name.lower() == "requirements.md" for op in operands[:-1]
+                    ):
+                        return True
             continue
         # 9. dd of=...
         if head == "dd":
@@ -3263,7 +3285,7 @@ def cmd_hook_pre(args: argparse.Namespace) -> int:
                     reasons = "; ".join(f"{f['rule']}: {f['message']}" for f in blocking[:5])
                     sys.stderr.write(f"BLOCKED: commit message violates hygiene ({reasons})\n")
                     return EXIT_USAGE
-            except Exception:
+            except Exception:  # noqa: BLE001 — PreToolUse hook must fail open
                 return EXIT_OK  # fail-open
     return EXIT_OK
 
@@ -3296,7 +3318,7 @@ def cmd_hook_post(args: argparse.Namespace) -> int:
                     "additionalContext": f"hygiene advisory on {rel}: {note}",
                 }
             }))
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 — PostToolUse advisory hook must fail open
         pass
     return EXIT_OK
 
@@ -3469,15 +3491,19 @@ def _validate_lane_payload(data: Any, source_name: str, mode: str = "auto") -> l
         return errs
 
     if eff_mode == "plan":
-        for req in ("reviewer", "findings", "residual_risks", "deferred_questions"):
-            if req not in data:
-                errs.append(f"{source_name}: missing required top-level key {req!r}")
+        errs.extend(
+            f"{source_name}: missing required top-level key {req!r}"
+            for req in ("reviewer", "findings", "residual_risks", "deferred_questions")
+            if req not in data
+        )
         if not isinstance(findings, list):
             errs.append(f"{source_name}: findings must be a list")
             return errs
-        for k in ("residual_risks", "deferred_questions"):
-            if not isinstance(data.get(k), list):
-                errs.append(f"{source_name}: {k} must be a list")
+        errs.extend(
+            f"{source_name}: {k} must be a list"
+            for k in ("residual_risks", "deferred_questions")
+            if not isinstance(data.get(k), list)
+        )
         req_fields = (
             "title", "severity", "section", "why_it_matters", "finding_type",
             "autofix_class", "confidence", "evidence",
@@ -3490,9 +3516,11 @@ def _validate_lane_payload(data: Any, source_name: str, mode: str = "auto") -> l
             missing = [rf for rf in req_fields if rf not in f]
             if missing:
                 errs.append(f"{p} missing fields: {missing}")
-            for sk in ("title", "section", "why_it_matters"):
-                if sk in f and (not isinstance(f.get(sk), str) or not f.get(sk, "").strip()):
-                    errs.append(f"{p}.{sk} must be a non-empty string")
+            errs.extend(
+                f"{p}.{sk} must be a non-empty string"
+                for sk in ("title", "section", "why_it_matters")
+                if sk in f and (not isinstance(f.get(sk), str) or not f.get(sk, "").strip())
+            )
             if f.get("severity") not in ("P0", "P1", "P2", "P3"):
                 errs.append(f"{p}.severity must be P0|P1|P2|P3, got {f.get('severity')!r}")
             if f.get("finding_type") not in ("error", "omission"):
@@ -3508,15 +3536,19 @@ def _validate_lane_payload(data: Any, source_name: str, mode: str = "auto") -> l
                 errs.append(f"{p}.evidence must be a non-empty list")
         return errs
 
-    for req in ("reviewer", "findings", "residual_risks", "testing_gaps"):
-        if req not in data:
-            errs.append(f"{source_name}: missing required top-level key {req!r}")
+    errs.extend(
+        f"{source_name}: missing required top-level key {req!r}"
+        for req in ("reviewer", "findings", "residual_risks", "testing_gaps")
+        if req not in data
+    )
     if not isinstance(findings, list):
         errs.append(f"{source_name}: findings must be a list")
         return errs
-    for k in ("residual_risks", "testing_gaps"):
-        if not isinstance(data.get(k), list):
-            errs.append(f"{source_name}: {k} must be a list")
+    errs.extend(
+        f"{source_name}: {k} must be a list"
+        for k in ("residual_risks", "testing_gaps")
+        if not isinstance(data.get(k), list)
+    )
     req_fields = (
         "title", "severity", "file", "line", "why_it_matters", "autofix_class",
         "owner", "requires_verification", "confidence", "evidence", "pre_existing",
@@ -3589,9 +3621,7 @@ def _is_blocking_finding(f: dict[str, Any]) -> bool:
     conf = int(f.get("confidence", 0) or 0)
     if sev == "P0" and conf >= 50:
         return True
-    if sev == "P1" and conf >= 75:
-        return True
-    return False
+    return sev == "P1" and conf >= 75
 
 
 def cmd_review_ledger(args: argparse.Namespace) -> int:
@@ -3665,7 +3695,8 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
     else:
         verdict = "revise"
 
-    sort_key = lambda x: (x.get("status") != "open", not x.get("blocking", False), x.get("key", ""))
+    def sort_key(x: dict[str, Any]) -> tuple[bool, bool, str]:
+        return (x.get("status") != "open", not x.get("blocking", False), x.get("key", ""))
     base_out = {
         "schema": "gc.review_ledger.v1",
         "mode": args.mode,
@@ -3779,14 +3810,15 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
     try:
         if path.suffix.lower() == ".json":
             parsed = json.loads(raw)
-            if not isinstance(parsed, dict):
-                raise ValueError("verdict JSON must be an object")
-            data = parsed
         else:
-            data, _ = parse_frontmatter_strict(raw)
+            parsed, _ = parse_frontmatter_strict(raw)
     except (ValueError, json.JSONDecodeError, YamlError) as exc:
         emit_stderr_digest("validate-verdict", [f"failed to parse verdict: {exc}"])
         return EXIT_FAIL
+    if not isinstance(parsed, dict):
+        emit_stderr_digest("validate-verdict", ["failed to parse verdict: verdict JSON must be an object"])
+        return EXIT_FAIL
+    data = parsed
 
     verdict = str(data.get("verdict") or data.get("status") or "").strip().lower()
     allowed = ("approve", "approved", "pass", "revise", "needs-fixes", "gaps_found", "escalate", "reject")
@@ -3798,9 +3830,13 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
             errors.append(f"verdict SHA mismatch: expected {args.expected_sha}, got {got_sha!r}")
     if args.require_approve and verdict not in ("approve", "approved", "pass"):
         errors.append(f"verdict must be approve/approved/pass, got {verdict!r}")
-    if "open_blocking" in data and isinstance(data["open_blocking"], int) and data["open_blocking"] > 0:
-        if verdict in ("approve", "approved", "pass"):
-            errors.append(f"cannot approve with open_blocking={data['open_blocking']}")
+    if (
+        "open_blocking" in data
+        and isinstance(data["open_blocking"], int)
+        and data["open_blocking"] > 0
+        and verdict in ("approve", "approved", "pass")
+    ):
+        errors.append(f"cannot approve with open_blocking={data['open_blocking']}")
 
     out = {"ok": not errors, "verdict": verdict, "mode": args.mode, "errors": errors}
     if args.format == "json":
@@ -4113,7 +4149,7 @@ def _gc_bin() -> str:
 def _gc_bd_run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     cmd = [_gc_bin(), "bd", *args]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise OpsError(f"failed to run {' '.join(cmd)}: {exc}") from exc
     if check and proc.returncode != 0:
@@ -4167,13 +4203,13 @@ def _parse_docs_sweep_units(fm: dict[str, Any], body: str) -> list[dict[str, Any
         raise ValueError(f"schema must be 'docs-sweep.plan.v1', got {schema!r}")
     units = fm.get("edit_units")
     if not isinstance(units, list):
-        raise ValueError("docs-sweep plan frontmatter must contain edit_units list")
+        raise TypeError("docs-sweep plan frontmatter must contain edit_units list")
     parsed: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     seen_files: dict[str, str] = {}
     for idx, u in enumerate(units):
         if not isinstance(u, dict):
-            raise ValueError(f"edit_units[{idx}] must be a mapping")
+            raise TypeError(f"edit_units[{idx}] must be a mapping")
         uid = str(u.get("id") or "").strip()
         if not re.fullmatch(r"EDIT-\d+", uid):
             raise ValueError(f"edit_units[{idx}].id must match 'EDIT-NN', got {uid!r}")
@@ -4213,12 +4249,12 @@ def _parse_build_units(fm: dict[str, Any], body: str) -> list[dict[str, Any]]:
     if raw_items is None:
         raise ValueError("build decomposition frontmatter must contain work_items, work_units, or items list")
     if not isinstance(raw_items, list):
-        raise ValueError("build decomposition items must be a list")
+        raise TypeError("build decomposition items must be a list")
     parsed: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
-            raise ValueError(f"item[{idx}] must be a mapping")
+            raise TypeError(f"item[{idx}] must be a mapping")
         uid = str(item.get("id") or item.get("key") or f"ITEM-{idx + 1:02d}").strip()
         if uid in seen_ids:
             raise ValueError(f"duplicate build work item id {uid!r}")
@@ -4306,14 +4342,14 @@ def _parse_generic_units(
             f"plan frontmatter must contain one of {list(_AUTO_ITEMS_KEYS)} (or specify --items-key)"
         )
     if not isinstance(raw_items, list):
-        raise ValueError(f"plan frontmatter field {chosen_key!r} must be a list")
+        raise TypeError(f"plan frontmatter field {chosen_key!r} must be a list")
 
     parsed: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     seen_files: dict[str, str] = {}
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
-            raise ValueError(f"{chosen_key}[{idx}] must be a mapping")
+            raise TypeError(f"{chosen_key}[{idx}] must be a mapping")
         uid = str(item.get("id") or item.get("key") or f"ITEM-{idx + 1:02d}").strip()
         if require_edit_id and not re.fullmatch(r"EDIT-\d+", uid):
             raise ValueError(f"{chosen_key}[{idx}].id must match 'EDIT-NN', got {uid!r}")
@@ -4451,9 +4487,10 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     item_label = str(policy.get("item_label") or ("edit_unit" if ns == "docs_sweep" else "work_item"))
     convoy_title = str(policy.get("title") or f"{ns}: {root_id}")
 
+    if ns == "docs_sweep" and fm.get("schema") is not None and fm.get("schema") != "docs-sweep.plan.v1":
+        emit_stderr_digest("mint-convoy", [f"schema must be 'docs-sweep.plan.v1', got {fm.get('schema')!r}"])
+        return EXIT_FAIL
     try:
-        if ns == "docs_sweep" and fm.get("schema") is not None and fm.get("schema") != "docs-sweep.plan.v1":
-            raise ValueError(f"schema must be 'docs-sweep.plan.v1', got {fm.get('schema')!r}")
         units = _parse_generic_units(
             fm,
             body,
@@ -4465,7 +4502,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             require_h3_body=(ns == "docs_sweep"),
             require_edit_id=(ns == "docs_sweep"),
         )
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         emit_stderr_digest("mint-convoy", [str(exc)])
         return EXIT_FAIL
 
@@ -4884,7 +4921,7 @@ def main(argv: list[str] | None = None) -> int:
     except OpsError as exc:
         emit_stderr_digest(args.command, [str(exc)])
         return EXIT_TEMPFAIL
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:  # noqa: BLE001 — top-level CLI maps unexpected errors to EX_TEMPFAIL  # pragma: no cover
         emit_stderr_digest(args.command, [f"unexpected error: {exc}"])
         return EXIT_TEMPFAIL
 

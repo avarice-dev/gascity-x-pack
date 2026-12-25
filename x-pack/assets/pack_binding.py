@@ -24,7 +24,7 @@ def _gc_list(gc_bin, city_dir, args, key):
     cmd = [gc_bin, *args, "--city", str(city_dir), "--json"]
     label = "gc " + " ".join(args)
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
         if res.returncode:
             raise BindingError(f"{label} exited {res.returncode}: {res.stderr.strip()}")
         rows = json.loads(res.stdout)[key]
@@ -158,7 +158,8 @@ def main(argv):
                 if session.get("state") in ("active", "asleep"):
                     print(session["id"])
         else:
-            raise BindingError(f"unknown lookup {mode!r}")
+            print(f"pack_binding: unknown lookup {mode!r}", file=sys.stderr)
+            return 1
     except (BindingError, KeyError) as e:
         print(f"pack_binding: {e}", file=sys.stderr)
         return 1

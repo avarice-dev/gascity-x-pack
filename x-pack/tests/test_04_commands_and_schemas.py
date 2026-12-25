@@ -10,10 +10,9 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
-
 import helpers
 from helpers import PACK_DIR, MockGCEnv, TempGitRepo, bead
+from jsonschema import Draft202012Validator
 
 COMMANDS_DIR = PACK_DIR / "commands"
 COMMANDS = (
@@ -170,7 +169,7 @@ class PackManifests(unittest.TestCase):
     def test_hook_paths_are_quoted_against_spaces(self):
         for path in sorted([*(PACK_DIR / "orders").glob("*.toml"), *(PACK_DIR / "agents").glob("*/agent.toml")]):
             data = tomllib.loads(path.read_text())
-            commands = data.get("pre_start", []) + [data.get("order", {}).get("exec", "")]
+            commands = [*data.get("pre_start", []), data.get("order", {}).get("exec", "")]
             for command in filter(None, commands):
                 with self.subTest(path=str(path.relative_to(PACK_DIR))):
                     self.assertRegex(command, r'^"[^"]+"$')
@@ -355,11 +354,11 @@ class WorkflowCleanup(CommandCase):
     def targets(self, data) -> set[tuple[str, str]]:
         return {(a["kind"], a["id"]) for a in data["actions"]}
 
-    EXPECTED = {
+    EXPECTED = frozenset({
         ("close_synthetic_convoy", "dr-convoy"), ("close_source_bead", "dr-src"),
         ("clear_stale_routed_to", "dr-routed"), ("remove_closed_worktree", "ab-123"),
         ("close_stuck_wisp", "dr-stuck"),
-    }
+    })
 
     def test_dry_run_plans_every_action_and_changes_nothing(self):
         self.scenario()
@@ -531,7 +530,7 @@ class ValidateFast(CommandCase):
         env = {**city.env, "GC_PACK_DIR": str(PACK_DIR)}
         proc = subprocess.run(
             [str(COMMANDS_DIR / "validate" / "run.sh"), "--city", str(city.path), "--fast", "--json"],
-            capture_output=True, text=True, env=env, cwd=city.root, timeout=60,
+            check=False, capture_output=True, text=True, env=env, cwd=city.root, timeout=60,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         data = json.loads(proc.stdout)

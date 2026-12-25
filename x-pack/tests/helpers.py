@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -37,7 +37,7 @@ def tmpdir(label: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"xpack-{label}-", dir="/tmp")).resolve()
 
 
-@lru_cache(maxsize=None)
+@cache
 def uv_cache_dir() -> str:
     """The real uv cache, so a fixture HOME never forces a re-download."""
     explicit = os.environ.get("UV_CACHE_DIR")
@@ -98,7 +98,7 @@ def unit_name(path: Path) -> str:
     return f"commands/{command[1]}" if command else rel
 
 
-@lru_cache(maxsize=None)
+@cache
 def pack_units() -> dict[str, str]:
     units = {}
     for path in pack_files():
@@ -112,7 +112,7 @@ def pack_units() -> dict[str, str]:
 PROMPT_FILE_RE = re.compile(r"Resolved prompt file: `([^`]+)`")
 
 
-@lru_cache(maxsize=None)
+@cache
 def _prompt_patterns() -> list[tuple[re.Pattern, str]]:
     patterns = []
     for path in sorted(WORKFLOWS.rglob("*.md")):
@@ -121,7 +121,7 @@ def _prompt_patterns() -> list[tuple[re.Pattern, str]]:
     return patterns
 
 
-@lru_cache(maxsize=None)
+@cache
 def prompt_unit(description: str) -> str | None:
     """Which workflow prompt a compiled step description came from."""
     external = PROMPT_FILE_RE.search(description)
@@ -150,11 +150,14 @@ def _matrix() -> list[tuple[str, dict]]:
     for depth, mode, publish_mode in itertools.product(
         ("light", "deep"), ("report", "grill-me"), ("branch", "ff_local", "push")
     ):
-        for spike in ("auto", "never", "always") if depth == "deep" else ("auto", "never"):
-            specs.append(("research", {
+        spikes = ("auto", "never", "always") if depth == "deep" else ("auto", "never")
+        specs.extend(
+            ("research", {
                 "topic": "fixture topic", "depth": depth, "output_mode": mode,
                 "run_spike": spike, "publish_mode": publish_mode,
-            }))
+            })
+            for spike in spikes
+        )
     specs += [("docs-sweep", {}), ("docs-sweep", {"include_archive": "true", "publish_mode": "branch"})]
     for name in ("compound-work", "compound-work-item", "docs-sweep-edit"):
         specs += [(name, {}), (name, {"artifact_root": "plans/custom"})] if name != "docs-sweep-edit" else [(name, {})]
@@ -174,8 +177,8 @@ ENTRY_FORMULAS = (
 )
 
 
-@lru_cache(maxsize=None)
-def shared_city() -> "ScratchCity":
+@cache
+def shared_city() -> ScratchCity:
     """One read-only city per run, removed at exit."""
     city = ScratchCity()
     atexit.register(city.cleanup)
@@ -190,7 +193,7 @@ def compiled_matrix() -> tuple[tuple[str, dict, dict], ...]:
         return _compiled_matrix()
 
 
-@lru_cache(maxsize=None)
+@cache
 def _compiled_matrix() -> tuple[tuple[str, dict, dict], ...]:
     graphs = shared_city().compile_matrix(LAUNCH_MATRIX)
     return tuple((name, variables, graph) for (name, variables), graph in zip(LAUNCH_MATRIX, graphs, strict=True))
@@ -235,7 +238,7 @@ class TempGitRepo:
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
         proc = subprocess.run(
-            ["git", "-C", str(cwd or self.path), *args], capture_output=True, text=True, env=self.env
+            ["git", "-C", str(cwd or self.path), *args], check=False, capture_output=True, text=True, env=self.env
         )
         if proc.returncode:
             raise RuntimeError(f"git {' '.join(args)}: {proc.stderr.strip()}")
@@ -316,7 +319,7 @@ class ScratchCity:
     def gc(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["gc", "--city", str(self.path), *args],
-            capture_output=True, text=True, env=self.env, cwd=self.path, timeout=30,
+            check=False, capture_output=True, text=True, env=self.env, cwd=self.path, timeout=30,
         )
 
     def formula_show(self, name: str, **variables: str) -> dict:
@@ -443,7 +446,7 @@ class MockGCEnv:
 
     def run(self, argv, *, cwd: Path | None = None, stdin: str = "", timeout: int = 60, **env: str):
         return subprocess.run(
-            [str(a) for a in argv], cwd=cwd or self.root, input=stdin, timeout=timeout,
+            [str(a) for a in argv], check=False, cwd=cwd or self.root, input=stdin, timeout=timeout,
             capture_output=True, text=True, env={**self.env, **env},
         )
 
@@ -735,10 +738,11 @@ class Shim:
                 ]
                 if "metadata" in names and values[names.index("metadata")] is None:
                     values[names.index("metadata")] = "{}"
-                connection.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(names))})", values)
+                connection.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(names))})", values)  # noqa: S608
         query = re.sub(r"CONVERT\((X'[0-9a-f]*') USING utf8mb4\)", r"CAST(\1 AS TEXT)", query)
         rows = [
-            {k: row[k] for k in row.keys() if row[k] is not None} for row in connection.execute(query)
+            {k: row[k] for k in row.keys() if row[k] is not None}  # noqa: SIM118
+            for row in connection.execute(query)
         ]
         return json.dumps({"rows": rows} if rows else {})
 

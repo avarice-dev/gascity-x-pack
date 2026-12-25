@@ -238,7 +238,7 @@ class FormulaGraphs(unittest.TestCase):
                 unit = helpers.prompt_unit(step.get("description", ""))
                 if not unit or not closers.search(helpers.pack_units()[unit]):
                     continue
-                if unit.endswith("close-edit-anchor") or unit.endswith("close-source-anchor"):
+                if unit.endswith(("close-edit-anchor", "close-source-anchor")):
                     seen, queue = set(), [step["id"]]
                     while queue:
                         for parent in needs.get(queue.pop(), ()):

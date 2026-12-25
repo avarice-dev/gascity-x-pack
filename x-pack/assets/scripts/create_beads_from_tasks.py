@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -788,7 +788,7 @@ def update_created_section(markdown: str, plan: Plan, mappings: dict[str, str], 
         markdown = CREATED_RE.sub(lambda _: section, markdown)
     else:
         markdown = markdown.rstrip() + "\n\n" + section
-    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    now = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     updates = {"status": status, "updated_at": now}
     if status == "created":
         updates["created_beads_at"] = now

@@ -24,7 +24,7 @@ def dolt_sql(host, port, db, query):
         "--user", "root", "--password", "", "--no-tls",
         "--use-db", db, "sql", "-r", "json", "-q", query,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or res.stdout.strip())
     return sql_rows(res.stdout)
@@ -37,7 +37,7 @@ def parse_meta(val):
         try:
             d = json.loads(val)
             return d if isinstance(d, dict) else {}
-        except Exception:
+        except (json.JSONDecodeError, ValueError, TypeError):
             return {}
     return {}
 
@@ -60,9 +60,10 @@ def city_scopes(city_dir):
 
 
 def across_tables(host, port, db, columns, where):
+    # Internal callers pass only constant table/column/filter clauses (no user input).
     return [
         row for table in ("issues", "wisps")
-        for row in dolt_sql(host, port, db, f"SELECT {columns} FROM {table} WHERE {where}")
+        for row in dolt_sql(host, port, db, f"SELECT {columns} FROM {table} WHERE {where}")  # noqa: S608
     ]
 
 
@@ -140,7 +141,7 @@ def live_workflow_references(scopes, host, port):
         for table, deps in (("issues", "dependencies"), ("wisps", "wisp_dependencies")):
             rows = dolt_sql(
                 host, port, db,
-                f"SELECT d.depends_on_issue_id, d.depends_on_wisp_id, d.depends_on_external "
+                f"SELECT d.depends_on_issue_id, d.depends_on_wisp_id, d.depends_on_external "  # noqa: S608
                 f"FROM {deps} d JOIN {table} b ON b.id = d.issue_id "
                 f"WHERE b.status != 'closed'",
             )
