@@ -16,5 +16,5 @@ Integrate all per-bead documentation commits onto a single review branch and wor
      ```
    - Inside `$SWEEP_WT`, cherry-pick `${ITEM_BASE_SHA}..${COMMIT_SHA}` and append the bead ID to `gc.docs_sweep.applied_items`.
    - After all edit beads apply cleanly, remove each clean temporary item worktree under `$LAUNCHER_ROOT/worktrees/` with non-forced `git -C "$LAUNCHER_ROOT" worktree remove "$ITEM_WORK_DIR"`.
-5. Generate `$ARTIFACT_ROOT/combined.diff` (`git -C "$SWEEP_WT" diff "$BASE_SHA..HEAD"`) and `$ARTIFACT_ROOT/integration-summary.md`. Confirm clean `$SWEEP_WT`.
+5. Generate `$ARTIFACT_ROOT/combined.diff` (`git -C "$SWEEP_WT" diff "$BASE_SHA..HEAD"`) and `$ARTIFACT_ROOT/integration-summary.md`. Confirm clean `$SWEEP_WT`, and persist `gc.docs_sweep.final_sha="$(git -C "$SWEEP_WT" rev-parse HEAD)"` on workflow root via `"$S/workflow-meta" set`.
 6. Close via `"$S/finish-work" --outcome pass "Integrated <N> doc edit commits onto branch $BRANCH"`.

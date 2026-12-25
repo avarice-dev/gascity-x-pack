@@ -473,8 +473,11 @@ case "$KIND" in
     INT_SHA=""
     if [ "$REQUIRE_HEAD_MATCH" -eq 1 ]; then
       INT_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
+      [ -n "$INT_SHA" ] || INT_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.final_sha")"
+      [ -n "$INT_SHA" ] || INT_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.head_sha")"
       [ -n "$INT_SHA" ] || INT_SHA="$(metadata_value "$ROOT_JSON" "gc.review.target_sha")"
       REVIEWED_SHA="$(metadata_value "$ROOT_JSON" "gc.build.code_review_sha")"
+      [ -n "$REVIEWED_SHA" ] || REVIEWED_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.reviewed_sha")"
       [ -n "$REVIEWED_SHA" ] || REVIEWED_SHA="$(metadata_value "$ROOT_JSON" "gc.review.reviewed_sha")"
       if [ -z "$INT_SHA" ] || [ "$REVIEWED_SHA" != "$INT_SHA" ]; then
         fail_artifact "reviewed SHA ${REVIEWED_SHA:-<missing>} does not match target SHA ${INT_SHA:-<missing>} (attempt=${ATTEMPT:-unset})"

@@ -711,9 +711,16 @@ mentions = ["formulas/docs-sweep.toml"]
 
 [keys."gc.docs_sweep.final_sha"]
 scope = "root"
-producers = ["docs-sweep/finalize", "gc-scripts/publish-docs-sweep.sh"]
-consumers = ["gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py", "gc-scripts/publish-docs-sweep.sh"]
-optional = ["gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py", "gc-scripts/publish-docs-sweep.sh"]
+producers = ["docs-sweep/integrate-edits", "docs-sweep/fix-findings", "docs-sweep/finalize", "gc-scripts/publish-docs-sweep.sh"]
+consumers = ["gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py", "gc-scripts/publish-docs-sweep.sh"]
+optional = ["gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py", "gc-scripts/publish-docs-sweep.sh"]
+
+[keys."gc.docs_sweep.reviewed_sha"]
+scope = "root"
+producers = ["docs-sweep/synthesize-review"]
+consumers = ["gc-scripts/checks/review-approved.sh", "gc-scripts/publish-docs-sweep.sh"]
+mentions = ["docs-sweep/finalize"]
+optional = ["gc-scripts/checks/review-approved.sh"]
 
 [keys."gc.docs_sweep.include_archive"]
 scope = "root"
@@ -1162,9 +1169,7 @@ optional = ["gc-scripts/checks/review-approved.sh"]
 
 [keys."gc.review.require_head_match"]
 scope = "step"
-optional_input = true
-terminal = true
-producers = []
+producers = ["formulas/docs-sweep.toml"]
 consumers = ["gc-scripts/checks/review-approved.sh"]
 optional = ["gc-scripts/checks/review-approved.sh"]
 
@@ -1566,7 +1571,7 @@ scope = "root"
 optional_input = true
 terminal = true
 producers = []
-consumers = ["gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py", "gc-scripts/publish-docs-sweep.sh"]
+consumers = ["gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py", "gc-scripts/publish-docs-sweep.sh"]
 optional = ["gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py", "gc-scripts/publish-docs-sweep.sh"]
 
 [keys."gc.guard.preflight"]

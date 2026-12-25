@@ -207,6 +207,12 @@ else
   COMMITTED=true
 fi
 
+# Verify committed dossier blob in git matches approved SHA-256 before any landing.
+COMMITTED_SHA256="$(git -C "$PUB_WT" show "${FINAL_SHA}:${OUTPUT_PATH}" | sha256sum | awk '{print $1}')"
+if [ "$COMMITTED_SHA256" != "$APPROVED_SHA256" ]; then
+  block_and_exit "Committed dossier blob digest mismatch: $COMMITTED_SHA256 != approved $APPROVED_SHA256"
+fi
+
 # 6. Push idempotently when PUSH=true; record failure (never silent pass) while preserving recovery branch.
 PUSHED=false
 PUBLISH_FAIL_REASON=""

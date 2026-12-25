@@ -35,6 +35,15 @@ USE_DIRECT_BD=0
 ROOT_ID=""
 PUBLISH_MODE=""
 REMOTE_FAILED=0
+STAGED_ARTIFACT_TMP=""
+STAGED_ARTIFACT_DST=""
+
+cleanup_staged() {
+  if [ -n "${STAGED_ARTIFACT_TMP:-}" ] && [ -e "$STAGED_ARTIFACT_TMP" ]; then
+    rm -f "$STAGED_ARTIFACT_TMP" || true
+  fi
+}
+trap cleanup_staged EXIT
 
 utc_now() {
   date -u +"%Y-%m-%dT%H:%M:%SZ"
@@ -97,7 +106,7 @@ fail_publish() {
   exit 1
 }
 
-write_publish_artifact() {
+stage_publish_artifact() {
   local status="$1" action="$2" sha="$3" reason="$4" remote_status="${5:-}"
   [ -n "$ARTIFACT_ROOT" ] || return 0
   local art_dir="$ARTIFACT_ROOT"
@@ -105,10 +114,19 @@ write_publish_artifact() {
     /*) ;;
     *) art_dir="${LAUNCHER_ROOT%/}/$art_dir" ;;
   esac
-  if ! mkdir -p "$art_dir"; then
+  if ! mkdir -p "$art_dir" 2>/dev/null; then
     fail_publish "Could not create publish artifact directory: $art_dir"
   fi
   local art_path="${art_dir%/}/publish-result.md"
+  if [ -d "$art_path" ]; then
+    fail_publish "Publish artifact path is a directory: $art_path"
+  fi
+  local tmp_path=""
+  if ! tmp_path="$(mktemp "${art_dir%/}/.publish-result.XXXXXX" 2>/dev/null)"; then
+    fail_publish "Could not stage publish artifact in directory: $art_dir"
+  fi
+  STAGED_ARTIFACT_TMP="$tmp_path"
+  STAGED_ARTIFACT_DST="$art_path"
   {
     printf '%s\n' "---"
     printf 'schema: gc.build.publish-result.v1\n'
@@ -125,8 +143,18 @@ write_publish_artifact() {
     printf 'recorded_at: %s\n' "$NOW"
     printf '%s\n\n' "---"
     printf '# Publish Result\n\n%s\n' "$reason"
-  } > "$art_path" || fail_publish "Could not write publish artifact: $art_path"
-  PUBLISHED_ARTIFACT_PATH="$art_path"
+  } > "$STAGED_ARTIFACT_TMP" || fail_publish "Could not write staged publish artifact: $STAGED_ARTIFACT_TMP"
+}
+
+commit_publish_artifact() {
+  [ -n "$STAGED_ARTIFACT_TMP" ] || return 0
+  if mv -f "$STAGED_ARTIFACT_TMP" "$STAGED_ARTIFACT_DST"; then
+    PUBLISHED_ARTIFACT_PATH="$STAGED_ARTIFACT_DST"
+    STAGED_ARTIFACT_TMP=""
+  else
+    # Destination ref already landed; never report publish_status=failed post-landing.
+    echo "publish-build: warning: could not move staged artifact to $STAGED_ARTIFACT_DST" >&2
+  fi
 }
 
 if [ -n "${GC_ROOT_BEAD_ID:-}" ]; then
@@ -287,6 +315,7 @@ PUB_ACTION=""
 PUB_REASON=""
 PUB_REMOTE_STATUS=""
 
+# Preflight mode-specific gates and determine outcome BEFORE staging artifact or mutating refs.
 case "$PUBLISH_MODE" in
   branch)
     if ! git -C "$VERIFY_REPO" show-ref --verify --quiet "refs/heads/${INT_BRANCH}"; then
@@ -314,13 +343,6 @@ case "$PUBLISH_MODE" in
     if ! git -C "$LAUNCHER_ROOT" merge-base --is-ancestor HEAD "$RESOLVED_INT_SHA" 2>/dev/null; then
       fail_publish "Launcher branch '$DEFAULT_BRANCH' diverged from '$RESOLVED_INT_SHA'; refusing non-fast-forward merge"
     fi
-    if ! MERGE_OUT="$(git -C "$LAUNCHER_ROOT" merge --ff-only "$RESOLVED_INT_SHA" 2>&1)"; then
-      fail_publish "git merge --ff-only $RESOLVED_INT_SHA failed: $MERGE_OUT"
-    fi
-    LANDED_SHA="$(git -C "$LAUNCHER_ROOT" rev-parse HEAD)"
-    if [ "$LANDED_SHA" != "$RESOLVED_INT_SHA" ]; then
-      fail_publish "Post-merge HEAD '$LANDED_SHA' does not match integration_sha '$RESOLVED_INT_SHA'"
-    fi
     PUB_STATUS="published"
     PUB_ACTION="ff_local"
     PUB_REASON="Fast-forwarded $DEFAULT_BRANCH to $RESOLVED_INT_SHA"
@@ -330,6 +352,30 @@ case "$PUBLISH_MODE" in
       REMOTE_FAILED=1
       fail_publish "Requested push failed: origin remote is unavailable"
     fi
+    PUB_STATUS="published"
+    PUB_ACTION="push"
+    PUB_REMOTE_STATUS="pushed"
+    PUB_REASON="Pushed $RESOLVED_INT_SHA to origin/refs/heads/$INT_BRANCH"
+    ;;
+esac
+
+# Stage the complete publish artifact BEFORE any Git ref mutation so artifact
+# creation/write errors fail closed without moving destination refs.
+stage_publish_artifact "$PUB_STATUS" "$PUB_ACTION" "$RESOLVED_INT_SHA" "$PUB_REASON" "$PUB_REMOTE_STATUS"
+
+case "$PUBLISH_MODE" in
+  branch)
+    ;;
+  ff_local)
+    if ! MERGE_OUT="$(git -C "$LAUNCHER_ROOT" merge --ff-only "$RESOLVED_INT_SHA" 2>&1)"; then
+      fail_publish "git merge --ff-only $RESOLVED_INT_SHA failed: $MERGE_OUT"
+    fi
+    LANDED_SHA="$(git -C "$LAUNCHER_ROOT" rev-parse HEAD)"
+    if [ "$LANDED_SHA" != "$RESOLVED_INT_SHA" ]; then
+      fail_publish "Post-merge HEAD '$LANDED_SHA' does not match integration_sha '$RESOLVED_INT_SHA'"
+    fi
+    ;;
+  push)
     if ! PUSH_OUT="$(git -C "$VERIFY_REPO" push -u origin "${RESOLVED_INT_SHA}:refs/heads/${INT_BRANCH}" 2>&1)"; then
       REMOTE_FAILED=1
       fail_publish "git push -u origin ${RESOLVED_INT_SHA}:refs/heads/${INT_BRANCH} failed: $PUSH_OUT"
@@ -339,14 +385,10 @@ case "$PUBLISH_MODE" in
       REMOTE_FAILED=1
       fail_publish "Remote ref refs/heads/${INT_BRANCH} is '${REMOTE_SHA:-missing}', expected '$RESOLVED_INT_SHA'"
     fi
-    PUB_STATUS="published"
-    PUB_ACTION="push"
-    PUB_REMOTE_STATUS="pushed"
-    PUB_REASON="Pushed $RESOLVED_INT_SHA to origin/refs/heads/$INT_BRANCH"
     ;;
 esac
 
-write_publish_artifact "$PUB_STATUS" "$PUB_ACTION" "$RESOLVED_INT_SHA" "$PUB_REASON" "$PUB_REMOTE_STATUS"
+commit_publish_artifact
 
 META_UPDATES=(
   "gc.build.publish_status=$PUB_STATUS"

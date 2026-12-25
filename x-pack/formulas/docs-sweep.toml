@@ -93,7 +93,7 @@ description_file = "../assets/workflows/docs-sweep/integrate-edits.md"
 id = "review-loop"
 title = "Run bounded docs review and fix loop"
 needs = ["integrate-edits"]
-metadata = { "gc.review.kind" = "generic", "gc.review.verdict_key" = "gc.docs_sweep.review_verdict", "gc.review.verdict_path_key" = "gc.docs_sweep.review_synthesis_path" }
+metadata = { "gc.review.kind" = "generic", "gc.review.verdict_key" = "gc.docs_sweep.review_verdict", "gc.review.verdict_path_key" = "gc.docs_sweep.review_synthesis_path", "gc.review.require_head_match" = "true" }
 
 [steps.check]
 max_attempts = 3

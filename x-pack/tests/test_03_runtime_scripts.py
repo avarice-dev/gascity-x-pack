@@ -2960,6 +2960,14 @@ class Wave1AFixAndSimplifyRegressions(MockCase):
             rem_sha = subprocess.check_output(["git", "--git-dir", str(bare), "rev-parse", f"refs/heads/{int_branch}"], text=True).strip()
             self.assertEqual(rem_sha, int_sha)
 
+            # Unwritable/blocked artifact root fails closed BEFORE moving main.
+            blocked_art = self.mock.root / "blocked-art-file"
+            blocked_art.write_text("not a dir\n", encoding="utf-8")
+            p_art = run_pb({"gc.var.publish_mode": "ff_local", "gc.build.artifact_root": str(blocked_art)})
+            self.assertNotEqual(p_art.returncode, 0, p_art.stderr)
+            self.assertEqual(self.mock.bead("pb-root")["metadata"].get("gc.build.publish_status"), "failed")
+            self.assertEqual(repo.head(), base_sha)
+
             # ff_local fails closed on dirty launcher, then succeeds when clean.
             dirty = repo.path / "dirty.txt"
             dirty.write_text("x\n", encoding="utf-8")
@@ -2999,6 +3007,7 @@ class Wave1AFixAndSimplifyRegressions(MockCase):
                     "gc.docs_sweep.branch": sweep_branch,
                     "gc.docs_sweep.worktree": str(sweep_wt),
                     "gc.docs_sweep.final_sha": final_sha,
+                    "gc.docs_sweep.reviewed_sha": final_sha,
                     "gc.docs_sweep.review_verdict": "pass",
                     "gc.var.publish_mode": "ff_local",
                     **meta,
@@ -3017,10 +3026,16 @@ class Wave1AFixAndSimplifyRegressions(MockCase):
                     **extra_env,
                 )
 
-            # Missing or non-pass review_verdict fails closed.
-            for verdict in ("", "needs-fixes"):
-                with self.subTest(verdict=verdict):
-                    p = run_ds({"gc.docs_sweep.review_verdict": verdict})
+            # Missing or non-pass review_verdict, missing final_sha, or missing/drifted reviewed_sha fail closed.
+            for label, override in (
+                ("empty verdict", {"gc.docs_sweep.review_verdict": ""}),
+                ("needs-fixes verdict", {"gc.docs_sweep.review_verdict": "needs-fixes"}),
+                ("missing final_sha", {"gc.docs_sweep.final_sha": "", "gc.docs_sweep.head_sha": ""}),
+                ("missing reviewed_sha", {"gc.docs_sweep.reviewed_sha": ""}),
+                ("drifted reviewed_sha", {"gc.docs_sweep.reviewed_sha": base_sha}),
+            ):
+                with self.subTest(gate=label):
+                    p = run_ds(override)
                     self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
                     self.assertEqual(self.mock.bead("ds-root")["metadata"].get("gc.docs_sweep.publish_status"), "failed")
                     self.assertEqual(repo.head(), base_sha)
@@ -3040,7 +3055,11 @@ class Wave1AFixAndSimplifyRegressions(MockCase):
             subprocess.run(["git", "-C", str(sweep_wt), "add", "docs/REQUIREMENTS.md"], check=True)
             subprocess.run(["git", "-C", str(sweep_wt), "commit", "-q", "-m", "tamper"], check=True, env=git_env)
             tamper_sha = subprocess.check_output(["git", "-C", str(sweep_wt), "rev-parse", "HEAD"], text=True).strip()
-            p_dg = run_ds({"gc.var.publish_mode": "branch", "gc.docs_sweep.final_sha": tamper_sha})
+            p_dg = run_ds({
+                "gc.var.publish_mode": "branch",
+                "gc.docs_sweep.final_sha": tamper_sha,
+                "gc.docs_sweep.reviewed_sha": tamper_sha,
+            })
             self.assertNotEqual(p_dg.returncode, 0, p_dg.stdout + p_dg.stderr)
             self.assertIn("diff-guard", p_dg.stderr)
             subprocess.run(["git", "-C", str(sweep_wt), "reset", "--hard", final_sha], check=True)

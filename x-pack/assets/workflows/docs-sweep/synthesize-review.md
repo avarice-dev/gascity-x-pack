@@ -9,13 +9,15 @@ Load `repo-docs` (`SKILL.md`, `references/simplification.md`) from `{{.ConfigDir
 3. Classify confirmed findings as `blocking` or `non-blocking`. Determine overall verdict:
    - `pass` if `blocking_count == 0` (satisfies the `review-loop` check immediately).
    - `needs-fixes` if `blocking_count > 0`.
-4. Write `$ARTIFACT_ROOT/review-synthesis.md` with exact `docs-sweep.review.v1` YAML frontmatter (`stage: synthesize-review`, `verdict: pass|needs-fixes`, `blocking_count`, `non_blocking_count`, `findings[]`).
+4. Write `$ARTIFACT_ROOT/review-synthesis.md` with exact `docs-sweep.review.v1` YAML frontmatter (`stage: synthesize-review`, `verdict: pass|needs-fixes`, `reviewed_sha: <git -C "$SWEEP_WT" rev-parse HEAD>`, `blocking_count`, `non_blocking_count`, `findings[]`).
 5. Record on workflow root:
    ```bash
    S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"
+   REVIEWED_SHA="$(git -C "$SWEEP_WT" rev-parse HEAD)"
    "$S/workflow-meta" set \
      "gc.docs_sweep.review_synthesis_path=$ARTIFACT_ROOT/review-synthesis.md" \
-     "gc.docs_sweep.review_verdict=<pass|needs-fixes>"
+     "gc.docs_sweep.review_verdict=<pass|needs-fixes>" \
+     "gc.docs_sweep.reviewed_sha=$REVIEWED_SHA"
    ```
 6. Close via `"$S/finish-work" --outcome pass --meta "gc.docs_sweep.review_verdict=<pass|needs-fixes>" "Review synthesis complete (verdict=<pass|needs-fixes>)"`.
 

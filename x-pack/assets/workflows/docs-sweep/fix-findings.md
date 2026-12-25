@@ -11,7 +11,7 @@ Load `repo-docs` (`SKILL.md`, `references/simplification.md`, `references/verifi
    - Align factual claims with verified live code.
    - Fix broken links, anchors, or invalid fences; never reflow untouched prose.
    - Commit in small focused batches (**max 1–2 files per commit**).
-4. Re-run link/anchor/fence checks and `python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/gc_ops.py" stale-refs --repo "$SWEEP_WT"`. Confirm `git status --porcelain` is clean.
+4. Re-run link/anchor/fence checks and `python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/gc_ops.py" stale-refs --repo "$SWEEP_WT"`. Confirm `git status --porcelain` is clean and update `gc.docs_sweep.final_sha="$(git -C "$SWEEP_WT" rev-parse HEAD)"` on workflow root via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set`.
 5. Write `$ARTIFACT_ROOT/fix-summary.md` (fixed finding IDs, commit SHAs, verification output).
 6. Close via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "Fixed all blocking review findings on sweep branch"`.
 

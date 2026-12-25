@@ -113,13 +113,10 @@ else
 fi
 
 REVIEW_VERDICT="$(meta_get_opt "gc.docs_sweep.review_verdict" "$ROOT_META")"
+REVIEWED_SHA="$(meta_get_opt "gc.docs_sweep.reviewed_sha" "$ROOT_META")"
 FINAL_SHA="$(meta_get_opt "gc.docs_sweep.final_sha" "$ROOT_META")"
-EXPLICIT_SHA=1
 if [ -z "$FINAL_SHA" ]; then
   FINAL_SHA="$(meta_get_opt "gc.docs_sweep.head_sha" "$ROOT_META")"
-fi
-if [ -z "$FINAL_SHA" ]; then
-  EXPLICIT_SHA=0
 fi
 BASE_SHA="$(meta_get_opt "gc.docs_sweep.base_sha" "$ROOT_META")"
 BASE_BRANCH="$(meta_get_opt "gc.docs_sweep.base_branch" "$ROOT_META")"
@@ -174,17 +171,18 @@ if [ -n "$SWEEP_WT" ]; then
   VERIFY_REPO="$SWEEP_WT"
 fi
 
-if [ -z "$FINAL_SHA" ] && [ -n "$SWEEP_WT" ]; then
-  FINAL_SHA="$(git -C "$SWEEP_WT" rev-parse HEAD 2>/dev/null || true)"
-fi
-
 [ -n "$FINAL_SHA" ] || fail_publish "Missing required gc.docs_sweep.final_sha (or head_sha)"
+[ -n "$REVIEWED_SHA" ] || fail_publish "Missing required gc.docs_sweep.reviewed_sha"
 
 if ! RESOLVED_FINAL_SHA="$(git -C "$VERIFY_REPO" rev-parse --verify "${FINAL_SHA}^{commit}" 2>/dev/null)"; then
   fail_publish "Final commit '$FINAL_SHA' not found in $VERIFY_REPO"
 fi
 
-if [ "$EXPLICIT_SHA" -eq 1 ] && [ -n "$SWEEP_WT" ]; then
+if [ "$REVIEWED_SHA" != "$RESOLVED_FINAL_SHA" ]; then
+  fail_publish "Refusing publish: gc.docs_sweep.reviewed_sha='$REVIEWED_SHA' does not match final_sha='$RESOLVED_FINAL_SHA'"
+fi
+
+if [ -n "$SWEEP_WT" ]; then
   SWEEP_HEAD="$(git -C "$SWEEP_WT" rev-parse HEAD 2>/dev/null || true)"
   if [ "$SWEEP_HEAD" != "$RESOLVED_FINAL_SHA" ]; then
     fail_publish "Docs-sweep worktree HEAD '${SWEEP_HEAD:-unknown}' does not match final_sha '$RESOLVED_FINAL_SHA'"
