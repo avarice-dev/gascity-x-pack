@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -1214,6 +1216,49 @@ class TrustProvisioning(MockCase):
         self.assertEqual(self.configs(), {"claude-config/.claude.json"})
         config = json.loads((self.claude / ".claude.json").read_text())
         self.assertTrue(config["projects"][str(self.work)]["hasTrustDialogAccepted"])
+
+
+class CheckDockerHost(unittest.TestCase):
+    """Step checks get neither DOCKER_HOST nor XDG_RUNTIME_DIR from gc."""
+
+    def setUp(self):
+        self.runtime = helpers.tmpdir("docker")
+        self.addCleanup(shutil.rmtree, self.runtime)
+
+    def docker_host(self, **env) -> str:
+        proc = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c",
+             'source "$1"; sh -c \'printf %s "${DOCKER_HOST-unset}"\'',
+             "bash", str(CHECKS / "lib-check-helpers.sh")],
+            env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def listen(self) -> str:
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock.bind(str(self.runtime / "docker.sock"))
+        return f"unix://{self.runtime}/docker.sock"
+
+    def test_defaults_to_the_rootless_socket(self):
+        expected = self.listen()
+        self.assertEqual(self.docker_host(XDG_RUNTIME_DIR=str(self.runtime)), expected)
+
+    def test_explicit_docker_host_wins(self):
+        self.listen()
+        explicit = "tcp://docker.example:2376"
+        self.assertEqual(
+            self.docker_host(XDG_RUNTIME_DIR=str(self.runtime), DOCKER_HOST=explicit), explicit
+        )
+
+    def test_unset_without_a_rootless_socket(self):
+        self.assertEqual(self.docker_host(XDG_RUNTIME_DIR=str(self.runtime)), "unset")
+
+    def test_scrubbed_environment_uses_the_uid_runtime_dir(self):
+        sock = Path("/run/user") / str(os.getuid()) / "docker.sock"
+        expected = f"unix://{sock}" if sock.is_socket() else "unset"
+        self.assertEqual(self.docker_host(), expected)
 
 
 class HookOverlays(unittest.TestCase):

@@ -10,6 +10,17 @@ DIGEST_MAX_BYTES=3500
 
 CHECK_NAME="${CHECK_NAME:-workflow-check}"
 
+# gc runs step checks with an allowlisted environment: HOME is the city, and
+# DOCKER_HOST and XDG_RUNTIME_DIR are dropped, so docker would fall back to the
+# rootful socket. Point it at this user's rootless socket when there is one.
+if [ -z "${DOCKER_HOST:-}" ]; then
+  _docker_sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
+  if [ -S "$_docker_sock" ]; then
+    export DOCKER_HOST="unix://${_docker_sock}"
+  fi
+  unset _docker_sock
+fi
+
 fail_infra() {
   echo "${CHECK_NAME}: [infra] $*" >&2
   exit "$EX_TEMPFAIL"
