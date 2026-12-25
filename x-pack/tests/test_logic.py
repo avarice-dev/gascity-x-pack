@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 PACK_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_ROOT = PACK_ROOT / "overlay" / ".gc-scripts"
@@ -444,3 +445,165 @@ class TestReceiptDocsSweep(unittest.TestCase):
             self.assertEqual(rec["verify_status"], "not-applicable")
             self.assertTrue((artifact_root / "receipt.json").is_file())
             self.assertTrue((artifact_root / "receipt.md").is_file())
+
+
+class TestSimplifySweep(unittest.TestCase):
+    def test_mint_convoy_simplify_sweep_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def run_mint(plan_text: str, root_meta: dict[str, Any] | None = None) -> tuple[int, str, str]:
+                plan = root / "sweep-plan.md"
+                plan.write_text(plan_text, encoding="utf-8")
+                with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta or {"gc.simplify_sweep.max_items": "2"}):
+                    return _run_gc_ops("mint-convoy", "--root", "cs-1", "--plan", str(plan), "--mode", "simplify-sweep", "--dry-run")
+
+            # Valid disjoint items pass
+            rc, out, err = run_mint(
+                "---\nschema: simplify-sweep.plan.v1\nmode: sweep\nitems:\n"
+                "  - id: SIMP-01\n    title: Flatten guard\n    files: [src/a.py]\n"
+                "  - id: SIMP-02\n    title: Inline helper\n    files: [src/b.py]\n---\n\n### SIMP-01\nFlatten.\n"
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["items"], ["SIMP-01", "SIMP-02"])
+
+            # Empty items short-circuit cleanly
+            rc, out, err = run_mint("---\nschema: simplify-sweep.plan.v1\nmode: audit\nitems: []\n---\n\nNo changes.\n")
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(json.loads(out)["short_circuit"])
+
+            # Overlapping files rejected
+            rc, _, err = run_mint(
+                "---\nschema: simplify-sweep.plan.v1\nitems:\n"
+                "  - id: SIMP-01\n    title: A\n    files: [src/a.py]\n"
+                "  - id: SIMP-02\n    title: B\n    files: [src/a.py]\n---\n"
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("overlaps", err)
+
+            # REQUIREMENTS.md and excluded dirs rejected
+            rc, _, err = run_mint(
+                "---\nschema: simplify-sweep.plan.v1\nitems:\n"
+                "  - id: SIMP-01\n    title: Bad\n    files: [docs/REQUIREMENTS.md]\n---\n"
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("read-only", err)
+
+            rc, _, err = run_mint(
+                "---\nschema: simplify-sweep.plan.v1\nitems:\n"
+                "  - id: SIMP-01\n    title: Bad\n    files: [plans/foo.py]\n---\n"
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("excluded", err)
+
+            # Exceeding max_items rejected
+            rc, _, err = run_mint(
+                "---\nschema: simplify-sweep.plan.v1\nitems:\n"
+                "  - id: SIMP-01\n    title: A\n    files: [a.py]\n"
+                "  - id: SIMP-02\n    title: B\n    files: [b.py]\n"
+                "  - id: SIMP-03\n    title: C\n    files: [c.py]\n---\n"
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("max_items=2", err)
+
+    def test_integrate_code_dispositions_and_no_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, art = root / "repo", root / "art"
+            repo.mkdir()
+            art.mkdir()
+            base_sha = _init_git_repo(repo, {"src/a.py": "x = 1\n", "src/b.py": "y = 2\n"})
+            root_meta = {
+                "gc.work_dir": str(repo),
+                "gc.simplify_sweep.base_sha": base_sha,
+                "gc.simplify_sweep.artifact_root": str(art),
+                "gc.simplify_sweep.item_count": "2",
+                "gc.simplify_sweep.convoy_id": "conv-1",
+            }
+
+            # Case 1: all items unnecessary / deferred -> clean no_changes=True
+            no_change_beads = [
+                {"id": "b1", "status": "closed", "metadata": {"gc.outcome": "pass", "sweep_item": "SIMP-01", "disposition": "unnecessary", "base_sha": base_sha, "commit_sha": base_sha, "owned_files": "src/a.py"}},
+                {"id": "b2", "status": "closed", "metadata": {"gc.outcome": "pass", "sweep_item": "SIMP-02", "disposition": "deferred", "base_sha": base_sha, "commit_sha": base_sha, "owned_files": "src/b.py"}},
+            ]
+            bd_calls: list[tuple[str, ...]] = []
+
+            def fake_bd(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+                bd_calls.append(args)
+                if args and args[0] == "list":
+                    return subprocess.CompletedProcess(args, 0, json.dumps(current_beads), "")
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            current_beads = no_change_beads
+            with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta), mock.patch.object(gc_ops, "_gc_bd_run", side_effect=fake_bd):
+                rc, out, err = _run_gc_ops("integrate-code", "--root", "cs-1")
+            self.assertEqual(rc, 0, err)
+            res = json.loads(out)
+            self.assertTrue(res["no_changes"])
+            self.assertEqual(res["simplified"], 0)
+            self.assertTrue(any("gc.simplify_sweep.no_changes=true" in c for c in bd_calls))
+
+            # Case 2: one simplified commit + one deferred -> cherry-picks onto simplify-sweep/cs-1
+            _git(repo, "checkout", "--detach", base_sha)
+            (repo / "src/a.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "simplify a")
+            simp_sha = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "checkout", "main")
+
+            current_beads = [
+                {"id": "b1", "status": "closed", "metadata": {"gc.outcome": "pass", "sweep_item": "SIMP-01", "disposition": "simplified", "base_sha": base_sha, "commit_sha": simp_sha, "owned_files": "src/a.py"}},
+                {"id": "b2", "status": "closed", "metadata": {"gc.outcome": "pass", "sweep_item": "SIMP-02", "disposition": "deferred", "base_sha": base_sha, "commit_sha": base_sha, "owned_files": "src/b.py"}},
+            ]
+            with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta), mock.patch.object(gc_ops, "_gc_bd_run", side_effect=fake_bd):
+                rc, out, err = _run_gc_ops("integrate-code", "--root", "cs-1")
+            self.assertEqual(rc, 0, err)
+            res2 = json.loads(out)
+            self.assertFalse(res2["no_changes"])
+            self.assertEqual(res2["branch"], "simplify-sweep/cs-1")
+            self.assertEqual(res2["simplified"], 1)
+            self.assertTrue((art / "combined.diff").is_file())
+
+    def test_simplify_sweep_approval_evaluation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, art = root / "repo", root / "art"
+            repo.mkdir()
+            art.mkdir()
+            base_sha = _init_git_repo(repo, {"src/a.py": "x = 1\n"})
+            (repo / "src/a.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "simplify")
+            head_sha = _git(repo, "rev-parse", "HEAD")
+
+            owner = {"id": "s-1", "metadata": {"gc.outcome": "pass", "gc.simplify_sweep.review_verdict": "pass"}}
+
+            # 1. Clean no_changes approves without requiring ledger files
+            nc_review = gc_ops._Review("cs-1", "simplify-sweep", 1, art, {"gc.simplify_sweep.base_sha": base_sha, "gc.simplify_sweep.no_changes": "true"}, owner)
+            rec, reasons = gc_ops._reduce_simplify_sweep(nc_review)
+            self.assertEqual(reasons, [])
+            self.assertEqual(rec["open_blocking"], 0)
+
+            # 2. With changes: passing ledger + matching SHAs + clean worktree approves
+            rdir = art / "evidence" / "review" / "simplify-sweep" / "attempt-1"
+            rdir.mkdir(parents=True)
+            manifest = {"required_lanes": ["correctness", "maintainability", "testing"], "optional_lanes": [], "skipped_lanes": [], "kind": "simplify-sweep"}
+            (rdir / "lanes-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            ledger = {"completed_lanes": ["correctness", "maintainability", "testing"], "open_blocking": 0, "verdict": "approved", "candidate_sha": head_sha}
+            (rdir / "ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
+
+            root_meta = {
+                "gc.simplify_sweep.base_sha": base_sha,
+                "gc.simplify_sweep.worktree": str(repo),
+                "gc.simplify_sweep.final_sha": head_sha,
+                "gc.simplify_sweep.reviewed_sha": head_sha,
+                "gc.simplify_sweep.no_changes": "false",
+            }
+            rec, reasons = gc_ops._reduce_simplify_sweep(gc_ops._Review("cs-1", "simplify-sweep", 1, art, root_meta, owner))
+            self.assertEqual(reasons, [])
+            self.assertEqual(rec["candidate_sha"], head_sha)
+
+            # 3. Open blocker rejects approval
+            (rdir / "ledger.json").write_text(json.dumps({**ledger, "open_blocking": 1, "verdict": "changes_required"}), encoding="utf-8")
+            _, reasons = gc_ops._reduce_simplify_sweep(gc_ops._Review("cs-1", "simplify-sweep", 1, art, root_meta, owner))
+            self.assertTrue(any("open_blocking=1" in r for r in reasons))

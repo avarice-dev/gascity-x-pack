@@ -1,0 +1,13 @@
+Review the integrated `simplify-sweep` diff for **maintainability** (clarity, boring engineering, genuine complexity reduction rather than shifted complexity).
+
+1. Read `gc.simplify_sweep.{artifact_root,worktree,base_sha,no_changes}` from workflow root (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && "$S/workflow-meta" dump`).
+2. If `gc.simplify_sweep.no_changes == "true"`, close immediately via `"$S/finish-work" --outcome pass "No code changes to review (no_changes=true)"`.
+3. Resolve `ATTEMPT`, `REVIEWED_SHA`, and `REVIEW_DIR`:
+   ```bash
+   ATTEMPT="$(python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt)" &&
+   REVIEWED_SHA="$(git -C "$SWEEP_WT" rev-parse HEAD)" &&
+   REVIEW_DIR="$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$ATTEMPT" && mkdir -p "$REVIEW_DIR"
+   ```
+4. Inspect `git -C "$SWEEP_WT" diff "${BASE_SHA}..${REVIEWED_SHA}"` in `$SWEEP_WT`. Verify every edit simplifies control flow, state, or indirection without introducing speculative abstractions, dead code, or obscured error paths.
+5. Write `$REVIEW_DIR/maintainability.json` with keys `reviewer: "maintainability"`, `review_key: "maintainability"`, `reviewed_sha: "$REVIEWED_SHA"`, `findings: [...]`, `residual_risks: []`, `testing_gaps: []`.
+6. Close via `"$S/finish-work" --outcome pass "Maintainability review written"`.

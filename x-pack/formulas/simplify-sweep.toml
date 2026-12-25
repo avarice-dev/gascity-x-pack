@@ -1,0 +1,173 @@
+description = """
+Repository-wide or scoped code simplification sweep workflow.
+
+Audits code against `code-simplification` and `boring-engineering`, mints a
+bounded convoy of disjoint simplification items (with empty-plan short-circuit),
+applies each item in an isolated worktree (supporting `simplified`,
+`unnecessary`, and `deferred` dispositions), integrates simplified commits onto
+`simplify-sweep/<root-id>`, runs a bounded 3-attempt review/fix loop with
+`review-ledger`, publishes per `publish_mode`, and performs post-settlement
+teardown.
+"""
+formula = "simplify-sweep"
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[catalog]
+name = "simplify-sweep"
+description = "Audit and simplify code in isolated worker worktrees following code-simplification and boring-engineering."
+
+[vars]
+
+[vars.mode]
+description = "Sweep mode: audit (plan only, no edits), sweep (audit + simplify), or diff (focus on changes since compare_ref)."
+default = "sweep"
+enum = ["audit", "sweep", "diff"]
+
+[vars.scope]
+description = "Space-separated paths or globs to sweep, or 'all' for the whole repository."
+default = "all"
+
+[vars.compare_ref]
+description = "Optional git ref for diff mode (e.g. origin/main or HEAD~5)."
+default = ""
+
+[vars.base_ref]
+description = "Base git ref to branch and simplify from."
+default = "HEAD"
+
+[vars.max_items]
+description = "Maximum number of simplification items to mint in one sweep."
+default = "5"
+
+[vars.publish_mode]
+description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+default = "branch"
+enum = ["branch", "ff_local", "push"]
+
+[vars.artifact_root]
+description = "Directory for sweep working artifacts. Defaults to <rig-root>/plans/simplify-sweep-<root-bead-id>."
+default = ""
+
+[vars.worker_target]
+description = "Worker role for applying each simplification item and resolving review findings (base name; binding prefix applied automatically)."
+default = "ce-work"
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+
+[[steps]]
+id = "prepare"
+title = "Capture baseline, repo map, and quality gates"
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/simplify-sweep/prepare.md"
+
+[[steps]]
+id = "audit-and-plan"
+title = "Audit code, plan disjoint simplification items, and mint convoy"
+needs = ["prepare"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "simplify-sweep" }
+description_file = "../assets/workflows/simplify-sweep/audit-and-plan.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "5m"
+
+[[steps]]
+id = "apply-items"
+title = "Apply simplification items in isolated worker worktrees"
+needs = ["audit-and-plan"]
+description_file = "../assets/workflows/simplify-sweep/apply-items.md"
+
+[steps.drain]
+context = "separate"
+formula = "simplify-sweep-item"
+member_access = "exclusive"
+
+[[steps]]
+id = "integrate-items"
+title = "Integrate simplified commits onto simplify-sweep branch"
+needs = ["apply-items"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/simplify-sweep/integrate-items.md"
+
+[[steps]]
+id = "review-loop"
+title = "Run bounded simplify-sweep review and fix loop"
+needs = ["integrate-items"]
+metadata = { "gc.review.kind" = "simplify-sweep" }
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/review-approved.sh"
+timeout = "10m"
+
+[[steps.children]]
+id = "correctness-review"
+title = "Review simplifications for behavioral regressions and invariants"
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "ce.review_key" = "correctness" }
+description_file = "../assets/workflows/simplify-sweep/correctness-review.md"
+
+[[steps.children]]
+id = "maintainability-review"
+title = "Review simplifications for clarity and boring engineering"
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "ce.review_key" = "maintainability" }
+description_file = "../assets/workflows/simplify-sweep/maintainability-review.md"
+
+[[steps.children]]
+id = "testing-review"
+title = "Review test coverage and verification strength of simplifications"
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-test-rev", "ce.review_key" = "testing" }
+description_file = "../assets/workflows/simplify-sweep/testing-review.md"
+
+[[steps.children]]
+id = "synthesize-review"
+title = "Synthesize review findings with review-ledger"
+needs = ["correctness-review", "maintainability-review", "testing-review"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth" }
+description_file = "../assets/workflows/simplify-sweep/synthesize-review.md"
+
+[[steps.children]]
+id = "resolve-findings"
+title = "Resolve blocking review findings on simplify-sweep branch"
+needs = ["synthesize-review"]
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.step.required_checks" = "clean_git" }
+description_file = "../assets/workflows/simplify-sweep/resolve-findings.md"
+
+[[steps]]
+id = "finalize"
+title = "Verify simplify-sweep branch and publish per publish_mode"
+needs = ["review-loop"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+description_file = "../assets/workflows/simplify-sweep/finalize.md"
+
+[[steps]]
+id = "body"
+title = "Code sweep body scope"
+needs = ["finalize"]
+description = "Terminal scope latch for pre-teardown work so workflow-finalize waits on finalize and post-settlement teardown runs only after root settlement."
+metadata = { "gc.kind" = "scope", "gc.scope_name" = "simplify-sweep", "gc.scope_role" = "body" }
+
+[[steps]]
+id = "teardown"
+title = "Post-settlement teardown and receipt"
+needs = ["body"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown" }
+description_file = "../assets/workflows/simplify-sweep/teardown.md"
+
+[steps.check]
+max_attempts = 4
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "5m"

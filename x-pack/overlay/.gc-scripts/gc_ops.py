@@ -2905,7 +2905,7 @@ def cmd_receipt(args: argparse.Namespace) -> int:
 # teardown: post-settlement receipt and worktree cleanup
 # ---------------------------------------------------------------------------
 
-_WORKTREE_KINDS = ("compound-build", "compound-work", "docs-sweep", "docs-sweep-edit", "bugfix")
+_WORKTREE_KINDS = ("compound-build", "compound-work", "docs-sweep", "docs-sweep-edit", "simplify-sweep", "simplify-sweep-item", "bugfix")
 
 
 def _list_beads(*selector: str) -> list[dict[str, Any]]:
@@ -2925,14 +2925,14 @@ def _workflow_worktree_claims(root_id: str, root: Mapping[str, Any]) -> tuple[se
         _meta_str(root, key)
         for key in (
             "gc.build.integration_worktree", "gc.build.integration_work_dir",
-            "gc.build.shared_worktree", "gc.docs_sweep.worktree",
+            "gc.build.shared_worktree", "gc.docs_sweep.worktree", "gc.simplify_sweep.worktree",
         )
     }
     items: list[dict[str, Any]] = []
-    for key in ("gc.build.implementation_convoy_id", "gc.docs_sweep.edit_convoy_id", "gc.input_convoy_id"):
+    for key in ("gc.build.implementation_convoy_id", "gc.docs_sweep.edit_convoy_id", "gc.simplify_sweep.convoy_id", "gc.input_convoy_id"):
         if _meta_str(root, key):
             items += _list_beads("--parent", _meta_str(root, key))
-    for key in ("gc.build.root_bead_id", "gc.docs_sweep.root_bead_id"):
+    for key in ("gc.build.root_bead_id", "gc.docs_sweep.root_bead_id", "gc.simplify_sweep.root_bead_id"):
         items += _list_beads("--metadata-field", f"{key}={root_id}")
     recorded_heads: dict[str, set[str]] = {}
     for item in items:
@@ -2975,8 +2975,8 @@ def _live_session_dirs() -> list[str]:
 def _destination_refs(root: Mapping[str, Any]) -> list[str]:
     """Refs that hold this workflow's published result."""
     mode = _meta_str(root, "gc.var.publish_mode") or "ff_local"
-    base = _first_meta(root, ("gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.research.base_branch"))
-    branch = _first_meta(root, ("gc.build.integration_branch", "gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch"))
+    base = _first_meta(root, ("gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.simplify_sweep.base_branch", "gc.research.base_branch"))
+    branch = _first_meta(root, ("gc.build.integration_branch", "gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch", "gc.simplify_sweep.branch"))
     refs = [f"refs/heads/{base}", f"refs/remotes/origin/{base}"] if base else []
     if branch and mode == "push":
         refs.append(f"refs/remotes/origin/{branch}")
@@ -3044,7 +3044,7 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
     protected = {os.path.realpath(launcher), os.path.realpath(entries[0]["worktree"])}
     if _meta_str(root, "gc.build.launcher_root"):
         protected.add(os.path.realpath(_meta_str(root, "gc.build.launcher_root")))
-    if _meta_str(root, "gc.docs_sweep.base_sha") or _meta_str(root, "gc.research.base_sha"):
+    if _meta_str(root, "gc.docs_sweep.base_sha") or _meta_str(root, "gc.simplify_sweep.base_sha") or _meta_str(root, "gc.research.base_sha"):
         protected.add(os.path.realpath(_meta_str(root, "gc.work_dir") or str(launcher)))
     busy = _live_session_dirs()
     refs = _destination_refs(root)
@@ -3083,7 +3083,7 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
 def _publish_outcome(root: Mapping[str, Any]) -> str:
     if _meta_str(root, "gc.publish.outcome"):
         return _meta_str(root, "gc.publish.outcome")
-    status = _first_meta(root, ("gc.build.publish_status", "gc.docs_sweep.publish_status"))
+    status = _first_meta(root, ("gc.build.publish_status", "gc.docs_sweep.publish_status", "gc.simplify_sweep.publish_status"))
     if status == "failed" or _meta_str(root, "gc.research.publish_error"):
         return "failed"
     if status in ("published", "noop"):
@@ -3104,14 +3104,15 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
         "--publish-mode", _meta_str(root, "gc.var.publish_mode") or "ff_local",
         "--publish-outcome", _publish_outcome(root),
         "--base-sha", _first_meta(root, (
-            "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.bugfix.base_sha", "gc.research.base_sha")),
+            "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "gc.bugfix.base_sha", "gc.research.base_sha")),
         "--head-sha", _first_meta(root, (
             "gc.build.integration_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha",
+            "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha",
             "gc.bugfix.head_sha", "gc.research.final_sha")),
     ]
     # The ledger (for code review) or approval record (for docs-sweep / research) of the latest review.
     found_review = False
-    for kind in ("implementation", "report"):
+    for kind in ("implementation", "report", "simplify-sweep"):
         review = art / "evidence" / "review" / kind
         if not (review / "latest-approval.json").is_file():
             continue
@@ -3124,7 +3125,7 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
             found_review = True
             break
     if not found_review:
-        for kind in ("docs-sweep", "research"):
+        for kind in ("docs-sweep", "simplify-sweep", "research"):
             approval = art / "evidence" / "review" / kind / "latest-approval.json"
             if approval.is_file():
                 argv += ["--ledger", str(approval), "--verify-status", "not-applicable"]
@@ -3232,7 +3233,12 @@ def _extract_md_h3_section(body: str, heading_id: str) -> str:
 _MINT_MODES = {
     "build": ("build", "work_items", "work_item"),
     "docs-sweep": ("docs_sweep", "edit_units", "edit_unit"),
+    "simplify-sweep": ("simplify_sweep", "items", "sweep_item"),
 }
+_SIMPLIFY_SWEEP_EXCLUDED_DIRS = frozenset({
+    ".git", ".beads", ".gc", ".gc-scripts", "plans", "node_modules", "vendor", ".venv",
+})
+_SIMPLIFY_SWEEP_DISPOSITIONS = frozenset({"simplified", "unnecessary", "deferred"})
 _PLAN_LIST_KEYS = ("items", "work_items", "work_units", "edit_units", "tasks")
 # Spellings that would otherwise be dropped silently (deps) or hide a second identity.
 _UNIT_ALIASES = ("key", "owned_files", "deps", "needs")
@@ -3252,6 +3258,57 @@ def _plan_items(fm: dict[str, Any], list_key: str) -> list[dict[str, Any]]:
         if aliases:
             raise ValueError(f"{list_key}[{idx}]: unsupported keys {aliases} (use id, files, depends_on)")
     return items
+
+
+def _simplify_sweep_units(fm: Mapping[str, Any], items: list[dict[str, Any]], body: str, max_items: int) -> list[dict[str, Any]]:
+    """Validate and parse simplify-sweep.plan.v1 items with disjoint repo-relative files."""
+    if fm.get("schema") != "simplify-sweep.plan.v1":
+        raise ValueError(f"simplify-sweep plan schema must be 'simplify-sweep.plan.v1', got {fm.get('schema')!r}")
+    if len(items) > max_items:
+        raise ValueError(f"plan has {len(items)} items, exceeding max_items={max_items}")
+    parsed: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    claimed_files: dict[str, str] = {}
+    for idx, item in enumerate(items):
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise ValueError(f"items[{idx}].id must be a non-empty string")
+        uid = raw_id.strip()
+        if uid in seen_ids:
+            raise ValueError(f"duplicate item id {uid!r}")
+        seen_ids.add(uid)
+        raw_title = item.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise ValueError(f"{uid}: title must be a non-empty string")
+        files_raw = item.get("files")
+        if not isinstance(files_raw, list) or not files_raw or not all(isinstance(f, str) for f in files_raw):
+            raise ValueError(f"{uid}: files must be a non-empty list of repo-relative paths")
+        files: list[str] = []
+        for f in files_raw:
+            rel = posixpath.normpath(f.strip())
+            parts = Path(rel).parts
+            if not f.strip() or f.strip().startswith("/") or "\\" in f or rel in (".", "..") or ".." in parts:
+                raise ValueError(f"{uid}: invalid repo-relative path {f!r}")
+            if rel in (CANONICAL_REQ_REL, LEGACY_REQ_REL):
+                raise ValueError(f"{uid}: REQUIREMENTS.md is read-only ({rel!r})")
+            if any(part in _SIMPLIFY_SWEEP_EXCLUDED_DIRS for part in parts):
+                raise ValueError(f"{uid}: path in excluded directory ({rel!r})")
+            if rel in claimed_files:
+                raise ValueError(f"{uid}: file {rel!r} overlaps with {claimed_files[rel]!r}")
+            claimed_files[rel] = uid
+            files.append(rel)
+        section_body = _extract_md_h3_section(body, uid)
+        desc = str(item.get("description") or "").strip() or section_body or str(item.get("rationale") or "").strip() or raw_title.strip()
+        extra = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        parsed.append({
+            "id": uid,
+            "title": raw_title.strip(),
+            "files": files,
+            "description": desc,
+            "metadata": {str(k): str(v) for k, v in extra.items()},
+            "_raw_depends_on": item.get("depends_on"),
+        })
+    return parsed
 
 
 def _docs_sweep_units(items: list[dict[str, Any]], body: str) -> list[dict[str, Any]]:
@@ -3527,10 +3584,10 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
     # gc.input_convoy_id is not proof of an earlier mint: sling may set it.
     candidate_keys = (
-        "gc.docs_sweep.edit_convoy_id" if ns == "docs_sweep" else "gc.build.implementation_convoy_id",
+        "gc.docs_sweep.edit_convoy_id" if ns == "docs_sweep" else "gc.build.implementation_convoy_id" if ns == "build" else "",
         f"gc.{ns}.convoy_id",
     )
-    existing = next((v for ck in candidate_keys if (v := _meta_str(root_meta, ck)) and v != var_convoy), "")
+    existing = next((v for ck in candidate_keys if ck and (v := _meta_str(root_meta, ck)) and v != var_convoy), "")
     if existing:
         recorded_plan_sha = _meta_str(root_meta, f"gc.{ns}.plan_sha256")
         if recorded_plan_sha and recorded_plan_sha != plan_sha256:
@@ -3543,7 +3600,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
     convoy_title = f"{ns}: {root_id}"
     try:
-        if not is_build_mode:
+        if mode == "docs-sweep":
             validator = _load_check_module("validate_docs_sweep")
             plan_errors = validator.validate_plan(
                 plan_path,
@@ -3555,7 +3612,13 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
                 emit_stderr_digest("mint-convoy", plan_errors)
                 return EXIT_FAIL
         items = _plan_items(fm, list_key)
-        units = (_build_units if is_build_mode else _docs_sweep_units)(items, body)
+        if mode == "simplify-sweep":
+            raw_max = _first_meta(root_meta, ("gc.simplify_sweep.max_items", "gc.var.max_items")) or "5"
+            if not raw_max.isdigit() or int(raw_max) < 1:
+                raise ValueError(f"invalid max_items {raw_max!r} (expected positive integer)")
+            units = _simplify_sweep_units(fm, items, body, int(raw_max))
+        else:
+            units = (_build_units if is_build_mode else _docs_sweep_units)(items, body)
     except (ValueError, TypeError) as exc:
         emit_stderr_digest("mint-convoy", [str(exc)])
         return EXIT_FAIL
@@ -3568,6 +3631,8 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             empty_meta: dict[str, str] = {f"gc.{ns}.item_count": "0"}
             if ns == "docs_sweep":
                 empty_meta["gc.docs_sweep.edit_count"] = "0"
+            elif ns == "simplify_sweep":
+                empty_meta["gc.simplify_sweep.no_changes"] = "true"
             empty_args: list[str] = []
             for k, v in sorted(empty_meta.items()):
                 empty_args.extend(["--set-metadata", f"{k}={v}"])
@@ -3645,7 +3710,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     if ns == "build":
         root_update["gc.build.implementation_convoy_id"] = convoy_id
         root_update["gc.build.work_item_count"] = str(len(units))
-    else:
+    elif ns == "docs_sweep":
         root_update["gc.docs_sweep.edit_convoy_id"] = convoy_id
         root_update["gc.docs_sweep.edit_count"] = str(len(units))
     _gc_bd_run("update", root_id, "--metadata", json.dumps(root_update, sort_keys=True))
@@ -3660,11 +3725,11 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _sweep_worktree(repo: Path, root_id: str, base_sha: str) -> tuple[Path, str]:
+def _sweep_worktree(repo: Path, root_id: str, base_sha: str, *, prefix: str = "docs-sweep") -> tuple[Path, str]:
     """Create or reuse the sweep branch and its worktree under the git common dir."""
     common = git_run(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=True).stdout.strip()
-    branch = f"docs-sweep/{root_id}"
-    path = Path(common) / "gc-worktrees" / f"docs-sweep-{root_id}"
+    branch = f"{prefix}/{root_id}"
+    path = Path(common) / "gc-worktrees" / f"{prefix}-{root_id}"
     if not path.is_dir():
         exists = git_run(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
         where = [str(path), branch] if exists else ["-b", branch, str(path), base_sha]
@@ -3802,6 +3867,130 @@ def cmd_integrate_docs(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _closed_simplify_sweep_items(convoy_id: str, expected: int) -> list[dict[str, Any]]:
+    """The convoy's simplify-sweep items in plan order, all closed with gc.outcome=pass and valid disposition."""
+    children: list[Any] = []
+    if convoy_id:
+        out = _gc_bd_run("list", "--parent", convoy_id, "--all", "--json", "--limit", "0").stdout
+        try:
+            children = json.loads(out or "[]")
+        except json.JSONDecodeError as exc:
+            raise OpsError(f"invalid JSON from gc bd list --parent {convoy_id}") from exc
+    if len(children) != expected:
+        raise ValueError(f"convoy {convoy_id or '<unset>'} has {len(children)} items, expected {expected}")
+    units: list[dict[str, Any]] = []
+    for bead in children:
+        meta = bead.get("metadata") or {}
+        if bead.get("status") != "closed" or _meta_str(meta, "gc.outcome") != "pass":
+            raise ValueError(
+                f"item bead {bead.get('id')} is {bead.get('status')} with "
+                f"gc.outcome={_meta_str(meta, 'gc.outcome') or '<unset>'}, expected closed with pass"
+            )
+        disp = _meta_str(meta, "disposition")
+        if disp not in _SIMPLIFY_SWEEP_DISPOSITIONS:
+            raise ValueError(f"item bead {bead.get('id')} has invalid disposition {disp!r}")
+        unit = {key: _meta_str(meta, key) for key in ("sweep_item", "base_sha", "commit_sha", "owned_files")}
+        missing = sorted(key for key, val in unit.items() if not val)
+        if missing:
+            raise ValueError(f"item bead {bead.get('id')} is missing {missing}")
+        units.append({**unit, "id": bead["id"], "disposition": disp})
+    return sorted(units, key=lambda u: (int(re.sub(r"\D", "", u["sweep_item"]) or 0), u["id"]))
+
+
+def cmd_integrate_code(args: argparse.Namespace) -> int:
+    root_id = args.root.strip()
+    meta = _fetch_root_metadata(root_id, dry_run=False)
+    repo_raw = args.repo or _meta_str(meta, "gc.work_dir")
+    base_sha = _meta_str(meta, "gc.simplify_sweep.base_sha")
+    artifact_root = _meta_str(meta, "gc.simplify_sweep.artifact_root")
+    count = _meta_str(meta, "gc.simplify_sweep.item_count")
+    if not (repo_raw and base_sha and artifact_root and count.isdigit()):
+        emit_stderr_digest("integrate-code", [
+            f"{root_id} needs gc.work_dir and gc.simplify_sweep.{{base_sha,artifact_root,item_count}}"
+        ])
+        return EXIT_FAIL
+    repo = Path(repo_raw)
+    try:
+        units = _closed_simplify_sweep_items(_meta_str(meta, "gc.simplify_sweep.convoy_id"), int(count))
+        errors: list[str] = []
+        sources: list[str] = []
+        simplified_count = 0
+        for u in units:
+            base, head = _resolve_commit_oid(repo, u["base_sha"], "base_sha"), _resolve_commit_oid(repo, u["commit_sha"], "commit_sha")
+            if u["disposition"] in ("unnecessary", "deferred"):
+                if head != base:
+                    errors.append(f"{u['sweep_item']}: {u['disposition']} item has commit_sha {head} != base_sha {base}")
+                continue
+            simplified_count += 1
+            if head == base or git_run(repo, "merge-base", "--is-ancestor", base, head).returncode != 0:
+                errors.append(f"{u['sweep_item']}: simplified item must advance cleanly from base_sha {base} to {head}")
+                continue
+            owned = {posixpath.normpath(f.strip()) for f in u["owned_files"].split(",") if f.strip()}
+            changed = git_changed_files(repo, f"{base}..{head}")
+            unowned = [p for p in changed if posixpath.normpath(p) not in owned]
+            if unowned:
+                errors.append(f"{u['sweep_item']}: touched unowned file(s): {', '.join(unowned)}")
+            _, dg_findings = _check_requirements_approval(repo, f"{base}..{head}")
+            if dg_findings:
+                errors.append(f"{u['sweep_item']}: diff-guard failed: {'; '.join(f['message'] for f in dg_findings)}")
+            sources += git_run(repo, "rev-list", "--reverse", f"{base}..{head}", check=True).stdout.split()
+        if errors:
+            emit_stderr_digest("integrate-code", errors)
+            return EXIT_FAIL
+
+        if not sources:
+            atomic_write_text(Path(artifact_root) / "integration-summary.md", "".join(
+                [f"# Integration (no changes) at {base_sha}\n\n"]
+                + [f"- {u['sweep_item']} ({u['id']}): {u['disposition']} {u['owned_files']}\n" for u in units]
+            ))
+            _gc_bd_run(
+                "update", root_id,
+                "--set-metadata", "gc.simplify_sweep.no_changes=true",
+                "--set-metadata", f"gc.simplify_sweep.final_sha={base_sha}",
+            )
+            print(json.dumps({"no_changes": True, "final_sha": base_sha, "simplified": 0, "units": len(units)}, sort_keys=True))
+            return EXIT_OK
+
+        worktree, branch = _sweep_worktree(repo, root_id, base_sha, prefix="simplify-sweep")
+        if git_run(worktree, "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD").returncode == 0:
+            git_run(worktree, "cherry-pick", "--abort", check=True)
+        if git_run(worktree, "status", "--porcelain", check=True).stdout.strip():
+            raise ValueError(f"sweep worktree {worktree} has uncommitted changes")
+        applied = _picked_commits(worktree, base_sha, branch)
+        if applied - set(sources):
+            raise ValueError(f"{branch} holds unexpected commits: {sorted(applied - set(sources))}")
+        for sha in sources:
+            if sha in applied:
+                continue
+            pick = git_run(worktree, "cherry-pick", "-x", "--allow-empty", "--keep-redundant-commits", sha)
+            if pick.returncode != 0:
+                git_run(worktree, "cherry-pick", "--abort")
+                raise ValueError(f"cherry-pick of {sha} onto {branch} failed: {(pick.stderr or pick.stdout).strip()}")
+        final_sha = git_run(worktree, "rev-parse", "HEAD", check=True).stdout.strip()
+        _, dg_findings = _check_requirements_approval(worktree, f"{base_sha}..{final_sha}")
+        if dg_findings:
+            raise ValueError("diff-guard failed: " + "; ".join(f["message"] for f in dg_findings))
+    except ValueError as exc:
+        emit_stderr_digest("integrate-code", [str(exc)])
+        return EXIT_FAIL
+
+    diff = git_run(worktree, "diff", f"{base_sha}..{final_sha}", check=True).stdout
+    atomic_write_text(Path(artifact_root) / "combined.diff", diff)
+    atomic_write_text(Path(artifact_root) / "integration-summary.md", "".join(
+        [f"# Integration of {branch} at {final_sha}\n\n"]
+        + [f"- {u['sweep_item']} ({u['id']}): {u['disposition']} {u['commit_sha']} {u['owned_files']}\n" for u in units]
+    ))
+    _gc_bd_run(
+        "update", root_id,
+        "--set-metadata", f"gc.simplify_sweep.branch={branch}",
+        "--set-metadata", f"gc.simplify_sweep.worktree={worktree}",
+        "--set-metadata", f"gc.simplify_sweep.final_sha={final_sha}",
+        "--set-metadata", "gc.simplify_sweep.no_changes=false",
+    )
+    print(json.dumps({"branch": branch, "worktree": str(worktree), "final_sha": final_sha, "no_changes": False, "simplified": simplified_count, "units": len(units)}, sort_keys=True))
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # Unified execution context resolver (resolve-context)
 # ---------------------------------------------------------------------------
@@ -3887,20 +4076,21 @@ def _fetch_bead_meta_with_retry(bead_id: str) -> tuple[dict[str, Any], dict[str,
 
 _CTX_WD_KEYS = (
     "gc.context.work_dir", "gc.build.integration_worktree", "gc.build.integration_work_dir",
-    "gc.build.shared_worktree", "gc.docs_sweep.worktree", "gc.work_dir", "work_dir",
+    "gc.build.shared_worktree", "gc.docs_sweep.worktree", "gc.simplify_sweep.worktree", "gc.work_dir", "work_dir",
 )
 _CTX_BASE_KEYS = (
     "gc.context.base_sha", "gc.implementation.base_sha", "gc.base_sha",
-    "gc.build.base_sha", "gc.bugfix.base_sha", "gc.docs_sweep.base_sha", "base_sha",
+    "gc.build.base_sha", "gc.bugfix.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "base_sha",
 )
 _CTX_HEAD_KEYS = (
     "gc.context.head_sha", "gc.implementation.head_sha", "gc.head_sha",
     "gc.build.integration_sha", "gc.bugfix.head_sha", "gc.docs_sweep.final_sha",
-    "gc.docs_sweep.head_sha", "commit_sha", "head_sha",
+    "gc.docs_sweep.head_sha", "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha", "commit_sha", "head_sha",
 )
 _CTX_ART_KEYS = (
     "gc.context.artifact_root", "gc.artifact_root", "gc.build.artifact_root",
-    "gc.bugfix.artifact_root", "gc.docs_sweep.artifact_root", "gc.research.artifact_root", "gc.var.artifact_root",
+    "gc.bugfix.artifact_root", "gc.docs_sweep.artifact_root", "gc.simplify_sweep.artifact_root",
+    "gc.research.artifact_root", "gc.var.artifact_root",
 )
 
 
@@ -4034,7 +4224,7 @@ def cmd_resolve_context(args: argparse.Namespace) -> int:
 # Evidence store: verification validation and approval records
 # ---------------------------------------------------------------------------
 
-REVIEW_KINDS = ("design", "implementation", "docs-sweep", "research", "bugfix", "report")
+REVIEW_KINDS = ("design", "implementation", "docs-sweep", "simplify-sweep", "research", "bugfix", "report")
 APPROVAL_VERDICTS = ("approved", "changes_required", "blocked")
 
 
@@ -4328,6 +4518,34 @@ def _complete_anchor(args: argparse.Namespace) -> int:
         if errors:
             raise ValueError(f"anchor {anchor_id} evidence rejected: {'; '.join(errors)}")
         evidence = str(Path(args.evidence).resolve())
+    elif args.mode == "simplify-sweep":
+        disp = _meta_str(meta, "disposition")
+        if disp not in _SIMPLIFY_SWEEP_DISPOSITIONS:
+            raise ValueError(f"anchor {anchor_id} requires disposition in {sorted(_SIMPLIFY_SWEEP_DISPOSITIONS)}, got {disp!r}")
+        wt_raw = _first_meta(meta, ("gc.work_dir", "work_dir"))
+        base_raw = _meta_str(meta, "base_sha")
+        head, dirty = _checkout_state(wt_raw, f"anchor {anchor_id}")
+        if dirty:
+            raise ValueError(f"anchor {anchor_id} worktree {wt_raw} is dirty")
+        wt = Path(wt_raw)
+        cand = _resolve_commit_oid(wt, args.candidate_sha, "candidate_sha")
+        base = _resolve_commit_oid(wt, base_raw, "base_sha")
+        if head != cand:
+            raise ValueError(f"anchor {anchor_id} live HEAD {head} != candidate_sha {cand}")
+        if disp in ("unnecessary", "deferred"):
+            if cand != base:
+                raise ValueError(f"anchor {anchor_id} disposition={disp} must keep HEAD == base_sha ({cand} != {base})")
+        else:
+            if cand == base or git_run(wt, "merge-base", "--is-ancestor", base, cand).returncode != 0:
+                raise ValueError(f"anchor {anchor_id} disposition=simplified must advance cleanly above base_sha {base}")
+            owned = {posixpath.normpath(f.strip()) for f in _meta_str(meta, "owned_files").split(",") if f.strip()}
+            changed = git_changed_files(wt, f"{base}..{cand}")
+            unowned = [p for p in changed if posixpath.normpath(p) not in owned]
+            if unowned:
+                raise ValueError(f"anchor {anchor_id} touched unowned file(s): {', '.join(unowned)}")
+            _, dg_findings = _check_requirements_approval(wt, f"{base}..{cand}")
+            if dg_findings:
+                raise ValueError(f"anchor {anchor_id} diff-guard failed: {'; '.join(f['message'] for f in dg_findings)}")
     elif args.evidence:
         evidence = str(Path(args.evidence).resolve())
 
@@ -4378,6 +4596,7 @@ _OWNER_STEPS = {
     "implementation": "apply-review-findings",
     "report": "synthesize-code-review",
     "docs-sweep": "synthesize-review",
+    "simplify-sweep": "synthesize-review",
     "bugfix": "review-and-receipt",
 }
 _RESEARCH_OWNER_STEPS = {"deep": "revise-dossier", "light": "light-verify"}
@@ -4657,6 +4876,33 @@ def _reduce_docs_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
     }, reasons
 
 
+def _reduce_simplify_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
+    reasons = _owner_reasons(review.owner, "gc.simplify_sweep.review_verdict", ("pass",))
+    base_sha = review.root("gc.simplify_sweep.base_sha")
+    if review.root("gc.simplify_sweep.no_changes") == "true":
+        return {
+            "base_sha": base_sha,
+            "candidate_sha": base_sha,
+            "required_reviews": [],
+            "completed_reviews": [],
+            "open_blocking": 0,
+        }, reasons
+    head, dirty = _checkout_state(review.root("gc.simplify_sweep.worktree"), "simplify-sweep")
+    final_sha = review.root("gc.simplify_sweep.final_sha")
+    reviewed_sha = review.root("gc.simplify_sweep.reviewed_sha")
+    if dirty:
+        reasons.append("simplify-sweep worktree is dirty")
+    if not final_sha or head != final_sha:
+        reasons.append(f"live HEAD {head} does not match gc.simplify_sweep.final_sha {final_sha or '<missing>'}")
+    if not reviewed_sha or reviewed_sha != final_sha:
+        reasons.append(f"reviewed SHA {reviewed_sha or '<missing>'} does not match final_sha {final_sha or '<missing>'}")
+    record, ledger_reasons = _ledger_record(*_review_round(review.artifact_root, "simplify-sweep", review.attempt))
+    if record["candidate_sha"] != reviewed_sha:
+        ledger_reasons.append(f"ledger reviewed {record['candidate_sha']}, not gc.simplify_sweep.reviewed_sha")
+    record.update(base_sha=base_sha, candidate_sha=head)
+    return record, reasons + ledger_reasons
+
+
 def _reduce_research(review: _Review) -> tuple[dict[str, Any], list[str]]:
     depth = review.root("gc.research.depth")
     dossier = review.artifact_root / "dossier.md"
@@ -4727,6 +4973,7 @@ def _evaluate_approval(args: argparse.Namespace) -> int:
             "design": _reduce_design,
             "implementation": _reduce_implementation,
             "docs-sweep": _reduce_docs_sweep,
+            "simplify-sweep": _reduce_simplify_sweep,
             "research": _reduce_research,
             "bugfix": _reduce_bugfix,
         }[args.kind]
@@ -4765,7 +5012,7 @@ def cmd_evaluate_approval(args: argparse.Namespace) -> int:
 # publish: land an approved commit (branch | ff_local | push) and record it on the workflow root
 # ---------------------------------------------------------------------------
 
-PUBLISH_KINDS = ("build", "docs-sweep", "research", "bugfix")
+PUBLISH_KINDS = ("build", "docs-sweep", "simplify-sweep", "research", "bugfix")
 PUBLISH_MODES = ("branch", "ff_local", "push")
 _HEX_REV_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
@@ -4797,7 +5044,7 @@ class _Publication:
         return root
 
     def artifact_root(self, launcher: Path) -> Path:
-        ns = "docs_sweep" if self.kind == "docs-sweep" else self.kind
+        ns = self.kind.replace("-", "_")
         root = launcher / self.need(f"gc.{ns}.artifact_root")  # an absolute value replaces launcher
         if root.exists() and not root.is_dir():
             raise PublishError(f"artifact directory is not a directory: {root}")
@@ -4888,10 +5135,18 @@ def _push(repo: Path, sha: str, branch: str, *, expected_old: str | None = None)
 
 
 def _publish_reviewed(pub: _Publication) -> list[str]:
-    """build, docs-sweep, bugfix: the commit already exists in a workflow worktree on its own branch."""
+    """build, docs-sweep, simplify-sweep, bugfix: the commit already exists in a workflow worktree on its own branch."""
     launcher = pub.launcher()
-    ns = "docs_sweep" if pub.kind == "docs-sweep" else pub.kind
+    ns = pub.kind.replace("-", "_")
     approval_kind = pub.kind
+    if pub.kind == "simplify-sweep" and _meta_str(pub.meta, "gc.simplify_sweep.no_changes") == "true":
+        _approval(pub, launcher, "simplify-sweep")
+        base_sha = _commit(launcher, pub.need("gc.simplify_sweep.base_sha"), "base_sha")
+        return [
+            "gc.simplify_sweep.publish_status=noop", "gc.simplify_sweep.publish_action=no_changes",
+            f"gc.simplify_sweep.published_sha={base_sha}", f"gc.simplify_sweep.final_sha={base_sha}",
+            "gc.simplify_sweep.pushed=false", "gc.simplify_sweep.publish_error=",
+        ]
     if pub.kind == "build":
         review_mode = _meta_str(pub.meta, "gc.var.review_mode") or "agent"
         if review_mode not in ("agent", "report"):
@@ -4908,6 +5163,11 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
             raise PublishError("gc.docs_sweep.review_verdict is not 'pass'")
         sha_key, recorded = "final_sha", pub.need("gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha")
         branch, worktree, target_key = pub.need("gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch"), pub.need("gc.docs_sweep.worktree"), "gc.docs_sweep.base_branch"
+    elif pub.kind == "simplify-sweep":
+        if _meta_str(pub.meta, "gc.simplify_sweep.review_verdict") != "pass":
+            raise PublishError("gc.simplify_sweep.review_verdict is not 'pass'")
+        sha_key, recorded = "final_sha", pub.need("gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha")
+        branch, worktree, target_key = pub.need("gc.simplify_sweep.branch"), pub.need("gc.simplify_sweep.worktree"), "gc.simplify_sweep.base_branch"
     else:
         sha_key, recorded = "head_sha", pub.need("gc.bugfix.head_sha")
         branch, worktree = pub.need("gc.bugfix.branch"), str(launcher)
@@ -4951,11 +5211,11 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
     action = "branch_kept" if pub.mode == "branch" else pub.mode
     if pub.kind == "bugfix":
         return [f"gc.publish.outcome={'retained' if pub.mode == 'branch' else 'landed'}", "gc.bugfix.publish_error="]
-    if pub.kind == "docs-sweep":
+    if pub.kind in ("docs-sweep", "simplify-sweep"):
         return [
-            f"gc.docs_sweep.publish_status={status}", f"gc.docs_sweep.publish_action={action}",
-            f"gc.docs_sweep.published_sha={sha}", f"gc.docs_sweep.final_sha={sha}",
-            f"gc.docs_sweep.pushed={'true' if pub.mode == 'push' else 'false'}", "gc.docs_sweep.publish_error=",
+            f"gc.{ns}.publish_status={status}", f"gc.{ns}.publish_action={action}",
+            f"gc.{ns}.published_sha={sha}", f"gc.{ns}.final_sha={sha}",
+            f"gc.{ns}.pushed={'true' if pub.mode == 'push' else 'false'}", f"gc.{ns}.publish_error=",
         ]
     reason = {
         "branch": f"Preserved integration branch {branch} at {sha}",
@@ -5065,10 +5325,11 @@ def _publish_failure_meta(kind: str, message: str, remote: bool) -> list[str]:
         return [f"gc.research.publish_error={message}"]
     if kind == "bugfix":
         return ["gc.publish.outcome=failed", f"gc.bugfix.publish_error={message}"]
-    if kind == "docs-sweep":
+    if kind in ("docs-sweep", "simplify-sweep"):
+        ns = kind.replace("-", "_")
         return [
-            "gc.docs_sweep.publish_status=failed", "gc.docs_sweep.publish_action=failed",
-            f"gc.docs_sweep.publish_error={message}", *(["gc.docs_sweep.pushed=false"] if remote else []),
+            f"gc.{ns}.publish_status=failed", f"gc.{ns}.publish_action=failed",
+            f"gc.{ns}.publish_error={message}", *([f"gc.{ns}.pushed=false"] if remote else []),
         ]
     return [
         "gc.build.publish_status=failed", "gc.build.publish_action=failed", f"gc.build.publish_error={message}",
@@ -5187,7 +5448,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_sub("complete-anchor", cmd_complete_anchor, "Close a verified source anchor and stamp pass",
             ("--anchor-id", {"required": True}), ("--root-id", {"required": True}), ("--step-id", {"required": True}),
-            ("--mode", {"required": True, "choices": ("build", "docs-sweep")}), ("--candidate-sha", {"required": True}),
+            ("--mode", {"required": True, "choices": ("build", "docs-sweep", "simplify-sweep")}), ("--candidate-sha", {"required": True}),
             ("--evidence", {"default": ""}))
 
     add_sub("discover-gates", cmd_discover_gates, "Discover language-agnostic quality gates",
@@ -5252,6 +5513,9 @@ def build_parser() -> argparse.ArgumentParser:
             ("--dry-run", {"action": "store_true"}), ("--format", {"choices": ("json", "text"), "default": "json"}))
 
     add_sub("integrate-docs", cmd_integrate_docs, "Cherry-pick docs-sweep edit commits onto sweep branch",
+            ("--root", {"required": True}), ("--repo", {"default": ""}))
+
+    add_sub("integrate-code", cmd_integrate_code, "Cherry-pick simplified simplify-sweep commits onto sweep branch",
             ("--root", {"required": True}), ("--repo", {"default": ""}))
 
     add_sub("resolve-context", cmd_resolve_context, "Formula-agnostic fail-closed execution context resolver",

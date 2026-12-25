@@ -2,7 +2,7 @@
 # Idempotent piggyback transition runner called from [steps.check].
 # Usage:
 #   transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown
-#                 [--mode build|docs-sweep] [--plan PATH] [--pre-checks CSV] [--repo PATH]
+#                 [--mode build|docs-sweep|simplify-sweep] [--plan PATH] [--pre-checks CSV] [--repo PATH]
 #                 [--artifact-root PATH] [--tier tiny|standard|deep]
 #                 [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV]
 set -euo pipefail
@@ -39,7 +39,7 @@ while [ "$#" -gt 0 ]; do
     --skip-step-ref) SKIP_STEP_REF="${2:-}"; shift 2 ;;
     --skip-step-ref=*) SKIP_STEP_REF="${1#--skip-step-ref=}"; shift ;;
     -h|--help)
-      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown [--mode build|docs-sweep] [--plan PATH] [--pre-checks CSV] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV]"
+      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown [--mode build|docs-sweep|simplify-sweep] [--plan PATH] [--pre-checks CSV] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV]"
       exit 0
       ;;
     *) fail_infra "unknown argument: $1" ;;
@@ -99,7 +99,7 @@ ROOT_JSON="$BEAD_JSON"
 ARTIFACT_ROOT_ARG="$ARTIFACT_ROOT"
 [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(first_meta "$ROOT_JSON" \
   gc.context.artifact_root gc.artifact_root gc.build.artifact_root \
-  gc.bugfix.artifact_root gc.docs_sweep.artifact_root gc.research.artifact_root gc.var.artifact_root)"
+  gc.bugfix.artifact_root gc.docs_sweep.artifact_root gc.simplify_sweep.artifact_root gc.research.artifact_root gc.var.artifact_root)"
 
 resolve_attempt() {
   ATTEMPT="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" | jq -r '.attempt // ""')"
@@ -191,7 +191,10 @@ case "$ACTION" in
       docs-sweep)
         PLAN_PATH="${PLAN_ARG:-$(first_meta "$ROOT_JSON" gc.docs_sweep.plan_path gc.plan_path gc.decomposition_path gc.var.plan_path gc.build.decomposition_path)}"
         ;;
-      *) fail_artifact "mint-convoy requires gc.transition.mode=build|docs-sweep (got '${MINT_MODE:-<unset>}')" ;;
+      simplify-sweep)
+        PLAN_PATH="${PLAN_ARG:-$(first_meta "$ROOT_JSON" gc.simplify_sweep.plan_path gc.plan_path gc.var.plan_path)}"
+        ;;
+      *) fail_artifact "mint-convoy requires gc.transition.mode=build|docs-sweep|simplify-sweep (got '${MINT_MODE:-<unset>}')" ;;
     esac
     [ -n "$PLAN_PATH" ] || fail_artifact "missing plan/decomposition path on root $ROOT_ID (mode=$MINT_MODE)"
     PLAN_PATH="$(resolve_artifact_path "$PLAN_PATH" "$REPO_PATH")"
@@ -208,8 +211,8 @@ case "$ACTION" in
       mapfile -t SKIP_IDS < <(printf '%s\n' "$GMOL_JSON" | jq -r --arg self "$GC_BEAD_ID" --arg root "$ROOT_ID" '
         .[] | select(.id != $self and .id != $root and (.metadata["gc.root_bead_id"] // $root) == $root
           and (.status // "") != "closed" and (.metadata["gc.scope_role"] // "") != "teardown")
-        | select((.metadata["gc.step_ref"] // "") | sub("^docs-sweep\\."; "")
-            | test("^(apply-edits|integrate-edits|finalize(\\.iteration\\.[0-9]+)?|review-loop(\\.iteration\\.[0-9]+\\.(fact-check|loss-and-style-check|synthesize-review|fix-findings)(\\.iteration\\.[0-9]+)?)?)$"))
+        | select((.metadata["gc.step_ref"] // "") | sub("^(docs-sweep|simplify-sweep)\\."; "")
+            | test("^(apply-(edits|items)|integrate-(edits|items)|finalize(\\.iteration\\.[0-9]+)?|review-loop(\\.iteration\\.[0-9]+\\.(fact-check|loss-and-style-check|correctness-review|maintainability-review|testing-review|synthesize-review|fix-findings|resolve-findings)(\\.iteration\\.[0-9]+)?)?)$"))
         | .id')
       [ "${#SKIP_IDS[@]}" -eq 0 ] || batch_skip_beads "Short-circuited by mint-convoy (count=0, mode=$MINT_MODE)" "${SKIP_IDS[@]}"
       echo "transition (mint-convoy): short-circuited (count=0, skipped=${#SKIP_IDS[@]})"
@@ -222,8 +225,8 @@ case "$ACTION" in
 
   close-anchor)
     case "$MINT_MODE" in
-      build|docs-sweep) ;;
-      *) fail_artifact "close-anchor requires gc.transition.mode=build|docs-sweep (got '${MINT_MODE:-<unset>}')" ;;
+      build|docs-sweep|simplify-sweep) ;;
+      *) fail_artifact "close-anchor requires gc.transition.mode=build|docs-sweep|simplify-sweep (got '${MINT_MODE:-<unset>}')" ;;
     esac
     CA_ARGS=(--bead-id "$GC_BEAD_ID" --scope anchor --require-clean --require-committed --allow-empty-range)
     [ -n "$ARTIFACT_ROOT_ARG" ] && CA_ARGS+=(--artifact-root "$ARTIFACT_ROOT_ARG")

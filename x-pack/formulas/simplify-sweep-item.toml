@@ -1,0 +1,42 @@
+description = """
+Internal single-item code simplification formula drained by `simplify-sweep`.
+
+Each invocation handles one simplification item inside an isolated git worktree,
+supports `simplified`, `unnecessary`, and `deferred` dispositions, and closes
+its source anchor via `transition.sh`.
+"""
+formula = "simplify-sweep-item"
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars]
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+
+[vars.worker_target]
+description = "Worker role that evaluates and simplifies the item (base name; binding prefix applied automatically)."
+default = "ce-work"
+
+[[steps]]
+id = "prepare-worktree"
+title = "Prepare isolated worktree for simplification item"
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/simplify-sweep-item/prepare-worktree.md"
+
+[[steps]]
+id = "simplify"
+title = "Simplify owned files or record unnecessary/deferred disposition"
+needs = ["prepare-worktree"]
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.step.required_checks" = "clean_git", "gc.transition.action" = "close-anchor", "gc.transition.mode" = "simplify-sweep" }
+description_file = "../assets/workflows/simplify-sweep-item/simplify.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "5m"

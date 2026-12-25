@@ -2,7 +2,7 @@
 # Review-loop check: a thin wrapper around `gc_ops.py evaluate-approval`, the single approval authority.
 #
 # Usage:
-#   review-approved.sh [--kind design|implementation|docs-sweep|research|bugfix|report]
+#   review-approved.sh [--kind design|implementation|docs-sweep|simplify-sweep|research|bugfix|report]
 # Without --kind the step's gc.review.kind is used (gc v1.5.1 [steps.check.check] has no args/env).
 # An implementation review with gc.var.review_mode=report is evaluated as kind `report`.
 #
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: review-approved.sh [--kind design|implementation|docs-sweep|research|bugfix|report]"
+  echo "Usage: review-approved.sh [--kind design|implementation|docs-sweep|simplify-sweep|research|bugfix|report]"
 }
 
 KIND=""
@@ -52,6 +52,7 @@ ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
 case "$KIND" in
   design|implementation|report) ROOT_KEY="gc.build.artifact_root" ;;
   docs-sweep) ROOT_KEY="gc.docs_sweep.artifact_root" ;;
+  simplify-sweep) ROOT_KEY="gc.simplify_sweep.artifact_root" ;;
   research) ROOT_KEY="gc.research.artifact_root" ;;
   bugfix) ROOT_KEY="gc.bugfix.artifact_root" ;;
   *)
