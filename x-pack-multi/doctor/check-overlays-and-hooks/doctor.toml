@@ -1,2 +1,0 @@
-description = "Verify provider hook overlays, required worker guard hooks, and script syntax and permissions"
-run = "run.sh"

@@ -1,2 +1,0 @@
-description = "Inspect external Dolt server health, DB counts, disk usage, endpoint parity, and run safe backup/GC"
-run = "run.sh"

@@ -1,2 +1,0 @@
-description = "Verify overlay placement and native city and rig skill projections against the Gas City catalog and ownership manifests"
-run = "run.sh"

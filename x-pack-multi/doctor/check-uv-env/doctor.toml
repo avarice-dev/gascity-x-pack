@@ -1,3 +1,0 @@
-description = "Verify every repo (city + rigs) has a working uv setup: uv on PATH, pyproject.toml, current uv.lock, and a synced environment"
-run = "run.sh"
-warmup = true

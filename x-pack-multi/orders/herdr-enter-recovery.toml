@@ -1,9 +1,0 @@
-[order]
-description = "Send one recovery Enter when v1.5.1 misses herdr stderr agent_prompt_stalled"
-scope = "city"
-trigger = "event"
-on = "session.woke"
-timeout = "30s"
-no_work_gate = true
-reserved_dispatch = true
-exec = '"$PACK_DIR/assets/scripts/herdr-enter-recovery.sh"'

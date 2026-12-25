@@ -1,29 +1,36 @@
 # gascity-x-pack
 
-Gas City v2 **mono-packs** bundling persistent coordinator and rig-owner sessions, Compound Engineering build/review/docs/research formulas, operational orders, CLI commands, doctor checks, hook overlays, and skills.
+Provider-agnostic Gas City v2 **mono-pack** bundling persistent coordinator and rig-owner sessions, Compound Engineering build/bugfix/review/docs/research formulas, operational orders, CLI commands, doctor checks, hook overlays, and skills.
 
-This repository ships **two** self-contained pack variants — pick one and import its subdirectory into your city:
+## Repository Layout
 
-| Pack | Providers | Agents | Hook overlays | When to pick |
-|---|---|---|---|---|
-| [`x-pack/`](x-pack/README.md) | `builtin:claude` only | 32 (`claude`) | `.claude/settings.json` | Single-provider Claude Code cities |
-| [`x-pack-multi/`](x-pack-multi/README.md) | `builtin:claude` + `builtin:antigravity` | 32 (21 `claude`, 11 `antigravity` — swappable defaults) | `.claude/settings.json` + `.agents/hooks.json` | Dual-provider Claude Code + Antigravity cities |
+| Path | Purpose |
+|---|---|
+| [`x-pack/`](x-pack/README.md) | The self-contained Gas City v2 pack (28 provider-agnostic agents, 11 formulas, 8 orders, 8 commands, 10 doctor checks, hooks, and skills). |
+| [`city.toml.example`](city.toml.example) | Portable starter `city.toml` covering the critical city-level settings not captured in a pack (providers, ACP/Herdr split, external Dolt, event rotation, order skips/overrides, and `[[patches.agent]]` bindings). |
 
-In `x-pack-multi`, the default split between `claude` and `antigravity` is purely a starting configuration — roles are not required to stay pinned to a specific provider and can be swapped freely via `agents/*/agent.toml` or `[[patches.agent]]` in `city.toml`.
+Provider, model, session mode (`herdr` vs `acp`), and idle-drain settings are intentionally managed at the city level via `[[patches.agent]]` in `city.toml`, so a single pack works for single-provider and multi-provider cities alike.
+
+## Branches & Gas City Compatibility
+
+| Branch | Purpose |
+|---|---|
+| `main` | Active development. |
+| `release/1.5` | Compatibility line for Gas City `1.5.x` (current). |
+| `release/1.6` | Compatibility line for Gas City `1.6.x` (created when Gas City `1.6` releases). |
 
 ## Getting Started
 
-Whichever variant you choose, **copy that subdirectory into `./x-pack` inside your city root** and import it as `[imports.x]`. The `x-pack-multi/` folder name only differs inside this repository to distinguish the two variants — placing your chosen pack at `<city>/x-pack` keeps all paths, examples, and doctor hints identical.
-
-1. Review the owner-approval checklist and prerequisites in the pack you choose:
-   - Claude-only: [`x-pack/README.md`](x-pack/README.md) · [`x-pack/IMPLEMENT.md`](x-pack/IMPLEMENT.md)
-   - Claude + Antigravity: [`x-pack-multi/README.md`](x-pack-multi/README.md) · [`x-pack-multi/IMPLEMENT.md`](x-pack-multi/IMPLEMENT.md)
-2. Copy the chosen directory (`x-pack/` or `x-pack-multi/`) to `<city>/x-pack`, then import it in `<city>/pack.toml`:
+1. Review the pack catalog and adoption guide:
+   - [`x-pack/README.md`](x-pack/README.md)
+   - [`x-pack/IMPLEMENT.md`](x-pack/IMPLEMENT.md)
+2. Import `x-pack` in `<city>/pack.toml` (either as a local copy at `./x-pack` or pinned to a release branch):
    ```toml
    [imports.x]
    source = "./x-pack"
    ```
+3. Copy [`city.toml.example`](city.toml.example) into `<city>/city.toml` and customize your providers, models, external Dolt port, and rigs.
 
 ## License
 
-Released under the [MIT License](LICENSE). See each pack's `README.md` for upstream Gas City docs and Compound Engineering attribution.
+Released under the [MIT License](LICENSE). See [`x-pack/README.md`](x-pack/README.md) for upstream Gas City docs and Compound Engineering attribution.

@@ -1,2 +1,0 @@
-description = "Show workflow roots, convoys, active/ready steps, live sessions, and open human mail/gates"
-run = "run.sh"

@@ -1,0 +1,329 @@
+# Sample Gas City `city.toml` for `x-pack` (Gas City 1.5.x)
+#
+# `x-pack` is provider-, model-, and session-agnostic: its 28 agent definitions
+# intentionally omit provider, model, session mode, and idle-sleep settings.
+# Copy this file to `<city>/city.toml` and adapt the provider names, models,
+# Dolt port, and rigs for your environment.
+#
+# Local filesystem rig paths are NOT stored here — Gas City keeps them in
+# `<city>/.gc/site.toml` via `gc rig add <path> --start-suspended`.
+
+[workspace]
+provider = "claude"
+# Prefix session_template if you run multiple cities on the same host
+# (e.g. "mycity-{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}").
+session_template = "{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}"
+
+[workspace.env]
+CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
+# Portable rootless Docker socket (never hardcode a numeric UID path).
+DOCKER_HOST = "unix://${XDG_RUNTIME_DIR}/docker.sock"
+
+# ---------------------------------------------------------------------------
+# Providers
+# ---------------------------------------------------------------------------
+# Split persistent interactive coordinators (herdr, supports_acp = false) from
+# ephemeral worker/reviewer seats (ACP, supports_acp = true). You can also add
+# other providers (e.g. builtin:codex, builtin:antigravity) and route specific
+# roles to them via `[[patches.agent]]` below.
+
+[providers.claude]
+base = "builtin:claude"
+ready_delay_ms = 0
+supports_acp = false
+[providers.claude.env]
+CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
+[providers.claude.option_defaults]
+effort = "medium"
+permission_mode = "unrestricted"
+# model = "claude-opus-4-6"
+
+[providers.claude-acp]
+base = "builtin:claude"
+ready_delay_ms = 0
+supports_acp = true
+# Ensure `claude-agent-acp` is on PATH, or set the command/path for your host.
+acp_command = "claude-agent-acp"
+[providers.claude-acp.env]
+CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
+[providers.claude-acp.option_defaults]
+effort = "medium"
+permission_mode = "unrestricted"
+# model = "claude-sonnet-4-6"
+
+# Optional secondary provider example (for multi-provider cities):
+# [providers.codex]
+# base = "builtin:codex"
+# supports_acp = false
+
+# ---------------------------------------------------------------------------
+# Sessions, Daemon & Event Rotation
+# ---------------------------------------------------------------------------
+[session]
+provider = "herdr"
+progress_stall_timeout = "10m"
+
+[session.acp]
+handshake_timeout = "60s"
+nudge_busy_timeout = "60s"
+
+[daemon]
+nudge_dispatcher = "supervisor"
+tick_debounce = "1s"
+
+[beads.policies.order_tracking]
+delete_after_close = "1h"
+
+[events.rotation]
+enabled = true
+max_size_bytes = 52428800
+check_interval_records = 10000
+check_interval_seconds = 21600
+archive_retain_age = "168h"
+
+# ---------------------------------------------------------------------------
+# Orders
+# ---------------------------------------------------------------------------
+# Skip stock `core`/`bd` orders that duplicate x-pack's external-Dolt orders or
+# are not needed in a single-host external-Dolt setup.
+[orders]
+skip = [
+  "jsonl-export",
+  "cross-rig-deps",
+  "prune-branches",
+  "notify-on-human-gate-creation",
+  "renudge-stale-human-gates",
+  "dolt-health",
+  "mol-dog-doctor",
+  "mol-dog-phantom-db",
+  "mol-dog-backup",
+  "mol-dog-stale-db",
+  "mol-dog-compactor",
+  "dolt-remotes-patrol",
+]
+
+[[orders.overrides]]
+name = "order-tracking-sweep"
+interval = "15m"
+
+[[orders.overrides]]
+name = "gate-sweep"
+interval = "10m"
+
+[[orders.overrides]]
+name = "beads-health"
+interval = "10m"
+
+# ---------------------------------------------------------------------------
+# External Dolt Server
+# ---------------------------------------------------------------------------
+# `x-pack` expects a dedicated external Dolt server shared by city and rigs.
+[dolt]
+host = "127.0.0.1"
+port = 3307
+
+# ---------------------------------------------------------------------------
+# Rigs (add via `gc rig add /path/to/repo --start-suspended`)
+# ---------------------------------------------------------------------------
+# [[rigs]]
+# name = "my-project"
+# prefix = "mp"
+# default_branch = "main"
+
+# ---------------------------------------------------------------------------
+# Agent Patches
+# ---------------------------------------------------------------------------
+# Persistent interactive coordinators stay on Herdr (`sleep_after_idle = "off"`).
+[[patches.agent]]
+name = "x.mayor"
+sleep_after_idle = "off"
+
+[[patches.agent]]
+rig = "*"
+name = "x.rig-owner"
+sleep_after_idle = "off"
+
+# Ephemeral worker/reviewer seats run via ACP and drain when idle.
+# Override `provider` or `[patches.agent.option_defaults] model` on any role
+# to mix providers or assign stronger models to planners/synthesizers/reviewers.
+[[patches.agent]]
+rig = "*"
+name = "x.ce-adv-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-agent-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-api-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-brainstorm"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-coher-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-compound"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-corr-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-cr-selector"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-cr-synth"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-deploy-ver"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-feas-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-fe-race-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-learnings"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-maint-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-mig-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-perf-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-plan"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-pr-synth"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-rel-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-scope-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-sec-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-std-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-test-rev"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.ce-work"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.researcher"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"
+
+[[patches.agent]]
+rig = "*"
+name = "x.run-operator"
+provider = "claude-acp"
+session = "acp"
+sleep_after_idle = "5m"

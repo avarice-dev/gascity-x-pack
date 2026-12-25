@@ -1,2 +1,0 @@
-description = "Verify zero hardcoded secrets, zero literal city/runtime paths, and mode 0600 on configured CLAUDE_CONFIG_DIR/settings.json"
-run = "run.sh"

@@ -1,2 +1,0 @@
-description = "Validate local formula compiler headers, portable paths, check scripts, and static run_target references"
-run = "run.sh"

@@ -1,2 +1,0 @@
-description = "Cross-file structural completeness gate for agents, orders, formulas, commands, and doctor checks"
-run = "run.sh"

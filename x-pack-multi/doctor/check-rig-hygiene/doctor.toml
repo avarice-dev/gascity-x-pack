@@ -1,2 +1,0 @@
-description = "Check rig symlinks, legacy GT_ROOT, reachable Docker daemon (docker info), stale worktrees, and workflow routing"
-run = "run.sh"

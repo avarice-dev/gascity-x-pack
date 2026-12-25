@@ -1,2 +1,0 @@
-description = "Verify standalone external Dolt SQL server, endpoint parity, and absence of stale Dolt artifacts"
-run = "run.sh"

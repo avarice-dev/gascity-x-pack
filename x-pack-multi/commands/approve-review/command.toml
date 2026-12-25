@@ -1,2 +1,0 @@
-description = "Record a hash-bound decision and resume an interactive review approval step"
-run = "run.sh"
