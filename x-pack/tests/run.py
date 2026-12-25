@@ -1,15 +1,10 @@
 #!/usr/bin/env -S uv run --no-project --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml", "jsonschema"]
 # ///
-"""Run the x-pack verification suite.
+"""Run the x-pack static contract and pure-logic test suite.
 
 Usage: run.py [-v | -q] [-k PATTERN]...
-
-Offline with respect to the live city: every test works in its own /tmp fixture.
-Takes a minute or two. Exit codes: 0 all tests passed, 1 a test failed or
-errored, 2 bad arguments.
 """
 
 from __future__ import annotations
@@ -19,14 +14,13 @@ import sys
 import unittest
 from pathlib import Path
 
-# Never leave __pycache__ behind in the pack being verified.
 sys.dont_write_bytecode = True
 
 TESTS_DIR = Path(__file__).resolve().parent
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="x-pack deterministic verification suite")
+    parser = argparse.ArgumentParser(description="x-pack contract and logic tests")
     volume = parser.add_mutually_exclusive_group()
     volume.add_argument("-v", "--verbose", action="store_true", help="one line per test")
     volume.add_argument("-q", "--quiet", action="store_true", help="summary only")
@@ -46,12 +40,6 @@ def main(argv: list[str]) -> int:
         return 1
     verbosity = 2 if args.verbose else 0 if args.quiet else 1
     result = unittest.TextTestRunner(verbosity=verbosity).run(suite)
-    # Last lines name the findings, for callers that only keep the tail.
-    for test, trace in [*result.errors, *result.failures]:
-        lines = trace.strip().splitlines()
-        reason = next((ln for ln in lines if ln.startswith(("AssertionError", "RuntimeError"))), lines[-1])
-        label = test.id().split(" ", 1)[0].split(".")[-1]
-        print(f"- {label}: {reason[:260]}", file=sys.stderr)
     return 0 if result.wasSuccessful() else 1
 
 

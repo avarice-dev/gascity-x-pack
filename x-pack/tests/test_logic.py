@@ -1,0 +1,446 @@
+"""Fast pure-logic unit tests for gc_ops and validate_docs_sweep."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+PACK_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_ROOT = PACK_ROOT / "overlay" / ".gc-scripts"
+CHECKS_ROOT = SCRIPTS_ROOT / "checks"
+
+for _p in (str(SCRIPTS_ROOT), str(CHECKS_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import gc_ops  # noqa: E402
+import validate_docs_sweep  # noqa: E402
+
+SAMPLE_REQUIREMENTS = """---
+schema: requirements.v1
+version: 1
+project: demo
+enforce_mode: strict
+---
+
+# Requirements
+
+```yaml
+components:
+  api:
+    paths: ["src/api/**"]
+  ui:
+    paths: ["src/ui/**"]
+requirements:
+  - id: SYS-1
+    title: Always-on system invariant
+    statement: Every response must be UTF-8.
+  - id: NG-1
+    title: Non-goal
+    statement: No legacy XML endpoints.
+  - id: API-1
+    component: api
+    title: API auth
+    statement: Require bearer tokens on API routes.
+  - id: UI-1
+    component: ui
+    title: UI theme
+    statement: Support dark mode.
+```
+"""
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(repo: Path, files: dict[str, str] | None = None) -> str:
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    for rel, content in (files or {"README.md": "# Demo\n"}).items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "initial")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _run_gc_ops(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = gc_ops.main(list(argv))
+    return rc, out.getvalue(), err.getvalue()
+
+
+def _lane_payload(
+    reviewer: str,
+    reviewed_sha: str,
+    findings: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "reviewer": reviewer,
+        "reviewed_sha": reviewed_sha,
+        "findings": findings or [],
+        "residual_risks": [],
+        "testing_gaps": [],
+    }
+
+
+def _blocking_finding(title: str = "Missing auth check", file_path: str = "src/auth.py") -> dict[str, Any]:
+    return {
+        "title": title,
+        "severity": "P1",
+        "file": file_path,
+        "line": 10,
+        "why_it_matters": "Unauthenticated access",
+        "autofix_class": "manual",
+        "owner": "downstream-resolver",
+        "requires_verification": True,
+        "confidence": 75,
+        "evidence": ["src/auth.py:10 lacks token verification"],
+        "pre_existing": False,
+    }
+
+
+class TestRequirementsAndDiffGuard(unittest.TestCase):
+    def test_validate_query_and_diff_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base_sha = _init_git_repo(repo, {
+                "docs/REQUIREMENTS.md": SAMPLE_REQUIREMENTS,
+                "src/api/routes.py": "def route(): pass\n",
+            })
+
+            # 1. validate passes on valid tracked docs/REQUIREMENTS.md
+            rc, out, err = _run_gc_ops("validate", "--repo", str(repo), "--format", "json")
+            self.assertEqual(rc, 0, err)
+            val_data = json.loads(out)
+            self.assertTrue(val_data["ok"])
+            self.assertEqual(val_data["ids"], ["API-1", "NG-1", "SYS-1", "UI-1"])
+
+            # 2. query filters by path while always retaining SYS-* and NG-*
+            rc, out, err = _run_gc_ops(
+                "query", "--repo", str(repo), "--paths", "src/api/routes.py", "--format", "json"
+            )
+            self.assertEqual(rc, 0, err)
+            q_ids = [r["id"] for r in json.loads(out)["requirements"]]
+            self.assertEqual(q_ids, ["SYS-1", "NG-1", "API-1"])
+
+            # 3. diff-guard allows unrelated edits
+            (repo / "src/api/routes.py").write_text("def route(): return 1\n", encoding="utf-8")
+            _git(repo, "add", "src/api/routes.py")
+            _git(repo, "commit", "-m", "update route")
+            rc, _, err = _run_gc_ops("diff-guard", "--repo", str(repo), "--base-sha", base_sha)
+            self.assertEqual(rc, 0, err)
+
+            # 4. diff-guard blocks unapproved edits to docs/REQUIREMENTS.md
+            updated_req = SAMPLE_REQUIREMENTS + "\n<!-- unapproved -->\n"
+            (repo / "docs/REQUIREMENTS.md").write_text(updated_req, encoding="utf-8")
+            _git(repo, "add", "docs/REQUIREMENTS.md")
+            _git(repo, "commit", "-m", "edit requirements")
+            head_sha = _git(repo, "rev-parse", "HEAD")
+
+            rc, out, _ = _run_gc_ops(
+                "diff-guard", "--repo", str(repo), "--base-sha", base_sha, "--head-sha", head_sha, "--format", "json"
+            )
+            self.assertEqual(rc, 1)
+            self.assertFalse(json.loads(out)["ok"])
+
+            # 5. diff-guard allows when expected SHA matches
+            expected_sha = gc_ops.sha256_text(updated_req)
+            rc, _, err = _run_gc_ops(
+                "diff-guard", "--repo", str(repo), "--base-sha", base_sha, "--head-sha", head_sha,
+                "--expected-sha", expected_sha,
+            )
+            self.assertEqual(rc, 0, err)
+
+            # 6. diff-guard also blocks legacy root REQUIREMENTS.md edits
+            (repo / "REQUIREMENTS.md").write_text("# Legacy\n", encoding="utf-8")
+            _git(repo, "add", "REQUIREMENTS.md")
+            _git(repo, "commit", "-m", "add legacy requirements")
+            rc, _, _ = _run_gc_ops("diff-guard", "--repo", str(repo), "--base-sha", head_sha)
+            self.assertEqual(rc, 1)
+
+
+class TestDocsSweepPathRules(unittest.TestCase):
+    def test_path_rule_error(self) -> None:
+        fn = validate_docs_sweep.path_rule_error
+
+        # Allowed canonical markdown paths
+        self.assertEqual(fn("README.md"), "")
+        self.assertEqual(fn("docs/guide.md"), "")
+        self.assertEqual(fn("docs/archive/README.md", include_archive=False), "")
+
+        # Non-markdown rejected
+        self.assertNotEqual(fn("src/app.py"), "")
+        self.assertNotEqual(fn("docs/diagram.png"), "")
+
+        # Protected REQUIREMENTS.md rejected
+        self.assertNotEqual(fn("REQUIREMENTS.md"), "")
+        self.assertNotEqual(fn("docs/REQUIREMENTS.md"), "")
+
+        # Archive policy
+        self.assertNotEqual(fn("docs/archive/old.md", include_archive=False), "")
+        self.assertEqual(fn("docs/archive/old.md", include_archive=True), "")
+
+        # Scope filtering
+        self.assertEqual(fn("docs/api/ref.md", scope="docs/api"), "")
+        self.assertNotEqual(fn("docs/guide.md", scope="docs/api"), "")
+
+        # Excluded dirs and traversal
+        self.assertNotEqual(fn("../escape.md"), "")
+        self.assertNotEqual(fn("plans/spec.md"), "")
+        self.assertNotEqual(fn(".git/README.md"), "")
+
+
+class TestReviewLaneAndLedgerTracking(unittest.TestCase):
+    def test_select_lanes_and_review_ledger_cross_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            artifact_root = root / "artifacts"
+            base_sha = _init_git_repo(repo, {"src/auth/login.py": "def login(): pass\n"})
+
+            # Attempt 1: touch auth file -> security lane is required
+            (repo / "src/auth/login.py").write_text("def login(tok): return bool(tok)\n", encoding="utf-8")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "touch auth")
+            sha1 = _git(repo, "rev-parse", "HEAD")
+
+            rc, out, err = _run_gc_ops(
+                "select-lanes", "--repo", str(repo), "--base-sha", base_sha, "--head-sha", sha1,
+                "--tier", "tiny", "--kind", "implementation",
+                "--workflow-id", "wf-1", "--attempt", "1", "--artifact-root", str(artifact_root),
+            )
+            self.assertEqual(rc, 0, err)
+            m1 = json.loads(out)
+            self.assertIn("security", m1["required_lanes"])
+
+            # Write attempt 1 lane outputs: security raises a blocking finding
+            dir1 = artifact_root / "evidence" / "review" / "implementation" / "attempt-1"
+            for lane in m1["required_lanes"]:
+                findings = [_blocking_finding()] if lane == "security" else []
+                (dir1 / f"{lane}.json").write_text(
+                    json.dumps(_lane_payload(lane, sha1, findings)), encoding="utf-8"
+                )
+
+            ledger1_path = dir1 / "ledger.json"
+            rc, out, err = _run_gc_ops(
+                "review-ledger", "--input-dir", str(dir1), "--manifest", str(dir1 / "lanes-manifest.json"),
+                "--workflow-id", "wf-1", "--attempt", "1", "--reviewed-sha", sha1,
+                "--mode", "code", "--max-attempts", "3", "--output", str(ledger1_path),
+            )
+            self.assertEqual(rc, 0, err)
+            l1 = json.loads(out)
+            self.assertEqual(l1["verdict"], "changes_required")
+            self.assertEqual(l1["open_blocking"], 1)
+
+            # Attempt 2: select-lanes on a non-security file list STILL requires security due to attempt-1 blocker
+            rc, out, err = _run_gc_ops(
+                "select-lanes", "--repo", str(repo), "--files", "README.md", "--head-sha", sha1,
+                "--tier", "tiny", "--kind", "implementation",
+                "--workflow-id", "wf-1", "--attempt", "2", "--artifact-root", str(artifact_root),
+            )
+            self.assertEqual(rc, 0, err)
+            m2 = json.loads(out)
+            self.assertIn("security", m2["required_lanes"])
+            self.assertIn("attempt 1", m2["reasons"]["security"])
+
+            # Attempt 2a: security re-runs clean -> finding resolves and verdict is approved
+            dir2 = artifact_root / "evidence" / "review" / "implementation" / "attempt-2"
+            for lane in m2["required_lanes"]:
+                (dir2 / f"{lane}.json").write_text(json.dumps(_lane_payload(lane, sha1)), encoding="utf-8")
+
+            rc, out, err = _run_gc_ops(
+                "review-ledger", "--input-dir", str(dir2), "--manifest", str(dir2 / "lanes-manifest.json"),
+                "--prior-ledger", str(ledger1_path),
+                "--workflow-id", "wf-1", "--attempt", "2", "--reviewed-sha", sha1,
+                "--mode", "code", "--max-attempts", "3", "--output", str(dir2 / "ledger.json"),
+            )
+            self.assertEqual(rc, 0, err)
+            l2 = json.loads(out)
+            self.assertEqual(l2["verdict"], "approved")
+            self.assertEqual(l2["open_blocking"], 0)
+            self.assertEqual(l2["resolved_count"], 1)
+
+            # Attempt 2b: if security is skipped/absent, finding carries forward as open blocking
+            dir2_skip = root / "attempt-2-skip"
+            dir2_skip.mkdir()
+            skip_manifest = {
+                "required_lanes": ["correctness"],
+                "optional_lanes": [],
+                "skipped_lanes": ["security"],
+                "kind": "implementation",
+            }
+            (dir2_skip / "lanes-manifest.json").write_text(json.dumps(skip_manifest), encoding="utf-8")
+            (dir2_skip / "correctness.json").write_text(json.dumps(_lane_payload("correctness", sha1)), encoding="utf-8")
+
+            rc, out, err = _run_gc_ops(
+                "review-ledger", "--input-dir", str(dir2_skip), "--manifest", str(dir2_skip / "lanes-manifest.json"),
+                "--prior-ledger", str(ledger1_path),
+                "--workflow-id", "wf-1", "--attempt", "2", "--reviewed-sha", sha1,
+                "--mode", "code", "--max-attempts", "3", "--output", str(dir2_skip / "ledger.json"),
+            )
+            self.assertEqual(rc, 0, err)
+            l2_skip = json.loads(out)
+            self.assertEqual(l2_skip["verdict"], "changes_required")
+            self.assertEqual(l2_skip["open_blocking"], 1)
+            self.assertEqual(l2_skip["carried_forward_count"], 1)
+            self.assertEqual(l2_skip["findings"][0]["carried_forward_reason"], "unresolved_from_skipped_lane")
+
+
+class TestOwnerBeadResolution(unittest.TestCase):
+    def test_owner_bead_attempt_2_control_and_iteration_subject(self) -> None:
+        beads = [
+            {
+                "id": "b-synth-1",
+                "status": "closed",
+                "metadata": {"gc.step_ref": "docs-sweep.review.iteration.1.synthesize-review", "gc.attempt": "1"},
+            },
+            {
+                "id": "b-synth-2",
+                "status": "closed",
+                "metadata": {"gc.step_ref": "docs-sweep.review.iteration.2.synthesize-review", "gc.attempt": "2"},
+            },
+            {
+                "id": "b-light-2",
+                "status": "closed",
+                "metadata": {"gc.step_ref": "research.light-verify.iteration.2", "gc.attempt": "2"},
+            },
+        ]
+
+        # Logical control bead on attempt 2
+        ctrl_meta = {"gc.step_ref": "docs-sweep.review", "gc.step_id": "review"}
+        self.assertEqual(gc_ops._owner_bead(ctrl_meta, beads, "synthesize-review", 2)["id"], "b-synth-2")
+
+        # Live gc v1.5.1 iteration-2 subject bead (already suffixed with .iteration.2)
+        subj_meta = {"gc.step_ref": "docs-sweep.review.iteration.2", "gc.step_id": "review.iteration.2"}
+        self.assertEqual(gc_ops._owner_bead(subj_meta, beads, "synthesize-review", 2)["id"], "b-synth-2")
+
+        # Self-owned leaf step resolves its latest .iteration.M bead
+        self_meta = {"gc.step_ref": "research.light-verify.iteration.2", "gc.step_id": "light-verify.iteration.2"}
+        self.assertEqual(gc_ops._owner_bead(self_meta, beads, "light-verify", 2)["id"], "b-light-2")
+
+
+class TestGitIntegrityHelpers(unittest.TestCase):
+    def test_picked_commits_requires_cherry_pick_trailer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base_sha = _init_git_repo(repo)
+
+            # Create a source commit on an edit branch
+            _git(repo, "checkout", "-b", "edit-1")
+            (repo / "README.md").write_text("# Demo\nUpdated\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs edit")
+            src_sha = _git(repo, "rev-parse", "HEAD")
+
+            # Cherry-pick with -x onto sweep branch -> accepted
+            _git(repo, "checkout", "-b", "sweep", base_sha)
+            _git(repo, "cherry-pick", "-x", src_sha)
+            self.assertEqual(gc_ops._picked_commits(repo, base_sha, "sweep"), {src_sha})
+
+            # Adding a direct commit without cherry-pick trailer -> rejected
+            (repo / "extra.md").write_text("stray\n", encoding="utf-8")
+            _git(repo, "add", "extra.md")
+            _git(repo, "commit", "-m", "stray commit without trailer")
+            with self.assertRaises(ValueError):
+                gc_ops._picked_commits(repo, base_sha, "sweep")
+
+    def test_commits_landed_preserves_detached_head_without_patch_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base_sha = _init_git_repo(repo)
+
+            # Advance main by one unrelated commit so cherry-picking produces a distinct commit SHA
+            (repo / "other.txt").write_text("main moved\n", encoding="utf-8")
+            _git(repo, "add", "other.txt")
+            _git(repo, "commit", "-m", "advance main")
+
+            # Detached commit based on base_sha, cherry-picked onto main (same patch, different SHA)
+            _git(repo, "checkout", "--detach", base_sha)
+            (repo / "README.md").write_text("# Demo\nChange\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "worker change")
+            detached_sha = _git(repo, "rev-parse", "HEAD")
+
+            _git(repo, "checkout", "main")
+            _git(repo, "cherry-pick", detached_sha)
+
+            # With allow_patch_match=True (recorded completed SHA), patch-equivalent detached commit counts as landed
+            self.assertTrue(
+                gc_ops._commits_landed(repo, detached_sha, ["refs/heads/main"], detached=True, allow_patch_match=True)
+            )
+            # With allow_patch_match=False (e.g. amended/whitespace-changed detached HEAD != recorded SHA), preserved!
+            self.assertFalse(
+                gc_ops._commits_landed(repo, detached_sha, ["refs/heads/main"], detached=True, allow_patch_match=False)
+            )
+            # Direct ancestor always counts as landed
+            main_sha = _git(repo, "rev-parse", "main")
+            self.assertTrue(
+                gc_ops._commits_landed(repo, main_sha, ["refs/heads/main"], detached=True, allow_patch_match=False)
+            )
+
+
+class TestReceiptDocsSweep(unittest.TestCase):
+    def test_receipt_with_docs_sweep_approval_and_not_applicable_verify(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            artifact_root = root / "artifacts"
+            artifact_root.mkdir()
+
+            base_sha = _init_git_repo(repo)
+            (repo / "README.md").write_text("# Demo\nPolished docs\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "docs sweep polish")
+            head_sha = _git(repo, "rev-parse", "HEAD")
+
+            approval_path = artifact_root / "latest-approval.json"
+            approval_path.write_text(
+                json.dumps({
+                    "schema": "gc.evidence.approval.v1",
+                    "kind": "docs-sweep",
+                    "verdict": "approved",
+                    "approved_sha": head_sha,
+                    "open_blocking": 0,
+                }),
+                encoding="utf-8",
+            )
+
+            rc, out, err = _run_gc_ops(
+                "receipt",
+                "--repo", str(repo),
+                "--artifact-root", str(artifact_root),
+                "--base-sha", base_sha,
+                "--head-sha", head_sha,
+                "--ledger", str(approval_path),
+                "--verify-status", "not-applicable",
+                "--publish-mode", "ff_local",
+                "--publish-outcome", "ff_local",
+                "--workflow-id", "wf-docs-1",
+                "--strict",
+            )
+            self.assertEqual(rc, 0, err)
+            rec = json.loads(out)
+            self.assertEqual(rec["warnings"], [])
+            self.assertEqual(rec["verify_status"], "not-applicable")
+            self.assertTrue((artifact_root / "receipt.json").is_file())
+            self.assertTrue((artifact_root / "receipt.md").is_file())
