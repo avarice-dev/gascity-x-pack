@@ -136,35 +136,41 @@ def prompt_unit(description: str) -> str | None:
 def _matrix() -> list[tuple[str, dict]]:
     specs: list[tuple[str, dict]] = []
     for interaction, review, drain in itertools.product(
-        ("interactive", "autonomous", "headless"), ("report", "agent", "interactive"),
+        ("autonomous", "headless"), ("report", "agent"),
         ("separate", "same-session"),
     ):
         specs.append(("compound-build", {
             "artifact_root": "plans/x", "interaction_mode": interaction,
             "review_mode": review, "drain_policy": drain,
         }))
-    for depth, mode, push in itertools.product(("light", "deep"), ("report", "grill-me"), ("false", "true")):
+    for tier, publish_mode in itertools.product(("tiny", "standard", "deep"), ("branch", "ff_local", "push")):
+        specs.append(("compound-build", {
+            "artifact_root": "plans/x", "tier": tier, "publish_mode": publish_mode,
+        }))
+    for depth, mode, publish_mode in itertools.product(
+        ("light", "deep"), ("report", "grill-me"), ("branch", "ff_local", "push")
+    ):
         for spike in ("auto", "never", "always") if depth == "deep" else ("auto", "never"):
             specs.append(("research", {
                 "topic": "fixture topic", "depth": depth, "output_mode": mode,
-                "run_spike": spike, "push": push,
+                "run_spike": spike, "publish_mode": publish_mode,
             }))
-    specs.append(("compound-build", {"artifact_root": "plans/x", "push": "true", "open_pr": "true"}))
-    specs += [("docs-sweep", {}), ("docs-sweep", {"include_archive": "true"})]
+    specs += [("docs-sweep", {}), ("docs-sweep", {"include_archive": "true", "publish_mode": "branch"})]
     for name in ("compound-work", "compound-work-item", "docs-sweep-edit"):
-        specs += [(name, {}), (name, {"artifact_root": "plans/custom"})]
+        specs += [(name, {}), (name, {"artifact_root": "plans/custom"})] if name != "docs-sweep-edit" else [(name, {})]
     specs.append(("compound-plan-review", {}))
     for name in ("compound-code-review", "compound-resolution"):
-        specs += [(name, {"review_mode": mode}) for mode in ("report", "agent", "interactive")]
+        specs += [(name, {"review_mode": mode}) for mode in ("report", "agent")]
     specs += [("research-deep-review", {}), ("research-deep-review", {"depth": "deep"})]
+    specs += [("compound-bugfix", {"bug_report": "fixture bug", "repro_cmd": "true"})]
     return specs
 
 
 LAUNCH_MATRIX = _matrix()
 # Formulas a user or a drain launches. The others only run expanded inside these.
 ENTRY_FORMULAS = (
-    "compound-build", "research", "docs-sweep", "compound-work", "compound-work-item",
-    "docs-sweep-edit",
+    "compound-build", "compound-bugfix", "research", "docs-sweep",
+    "compound-work", "compound-work-item", "docs-sweep-edit",
 )
 
 

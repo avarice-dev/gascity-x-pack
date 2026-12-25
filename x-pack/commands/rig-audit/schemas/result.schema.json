@@ -16,7 +16,9 @@
           "path": {"type": "string"},
           "prefix": {"type": "string"},
           "ok": {"type": "boolean"},
-          "issues": {"type": "array", "items": {"type": "string"}}
+          "issues": {"type": "array", "items": {"type": "string"}},
+          "hygiene_summary": {"type": ["string", "null"]},
+          "has_rig_check": {"type": "boolean"}
         }
       }
     }

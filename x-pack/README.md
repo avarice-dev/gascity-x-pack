@@ -1,13 +1,16 @@
 # x-pack
 
-`x-pack` is a Gas City v2 **mono-pack** normalized around Claude Code (`builtin:claude`): import it, and a city gets a full multi-agent operating setup from one directory. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
+`x-pack` is a Gas City v2 **mono-pack** with provider-, model-, and session-agnostic agent roles: import it, and bind runtime settings (`provider`, `model`, `session = "acp"` or `"herdr"`, `sleep_after_idle`) in `city.toml` via `[[patches.agent]]`. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
 
-- persistent coordinator and rig-owner sessions
-- Compound Engineering build, review, docs, and research formulas
-- operational orders, CLI commands, and doctor checks
-- Claude Code hook overlays and skills
+- 28 agnostic agent roles (coordinator, rig-owner, operator, researchers, skill workers, and structured JSON reviewers)
+- 11 Compound Engineering build, bugfix, review, docs, and research formulas
+- 8 city-scoped operational orders, 8 CLI commands, and 10 doctor checks
+- Pure-stdlib `python3` operational CLI (`overlay/.gc-scripts/gc_ops.py`) and POSIX `sh` hook/check wrappers
+- Claude Code hook overlay and 11 bundled skills
 
-To adopt it in a city, follow [IMPLEMENT.md](IMPLEMENT.md). **Importing the pack turns on background orders that close beads, migrate routing metadata, rewrite Dolt history, and prune containers**, so first get the city owner's approval for the [decisions listed there](IMPLEMENT.md#decisions-that-need-the-human-owners-approval).
+All autonomous workflows operate **without mail, human approval gates, or PR workflows**. Escalation uses bead state and `gc session nudge` (Mayor / Rig Owner only). Publishing lands directly via `publish_mode = "branch" | "ff_local" | "push"` (default `"ff_local"`).
+
+To adopt `x-pack` in a city, follow [IMPLEMENT.md](IMPLEMENT.md).
 
 ## What's Included
 
@@ -15,16 +18,30 @@ To adopt it in a city, follow [IMPLEMENT.md](IMPLEMENT.md). **Importing the pack
 
 | Formula | Purpose |
 |---|---|
-| `compound-build` | End-to-end brainstorm/plan/decompose/drain (`separate` or `same-session`)/review/publish pipeline |
-| `compound-work` | Internal drain-only item implementation in an isolated git worktree (launched by `compound-build` when `drain_policy = "separate"`; standalone invocation is unsupported) |
-| `compound-work-item` | Internal serialized shared-worktree item lane for `drain_policy = "same-session"` |
-| `compound-plan-review` | Multi-reviewer plan review, synthesis, and revision loop |
-| `compound-code-review` | Conditional reviewer selection, parallel review lanes, synthesis, and fix loop |
-| `compound-resolution` | Post-review verification gate before publish |
-| `docs-sweep` | Multi-target repository documentation audit and integration |
-| `docs-sweep-edit` | Single-target documentation edit with path-ownership checks |
-| `research` | Structured research dossier workflow (`depth = "light"` or `"deep"`) |
+| `compound-build` | Tiered (`tiny`, `standard`, `deep`) brainstorm, plan, plan-review, decompose, drain (`separate` or `same-session`), integrate, summarize, code-review, finalize, direct publish (`branch`/`ff_local`/`push`), and teardown pipeline |
+| `compound-work` | Drain-only isolated-worktree item implementation (launched by `compound-build` when `drain_policy = "separate"`) |
+| `compound-work-item` | Serialized shared-worktree item lane for `drain_policy = "same-session"` |
+| `compound-plan-review` | Bounded (`max_attempts = 4`) 3-lane JSON plan review (`ce-coher-rev`, `ce-feas-rev`, `ce-scope-rev`), synthesis, and revision loop with clean-approval short-circuit |
+| `compound-code-review` | Bounded (`max_attempts = 4`) deterministic lane selection (`gc_ops.py select-lanes`), parallel JSON review lanes, mechanics/ledger synthesis, and fix loop |
+| `compound-resolution` | Read-only post-review verification routed to `run-operator` (`gc_ops.py review-ledger` + `receipt`) |
+| `compound-bugfix` | Reproducer-first 3-step Red → Green Ralph workflow (`reproduce` → `fix` → `review-and-receipt`) |
+| `docs-sweep` | Documentation pre-scan, zero-edit short-circuit, edit convoy, bounded review loop (`max_attempts = 3`), direct publish, and teardown |
+| `docs-sweep-edit` | Single-target documentation edit with path-ownership checks and anchor-close piggyback |
+| `research` | Structured research dossier workflow (`depth = "light"` or `"deep"`), direct publish, and teardown |
 | `research-deep-review` | Adversarial review and revision loop for deep research dossiers |
+
+### Consolidated Tooling (`overlay/.gc-scripts/`)
+
+All Gas City operational scripts, formula `[steps.check]` gates, hooks, orders, and doctor checks run **`python3` directly (pure stdlib, zero `PyYAML`, zero `uv`)** because `gc v1.5.1` `conditionPATH()` strips `uv`. Target-repo Python work (project tests, linters, `discover-gates` output for Python rigs, and `tests/run.py`) stays **`uv`-first**.
+
+- **`gc_ops.py`** — 32 pure-stdlib subcommands covering requirements (`resolve`, `validate`, `query`, `diff-guard`, `approve`, `migrate`), hygiene (`provenance`, `doc-bloat`, `comments`, `stale-refs`, `commits`, `gate`, `audit`), language-agnostic verification (`discover-gates`), hooks (`hook-pre`, `hook-post`), review/docs tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `validate-context`, `validate-verdict`, `findings-mechanics`, `validate-doc-claims`, `verify-anchors`), workflow utilities (`classify-tier`/`tier`, `repo-map`, `receipt`, `profile`, `repair`, `rollback`, `mint-convoy`).
+- **`guard-hook.sh`** — POSIX `sh` `PreToolUse`/`PostToolUse` wrapper with a `<5ms` `case` fast-path (zero `python3` spawn on unrelated tool calls).
+- **`checks/lib-check-helpers.sh`** — shared POSIX helpers (`resolve_rig_root()` with `GC_STORE_PATH` fallback, `run_py()`, 4-leg `gmol_ready()`, `batch_skip_beads()`, stderr digest cap, `fail_hard()`).
+- **`checks/review-approved.sh`** — unified fail-closed verdict reducer (`--kind design|implementation|research|generic`) supporting custom step-metadata keys.
+- **`checks/verify-project.sh`** — language-agnostic gate runner consuming `gc_ops.py discover-gates` (`.gc-verify.toml` override, `UNCOVERED` reporting, `--mode item|integration|repro-red|fix-green`).
+- **`checks/worktree-commit-hygiene.sh`** — clean tree, `HEAD > base_sha`, `gc.work_dir == work_dir`, checkpoints, and `gc_ops.py gate --bundle work`.
+- **`checks/repo-guard-check.sh`** — thin `[steps.check]` wrapper for `gc_ops.py diff-guard` / `gate` (`EX_TEMPFAIL = 75`).
+- **`checks/transition.sh`** — idempotent piggyback transition runner (`--action mint-convoy|close-anchor|integrate|setup-review|teardown`, supporting `gc.transition.pre_checks`).
 
 ### CLI Commands (`gc x <command>`)
 
@@ -32,17 +49,18 @@ Replace `x` with your chosen `[imports.<binding>]` name if you import under anot
 
 | Command | Purpose |
 |---|---|
-| `validate` | Run fast static lint (`--fast`) or full live city validation |
+| `validate` | Run fast static lint (`--fast`) or full live city validation (syntax, `shellcheck`, `ruff`, pack test suite, `gc doctor`) |
+| `explain` | Inspect a workflow or step bead (formula-agnostic state, outcome, failure class, work dir, artifact root) |
+| `land` | Directly land a workflow branch onto a target branch (`--ff-only`, `--merge`, optional `--push`; zero PR flags) |
 | `workflow-status` | Summarize active workflows, ready steps, missing sessions, and open gates |
-| `workflow-cleanup` | Dry-run or clean up orphaned convoys (default `>= 30m` old), stale routes, closed-bead worktrees, and stale `in_progress` wisps `>= 6h` old without a live assignee |
-| `approve-review` | Record human approval/rejection for parked interactive review gates |
-| `rig-audit` | Audit rig registration, routes, Dolt endpoints, existing hook files, and broken links (use `gc doctor` / `check-rig-hygiene` for Docker and worktree checks) |
+| `workflow-cleanup` | Dry-run or clean up orphaned convoys, stale routes, closed-bead worktrees, and stale `in_progress` wisps |
+| `rig-audit` | Audit rig registration, routes, Dolt endpoints, hook overlays, `gc_ops.py audit --summary`, `doc-prescan`, and unmerged branches |
 | `dolt-status` | Inspect external Dolt latency, DB counts, disk usage, backups, and GC |
 | `herdr-recover` | Detect and recover stalled Herdr startup prompts |
 
 ### Doctor Checks (`doctor/`)
 
-`check-agents-and-prompts`, `check-city-wiring`, `check-external-dolt`, `check-formulas`, `check-materialization`, `check-overlays-and-hooks`, `check-rig-hygiene`, `check-secrets-and-paths`, `check-uv-env`.
+10 checks: `check-acp-and-ralph`, `check-agents-and-prompts`, `check-city-wiring`, `check-external-dolt`, `check-formulas`, `check-materialization`, `check-overlays-and-hooks`, `check-rig-hygiene`, `check-secrets-and-paths`, `check-uv-env`.
 
 ### Orders (`orders/`)
 
@@ -50,23 +68,29 @@ Cooldown intervals are minimum eligibility windows between runs, not wall-clock 
 
 | Order | Trigger | Purpose | Changes state |
 |---|---|---|---|
-| `cleanup-stale-source-beads` | cooldown 4h | Close finished source beads and synthetic input convoys (`>= 10m` old) | Yes: closes beads |
-| `docker-cleanup` | cooldown 1h | Prune stopped `gc.managed=true` containers and unused networks | Yes: removes Docker resources |
+| `docker-cleanup` | cooldown 4h | Prune stopped `gc.managed=true` containers and unused networks | Yes: removes Docker resources |
 | `external-dolt-compactor` | cooldown 6h | Delegate to `gc dolt compact` to flatten history past `gc-compact-base` and run GC | Yes: rewrites history |
-| `external-dolt-health` | cooldown 5m | Probe Dolt reachability, bead counts, and endpoint parity | No |
-| `herdr-enter-recovery` | event `session.woke` | Recover a stalled Herdr startup prompt and prune orphaned markers | Yes: sends Enter / deletes markers |
-| `notify-mayor-on-human-mail` | event `mail.sent` | Forward a preview of mail addressed to `human` to the mayor | Sends mail |
-| `notify-mayor-on-stalled-bead` | cooldown 10m | Report in-progress workflow beads with no worker activity | Sends mail |
-| `notify-mayor-on-workflow-close` | event `bead.closed` | Report closed workflows and failed drain or finalize steps | Sends mail |
-| `rig-owner-triage` | cooldown 3h | Nudge active/asleep rig-owners on non-suspended rigs to survey | Wakes sessions |
-| `workflow-hygiene` | cooldown 5m | Clear stale `gc.routed_to` on wrapped source beads and migrate open workflow roots | Yes: edits bead metadata |
+| `external-dolt-health` | cooldown 15m | Probe Dolt reachability, bead counts, and endpoint parity (`reserved_dispatch = false`) | No |
+| `herdr-enter-recovery` | event `session.woke` | Recover a stalled Herdr startup prompt (fast-exits `0` if no Herdr markers exist) | Yes: sends Enter / deletes markers |
+| `notify-mayor-on-stalled-bead` | cooldown 15m | Detect stalled workflow beads (including ACP sessions without transcripts), ACP silence, and claim contention; wake mayor via `gc session nudge` | Nudges mayor |
+| `notify-mayor-on-workflow-close` | event `bead.closed` | Notify mayor on closed workflows and failed drain/finalize steps via `gc session nudge` (bounded retries) | Nudges mayor |
+| `rig-owner-triage` | cooldown 3h | Nudge active/asleep rig-owners on non-suspended rigs to survey (`timeout = "120s"`) | Wakes sessions |
+| `workflow-hygiene` | cooldown 15m | Clear stale `gc.routed_to`, migrate open workflow roots, run 4h stale-source-bead cleanup, and audit orphaned worktrees | Yes: edits/closes beads |
 
 > [!NOTE]
-> **Event log rotation:** Never truncate `.gc/events.jsonl` in place — resetting sequence numbers to `1` leaves GC's event-triggered orders (`bead.closed`, `bead.updated`, `session.woke`, `mail.sent`) stuck behind old `seq:<N>` tracking cursors. Always use `gc events rotate` or `[events.rotation]` in `city.toml` so sequence numbers stay monotonic.
+> **Event log rotation:** Never truncate `.gc/events.jsonl` in place — resetting sequence numbers to `1` leaves GC's event-triggered orders (`bead.closed`, `session.woke`) stuck behind old `seq:<N>` tracking cursors. Always use `gc events rotate` or `[events.rotation]` in `city.toml` so sequence numbers stay monotonic.
+
+### Agents (`agents/`)
+
+28 provider-, model-, and session-agnostic roles:
+
+- **Reviewers (17):** `ce-adv-rev`, `ce-agent-rev`, `ce-api-rev`, `ce-coher-rev`, `ce-corr-rev`, `ce-deploy-ver`, `ce-fe-race-rev`, `ce-feas-rev`, `ce-learnings`, `ce-maint-rev`, `ce-mig-rev`, `ce-perf-rev`, `ce-rel-rev`, `ce-scope-rev`, `ce-sec-rev`, `ce-std-rev`, `ce-test-rev`.
+- **Skill workers (6):** `ce-brainstorm`, `ce-compound`, `ce-cr-synth`, `ce-plan`, `ce-pr-synth` (plan-review synthesizer), `ce-work`.
+- **Core / Ops (5):** `ce-cr-selector`, `mayor`, `researcher`, `rig-owner`, `run-operator`.
 
 ### Skills (`skills/`)
 
-11 bundled skills: `ce-brainstorm`, `ce-plan`, `ce-doc-review`, `ce-work`, `ce-code-review`, `ce-compound`, `docker-tools`, `gascity-authoring`, `gascity-ops`, `mayor-ops`, `repo-docs`. Optional upstream mentions in `ce-*` skills (such as `ce-proof` or `ce-worktree`) are not bundled and are not required.
+11 bundled skills: `ce-brainstorm`, `ce-plan`, `ce-doc-review`, `ce-work`, `ce-code-review`, `ce-compound`, `docker-tools`, `gascity-authoring`, `gascity-ops`, `mayor-ops`, `repo-docs`.
 
 ## Common Operations
 
@@ -76,47 +100,39 @@ The examples below assume `[imports.x]` in `pack.toml` (substitute your binding 
 # Read-only inspection
 gc skill list
 gc formula show compound-build --var binding_prefix=x. --json
+gc x explain <bead-id>
 gc x workflow-status
 gc x workflow-cleanup            # dry-run (pass --apply to mutate)
+gc x rig-audit
 
-# Mutating write: approve (or decline) a parked interactive review gate
-# (<report-sha256> is the 64-char report digest from the approval mail)
-gc x approve-review <rig> <approval-step-id> <report-sha256> approved
+# Direct branch landing (zero PR flags)
+gc x land <branch> --target main --ff-only
+gc x land <branch> --target main --merge --push
 ```
 
-## Testing and Verification Equipment
-
-The pack ships its own verification suite so broken formulas, hooks, and scripts are caught before agents run them:
+## Testing and Verification
 
 | Equipment | What it checks |
 |---|---|
 | `gc x validate --fast` | City config in a scratch copy; shell, Python, and overlay JSON syntax; six local doctor checks |
-| `gc x validate` | Scratch config and syntax checks, plus `shellcheck` (`-S warning`), `ruff` (`F,E9,B` on `.py` files and embedded heredocs), the isolated test suite, and live `gc doctor` (surfaces named warnings even on exit `0`) |
-| `tests/run.py` | Isolated suite: runs check scripts, hooks, and commands against mocks in throwaway `/tmp` fixtures — never touches the live city, Dolt, or rig checkouts (first `uv` run caches `pyyaml` and `jsonschema`) |
-| `tests/contracts.toml` | Metadata contract: which files write, read, or mention each workflow metadata key |
-| Formula-compiler matrix | Part of `tests/run.py`: compiles every formula with the real `gc` binary and walks each graph |
-
-After importing `x-pack` and registering at least one rig (`[[rigs]]` in `city.toml` + `.gc/site.toml`, required for `check-formulas` to resolve rig-scoped targets), run:
+| `gc x validate` | Scratch config and syntax checks, plus `shellcheck` (`-S warning`), `ruff` (`F,E9,B`), the isolated test suite, and live `gc doctor` |
+| `tests/run.py` | Isolated offline suite against mocks in `/tmp` — formula DAGs, metadata contracts, static portability/policy guards, `gc_ops.py` unit tests, check scripts, hooks, commands, and schemas |
+| `tests/contracts.toml` | Metadata contract registry verified against all pack files and compiled graphs |
 
 ```bash
 gc config show --validate
 gc x validate --fast
 gc x validate                    # full live check including gc doctor
 gc x rig-audit
+
+# Run the isolated test suite directly (uv-first for repo Python tooling)
+uv run --no-project --script tests/run.py -q
 ```
 
 Expected semantics:
 - Full `gc x validate` requires `shellcheck` and `ruff` ([linter setup](IMPLEMENT.md#shell-and-python-linters)) and exits `0` when `gc doctor` reports warnings — inspect the listed warnings before rollout.
 - `gc order check` exits `1` when no orders are due (normal).
 - `gc prime --strict <rig>/x.<agent>` emits empty output for suspended rigs (normal).
-
-The isolated suite scans every file under the pack directory, so run it on a clean export (in a checkout used as a rig, materialized `.gc-scripts/`, `.claude/`, and `.beads/` cause false contract failures):
-
-```bash
-out=$(mktemp -d) && git archive HEAD | tar -x -C "$out"   # add uncommitted files with cp
-(cd "$out" && uv run --no-project --script tests/run.py -q)   # -v per test, -k PATTERN to filter
-rm -rf "$out"
-```
 
 ## License & Attribution
 

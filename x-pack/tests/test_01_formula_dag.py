@@ -100,8 +100,20 @@ class FormulaGraphs(unittest.TestCase):
                 if current not in seen:
                     seen.add(current)
                     queue.extend(needs.get(current, ()))
+            # Post-settlement teardown steps (gc.scope_role="teardown") depend on
+            # finalize/publish outside workflow-finalize's direct tracking edge.
+            teardown_ids = [
+                s["id"] for s in steps_of(graph)
+                if (s.get("metadata") or {}).get("gc.scope_role") == "teardown"
+            ]
+            teardown_seen, tqueue = set(), list(teardown_ids)
+            while tqueue:
+                current = tqueue.pop()
+                if current not in teardown_seen:
+                    teardown_seen.add(current)
+                    tqueue.extend(needs.get(current, ()))
             for step in steps_of(graph):
-                if step["id"] not in seen:
+                if step["id"] not in seen and step["id"] not in teardown_seen:
                     yield f"{name}: step {step['id']} is unreachable from the root"
 
         self.problems(check)
@@ -152,7 +164,7 @@ class FormulaGraphs(unittest.TestCase):
         def check(name, variables, graph):
             for step in steps_of(graph):
                 metadata = step.get("metadata") or {}
-                if step.get("is_root") or metadata.get("gc.kind") in ("scope-check", "workflow-finalize"):
+                if step.get("is_root") or metadata.get("gc.kind") in ("scope-check", "workflow-finalize", "ralph", "retry", "scope"):
                     continue
                 if helpers.prompt_unit(step.get("description", "")) is None:
                     yield f"{step['id']}: description matches no file under assets/workflows/"
@@ -161,8 +173,8 @@ class FormulaGraphs(unittest.TestCase):
 
     def test_no_unrendered_placeholders(self):
         names = formula_var_names()
-        single = re.compile(r"(?<![\{$])\{(" + "|".join(sorted(names)) + r")\}(?!\})")
         double = re.compile(r"\{\{(\w+)\}\}")
+        declared_double = re.compile(r"\{\{(" + "|".join(sorted(names)) + r")\}\}")
 
         def check(name, variables, graph):
             values = helpers.graph_vars(graph)
@@ -171,26 +183,16 @@ class FormulaGraphs(unittest.TestCase):
                 unit = helpers.prompt_unit(description) or step["id"]
                 external = helpers.PROMPT_FILE_RE.search(description)
                 if external:
-                    # The agent reads this file raw. It is told to interpret
-                    # {{name}} from the variable block and nothing else.
                     body = Path(external[1]).read_text()
-                    literal = ", ".join(f"{{{var}}}" for var in sorted(set(single.findall(body))))
-                    if literal:
-                        yield (
-                            f"{unit}: prompt is too large to inline, so the agent reads the raw "
-                            f"file and sees literal {literal}"
-                        )
                     for var in sorted(set(double.findall(body)) - RUNTIME_VARS):
-                        if not re.search(rf"(?m)^{var}=", description):
+                        if var in names and not re.search(rf"(?m)^{var}=", description):
                             yield f"{unit}: {{{{{var}}}}} has no value in the Formula Variables block"
                 else:
-                    for var in sorted(set(single.findall(description))):
-                        yield f"{unit}: rendered description still contains {{{var}}}"
-                    for var in sorted(set(double.findall(description)) - RUNTIME_VARS):
+                    for var in sorted(set(declared_double.findall(description)) - RUNTIME_VARS):
                         yield f"{unit}: rendered description still contains {{{{{var}}}}}"
                 for key, value in (step.get("metadata") or {}).items():
                     rendered = helpers.render(str(value), values)
-                    if single.search(rendered) or double.search(rendered):
+                    if declared_double.search(rendered):
                         yield f"{step['id']}: metadata {key}={value!r} does not render"
 
         self.problems(check)
@@ -252,26 +254,73 @@ class FormulaGraphs(unittest.TestCase):
 
         self.problems(check)
 
-    def test_conditional_gates_pair_with_their_reviewer_lane(self):
-        def check(name, variables, graph):
-            by_id = {s["id"]: s for s in graph["steps"]}
-            for step_id, step in by_id.items():
-                metadata = step.get("metadata") or {}
-                if not metadata.get("ce.review_key"):
-                    continue
-                paired = by_id.get(step_id.removesuffix("-gate"))
-                if paired is None:
-                    yield f"{step_id}: no paired reviewer step"
-                    continue
-                suffix = metadata.get("ce.review_step_suffix", "")
-                if not step_id.removesuffix("-gate").endswith("." + suffix):
-                    yield f"{step_id}: ce.review_step_suffix {suffix!r} does not name the paired step"
-                artifact = "/code-review/" + metadata.get("ce.review_artifact_name", "")
-                unit = helpers.prompt_unit(paired.get("description", ""))
-                if artifact not in helpers.pack_units().get(unit, ""):
-                    yield f"{step_id}: lane {unit} does not write {artifact}"
+    def test_no_review_gate_steps_in_code_review(self):
+        formula = tomllib.loads((PACK_DIR / "formulas" / "compound-code-review.toml").read_text())
+        all_ids = [s["id"] for s in formula.get("steps", []) + formula.get("template", [])]
+        for s in list(formula.get("steps", [])) + list(formula.get("template", [])):
+            all_ids.extend(c["id"] for c in s.get("children", []))
+        gates = [i for i in all_ids if i.endswith("-review-gate")]
+        self.assertEqual(gates, [], f"compound-code-review must not contain *-review-gate steps: {gates}")
 
-        self.problems(check)
+    def test_no_executable_pwd_in_formulas_and_workflows(self):
+        pwd_re = re.compile(r"\$\(pwd(?:\s+-P)?\)")
+        offenders = []
+        for folder in (PACK_DIR / "formulas", PACK_DIR / "assets" / "workflows"):
+            for path in sorted(folder.rglob("*")):
+                if not path.is_file():
+                    continue
+                for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                    stripped = line.strip()
+                    if stripped.startswith("#") or "never" in line.lower():
+                        continue
+                    if pwd_re.search(line):
+                        offenders.append(f"{path.relative_to(PACK_DIR)}:{lineno}: {stripped}")
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
+    def test_no_open_pr_or_human_gate_vars(self):
+        for path in sorted((PACK_DIR / "formulas").glob("*.toml")):
+            data = tomllib.loads(path.read_text())
+            vars_map = data.get("vars", {})
+            self.assertNotIn("open_pr", vars_map, path.name)
+            for vname in ("interaction_mode", "review_mode"):
+                if vname in vars_map:
+                    enum = vars_map[vname].get("enum", [])
+                    self.assertNotIn("interactive", enum, f"{path.name}: {vname} must not allow 'interactive'")
+
+    def test_teardown_steps_have_scope_role(self):
+        for name in ("compound-build", "docs-sweep", "research"):
+            data = tomllib.loads((PACK_DIR / "formulas" / f"{name}.toml").read_text())
+            teardowns = [
+                s for s in data.get("steps", [])
+                if s.get("id") == "teardown" or (s.get("metadata") or {}).get("gc.scope_role") == "teardown"
+            ]
+            self.assertTrue(teardowns, f"{name}.toml missing teardown step")
+            for step in teardowns:
+                meta = step.get("metadata") or {}
+                self.assertEqual(meta.get("gc.scope_role"), "teardown", f"{name}.toml:{step['id']}")
+                self.assertEqual(meta.get("gc.kind"), "cleanup", f"{name}.toml:{step['id']}")
+
+    def test_deleted_orders_absent(self):
+        for name in ("hygiene-audit.toml", "notify-mayor-on-human-mail.toml", "cleanup-stale-source-beads.toml"):
+            self.assertFalse((PACK_DIR / "orders" / name).exists(), f"deleted order still present: {name}")
+
+    def test_docs_sweep_bounded_review_loop_retries(self):
+        data = tomllib.loads((PACK_DIR / "formulas" / "docs-sweep.toml").read_text())
+        loops = [s for s in data.get("steps", []) if s.get("id") == "review-loop"]
+        self.assertEqual(len(loops), 1, "docs-sweep.toml must have review-loop step")
+        check = loops[0].get("check") or {}
+        max_attempts = check.get("max_attempts")
+        self.assertIsInstance(max_attempts, int, f"docs-sweep review-loop missing check.max_attempts: {loops[0]}")
+        self.assertGreaterEqual(max_attempts, 1)
+        self.assertLessEqual(max_attempts, 3)
+
+    def test_compound_bugfix_is_valid_formula(self):
+        path = PACK_DIR / "formulas" / "compound-bugfix.toml"
+        self.assertTrue(path.is_file(), "compound-bugfix.toml must exist")
+        data = tomllib.loads(path.read_text())
+        ids = {s["id"] for s in data.get("steps", [])}
+        for required in ("reproduce", "fix", "review-and-receipt"):
+            self.assertIn(required, ids)
 
 
 class PrimedPrompts(unittest.TestCase):

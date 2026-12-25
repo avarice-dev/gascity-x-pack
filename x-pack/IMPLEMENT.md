@@ -1,51 +1,41 @@
 # Implementing x-pack in a city
 
-This guide covers adopting `x-pack` in a Gas City: what the owner must approve, first-run setup, provider/Dolt compatibility, and operational caveats. For a catalog of what the pack ships, see [README.md](README.md).
-
-## Decisions that need the human owner's approval
-
-All of these apply once the pack is imported. Get an explicit yes for each, or opt out before starting the city. "Skip" means adding the order name to `[orders] skip` in `city.toml` ([example](#dedicated-external-dolt-server)).
-
-| Setting | Default | Effect | How to opt out |
-|---|---|---|---|
-| `cleanup-stale-source-beads` | On, cooldown 4h | Closes this pack's synthetic input convoys and their source beads (`>= 10m` old) once attached workflows close; failed workflow sources stay open | Skip the order |
-| `external-dolt-compactor` | On, cooldown 6h | Delegates to `gc dolt compact` against `[dolt]`: discovers DBs via city/data-dir metadata, **irreversibly flattens commit history** past the `gc-compact-base` watermark threshold (default 2000), and runs GC; remote-backed DBs skip flattening by default though bare GC can still run (see `gc dolt compact --help`) | Skip the order |
-| `docker-cleanup` | On, cooldown 1h | Prunes stopped `gc.managed=true` containers and unused networks. Setting `GC_DOCKER_PRUNE_UNLABELED=1` widens this to **all** host containers, networks, dangling images, and build cache older than 24h with no label exclusion | Skip the order; leave `GC_DOCKER_PRUNE_UNLABELED=0` |
-| `workflow-hygiene` | On, cooldown 5m | Clears `gc.routed_to` on wrapped source beads **and** migrates `gc.routed_to` → `gc.execution_routed_to` on open `gc.kind=workflow` roots across the city and active rigs, regardless of pack | Skip the order |
-| `notify-mayor-on-human-mail`, `-on-workflow-close`, `-on-stalled-bead` | On: `mail.sent`, `bead.closed`, cooldown 10m | Event-driven orders (`human-mail`, `workflow-close`) replay city events and forward best-effort alerts (failed sends queue and retry on the next matching event; `human-mail` forwards a ~500-char preview + `gc mail read <id>`). `stalled-bead` polls active non-HQ rigs, sessions, and logs | Skip each order |
-| `rig-owner-triage` | On, cooldown 3h | Nudges active/asleep rig-owners on non-suspended rigs to survey, which spends model tokens | Skip the order |
-| `herdr-enter-recovery` | On, `session.woke` | Runs `herdr-recover --apply`: sends Enter to stalled Herdr startup prompts (bypassing the manual 15s marker-age gate; still requires an idle pane) and deletes qualifying orphaned markers | Skip the order |
-| `pre-start-trust.sh` | On, every agent start | Marks `$GC_DIR` as trusted for Claude Code (`$GC_PROVIDER = "claude"`) | Set `GC_AUTO_TRUST_PROVIDERS=0` (exits before creating any dirs) |
-| Claude overlay (`skipDangerousModePermissionPrompt`, `enableAllProjectMcpServers`) | Both `true` | Claude sessions skip the dangerous-mode prompt and enable all project MCP servers (separate from `pre-start-trust.sh`) | Edit `overlay/per-provider/claude/.claude/settings.json` |
-| Claude auto-compact overrides | Window `1000000`, threshold `95` | Delays Claude's auto-compact past Gas City's 60%/80% handoff advisories | Edit the same Claude overlay |
-| Manual `dolt-status --backup` / `--gc` & `workflow-cleanup --apply` | Manual CLI only | `dolt-status` operates on all non-system DBs on `[dolt]`; `workflow-cleanup` worktree removal matches any closed bead ID in the rig's store (route/wisp branches check pack ownership) | Dry-run `workflow-cleanup` first; review DB list before `--backup`/`--gc` |
+This guide covers adopting `x-pack` in a Gas City: prerequisites, first-run setup, agnostic role bindings, Claude+ACP configuration, external Dolt topology, and operational caveats. For a catalog of what the pack ships, see [README.md](README.md).
 
 ## Prerequisites
 
 - **Gas City** (`gc >= 1.5.1`) with formula compiler `>= 2.0.0`, initialized with `gc init` (includes built-in `core` and `bd` packs)
-- **Host tools:** `bash >= 4`, GNU `date` and `sha256sum`, `git`, `bd`, `dolt`, `jq`, `uv` (Python `>= 3.11`), and rootless Docker (`DOCKER_HOST`) for containerized builds/tests
-- **Provider:** `claude` (`builtin:claude`) configured in `city.toml` (all 32 default `agents/*/agent.toml` definitions target `claude`)
-- **Session provider:** `herdr` (required for `herdr-recover` and `herdr-enter-recovery`)
+- **Host tools:** `bash >= 4`, GNU `date` and `sha256sum`, `git`, `bd`, `dolt`, `jq`, `python3` (`>= 3.11`, pure stdlib for GC operational scripts)
+- **Rig/test Python tooling:** `uv` for target-repo Python projects and running `tests/run.py`
+- **Container runtime (optional):** rootless Docker with portable `DOCKER_HOST` (e.g. `unix://${XDG_RUNTIME_DIR}/docker.sock`) — never hardcode a UID socket path
+- **Provider:** configured in `city.toml` (for example `builtin:claude` with optional ACP adapter); all 28 `agents/*/agent.toml` roles are provider-, model-, and session-agnostic
+- **Session provider:** `herdr` for persistent interactive sessions (`x.mayor`, `x.rig-owner`), and/or `acp` for ephemeral worker/reviewer seats
 - **Linters:** `shellcheck` and `ruff` for full `gc x validate` ([setup](#shell-and-python-linters))
+
+## `python3` vs `uv` split
+
+Gas City `v1.5.1` `conditionPATH()` strips `uv` from `[steps.check]` subprocess environments. To prevent silent failures:
+
+- **Gas City operations (`python3` stdlib only, zero `uv`, zero `PyYAML`):** `overlay/.gc-scripts/gc_ops.py`, all `overlay/.gc-scripts/checks/*`, hooks (`guard-hook.sh`, `guard-bd-close.sh`), `orders/` scripts, `doctor/` checks, and `commands/*/run.sh` (except `validate` invoking repo linters/tests).
+- **Target-repo Python work (`uv`-first):** project tests, linters, `gc_ops.py discover-gates` commands emitted for Python rigs, and running `tests/run.py`.
 
 ## First-run setup
 
 > [!NOTE]
-> **External Dolt prerequisite:** `x-pack` assumes a [dedicated external Dolt server](#dedicated-external-dolt-server) (`[dolt]` in `city.toml` plus external endpoints in `.beads/metadata.json`). Plain `gc init` defaults to local `bd`-owned storage, and editing `[dolt]` later does not migrate existing local data. Full `gc x validate` and `gc x rig-audit` expect external-Dolt endpoints; see the Dolt section if you run a different topology.
+> **External Dolt prerequisite:** `x-pack` assumes a [dedicated external Dolt server](#dedicated-external-dolt-server) (`[dolt]` in `city.toml` plus external endpoints in `.beads/metadata.json`). Plain `gc init` defaults to local `bd`-owned storage, and editing `[dolt]` later does not migrate existing local data.
 
-1. **Initialize a stopped city** (or run `gc stop` on an existing city so city-scoped orders do not fire before you finish staging opt-outs):
+1. **Initialize a stopped city** so orders do not fire before configuration is staged:
    ```bash
    gc init --no-start /path/to/my-city
    cd /path/to/my-city
    ```
-2. **Stage order opt-outs and provider overrides in `city.toml`** before importing `x-pack` — add any unwanted orders to `[orders] skip`, and patch or edit any roles whose default provider you do not run ([Provider compatibility and overrides](#provider-compatibility-and-overrides)).
-3. **Add `x-pack` and fetch imports.** Copy the `x-pack/` directory from `gascity-x-pack` into `./x-pack` inside the city root, then import it in `<city>/pack.toml`:
+2. **Stage `city.toml` bindings and any order opt-outs** (add unwanted orders to `[orders] skip`).
+3. **Import `x-pack` in `<city>/pack.toml`:**
    ```toml
-   # pack.toml
    [imports.x]
    source = "./x-pack"
    ```
-   For remote imports, run `gc pack fetch` to populate the cache and lockfile (`gc start` also fetches if needed).
+   For remote imports, run `gc pack fetch` to populate the cache and lockfile.
 4. **Remove duplicate named sessions.** `x-pack/pack.toml` declares two `[[named_session]]` entries — remove any duplicates from your root `pack.toml`:
 
    | Session | Template | Scope | Mode |
@@ -58,7 +48,7 @@ All of these apply once the pack is imported. Get an explicit yes for each, or o
    gc rig add /path/to/project --start-suspended
    # Use --adopt only if the repo already has an initialized .beads/ directory
    ```
-   Gas City splits rig config across `city.toml` (`[[rigs]]` name, prefix, `default_branch`) and `.gc/site.toml` (local filesystem `path`). A `gc doctor` warning about rig-pack coverage is informational when city-level `[imports.x]` already provides `rig`-scoped agents; do not duplicate `[imports.x]` inside each rig unless you specifically want per-rig overrides.
+   Gas City splits rig config across `city.toml` (`[[rigs]]` name, prefix, `default_branch`) and `.gc/site.toml` (local filesystem `path`).
 6. **Validate while stopped, then start and resume the pilot rig:**
    ```bash
    gc config show --validate
@@ -70,43 +60,81 @@ All of these apply once the pack is imported. Get an explicit yes for each, or o
    ```
 7. **Rollback:** remove `[imports.x]` from `pack.toml` and any `x.*` entries from `city.toml` (`[[patches.agent]]`, `[orders] skip`). Prior bead/Dolt/git mutations already executed by orders persist.
 
-### Optional `session_template`
+## Agnostic roles and `city.toml` patches
 
-Gas City's empty default `session_template` already sanitizes dot-qualified names like `x.mayor`. Only set `session_template` in `city.toml` if you want a custom prefix (such as `city-`); whenever you customize it, use `{{.Agent}}` (the sanitized identity) rather than raw separators:
+All 28 `agents/*/agent.toml` files omit `provider`, `model`, `max_active_sessions`, `install_agent_hooks`, and `sleep_after_idle`. Bind runtime preferences in `city.toml`:
 
 ```toml
 [workspace]
 session_template = "{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}"
+
+[workspace.env]
+CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
+DOCKER_HOST = "unix://${XDG_RUNTIME_DIR}/docker.sock"
+
+[events.rotation]
+enabled = true
+
+[session]
+provider = "herdr"
+progress_stall_timeout = "10m"
+
+[session.acp]
+handshake_timeout = "60s"
+nudge_busy_timeout = "60s"
+
+[providers.claude]
+base = "builtin:claude"
+supports_acp = true
+acp_command = "<path-to-claude-agent-acp>"
+
+[providers.claude.option_defaults]
+effort = "medium"
+model = "claude-sonnet-5-5"
+permission_mode = "unrestricted"
+
+# Ephemeral worker/reviewer seats on ACP with idle draining
+[[patches.agent]]
+rig = "*"
+name = "x.ce-work"
+session = "acp"
+sleep_after_idle = "5m"
+
+# Persistent coordinator roles stay interactive on Herdr
+[[patches.agent]]
+name = "x.mayor"
+session = "herdr"
+sleep_after_idle = "off"
 ```
 
 ### Non-`x` import bindings (`binding_prefix`)
 
 All formulas default `binding_prefix = "x."`. When importing under another binding (for example `[imports.demo]`):
 
-- Same-binding `gc sling` injects `binding_prefix = "demo."` automatically (and drained child runs inherit it).
+- Same-binding `gc sling` injects `binding_prefix = "demo."` automatically (drained child runs inherit it).
 - Direct previews (`gc formula show compound-build --var binding_prefix=demo. --json`) or cross-binding launches must pass `--var binding_prefix=demo.` explicitly.
 
-## Provider compatibility and overrides
+## Claude + ACP operational caveats (`gc v1.5.1`)
 
-| Provider | Native hooks | Pack worker guards (`PreToolUse`/`Stop`) | Skill sink | `pre-start-trust.sh` | Notes |
-|---|---|---|---|---|---|
-| `claude` (`builtin:claude`) | Yes | **Yes** (`overlay/per-provider/claude/.claude/settings.json`) | `.claude/skills/` | Exact match (`CLAUDE_CONFIG_DIR` or `~/.claude.json`) | Overlay also sets `enableAllProjectMcpServers`, `skipDangerousModePermissionPrompt`, and 1M auto-compact window |
+| Constraint | Workaround / Requirement |
+|---|---|
+| `builtin:claude` sets `SupportsACP: true` with empty `ACPCommand` | Pin `acp_command` explicitly under `[providers.claude]`; verified by `doctor/check-acp-and-ralph`. |
+| `acp/conn.go` 1 MiB `bufio.Scanner` cap kills `readLoop` | Set `progress_stall_timeout = "10m"` under `[session]`; keep `repo-map.md` `<40KB` and context bundles `<500KB`. |
+| ACP drops `session/request_permission` and swallows nudge errors | Set `permission_mode = "unrestricted"` under `[providers.claude.option_defaults]` and `[session.acp]` timeouts (`60s`). |
+| `skill_integration.go` skips `.claude/skills/` materialization when `session = "acp"` | `doctor/check-materialization` warns (`exit 1`) on missing `.claude/skills/` under ACP; `ce-skill-worker` prompts specify `{{.ConfigDir}}/skills/<skill>/SKILL.md` fallback. |
+| Auto-memory leaks stale state across headless seats | Set `CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"` in both `city.toml` `[workspace.env]` and `overlay/per-provider/claude/.claude/settings.json`. |
+| `PreStart` trust provisioning | `pre-start-trust.sh` matches `claude\|claude-*` and `GC_PROVIDER_KIND`. Set `GC_AUTO_TRUST_PROVIDERS=0` to disable. |
+| ACP adapter `python3` shebang contract | Any custom ACP shim script executed by `gc` must declare `#!/usr/bin/env python3` (or an executable POSIX `sh` wrapper) and avoid depending on `uv` or interactive TTY prompts. |
 
-All 32 shipped `agents/*/agent.toml` files target `provider = "claude"` (`builtin:claude`) with opinionated Claude model pins (some roles like `run-operator` set `effort` only and inherit `model` from the provider's `option_defaults`). To use different Claude models or effort levels, either edit `agents/*/agent.toml` directly in your local copy or override per role in `city.toml` via `[[patches.agent]]`:
+## Publishing and autonomous escalation
 
-```toml
-[[patches.agent]]
-rig = "*"
-name = "x.run-operator"
-
-[patches.agent.option_defaults]
-model = "claude-sonnet-5-5"
-effort = "medium"
-```
+- **Direct landing (no PR workflows):** `compound-build`, `docs-sweep`, `research`, and `compound-bugfix` accept `publish_mode = "branch" | "ff_local" | "push"` (default `"ff_local"`). Use `gc x land <branch> --target main [--ff-only|--merge] [--push]` for manual landing.
+- **No mail / no human gates:** Alerts from `notify-mayor-on-stalled-bead` and `notify-mayor-on-workflow-close` use `gc session nudge` directly. Escalations go to `x.mayor` or `x.rig-owner` via bead state and nudges.
+- **Protected `REQUIREMENTS.md`:** `guard-hook.sh` blocks direct edits to `REQUIREMENTS.md` via `PreToolUse` (`exit 2`), and `repo-guard-check.sh` enforces approved SHA matching (`gc_ops.py diff-guard`).
 
 ## Dedicated external Dolt server
 
-Several components assume a **dedicated, single-city local external Dolt server** configured via `[dolt]` in `city.toml` (integer `port`, passwordless `root` over loopback without TLS) and `.beads/metadata.json` endpoint fields (`dolt_mode`, `dolt_server_host`, `dolt_server_port`, `dolt_database`):
+Several components assume a dedicated, single-city local external Dolt server configured via `[dolt]` in `city.toml` and `.beads/metadata.json` endpoint fields (`dolt_mode`, `dolt_server_host`, `dolt_server_port`, `dolt_database`):
 
 ```toml
 [dolt]
@@ -114,31 +142,30 @@ host = "127.0.0.1"
 port = 3307
 ```
 
-| Component | Requires `[dolt]` + `.beads/metadata.json` | Requires `gascity-dolt.service` (systemd) | Requires `bd` pack `gc dolt` | Database scope |
+| Component | Requires `[dolt]` + `.beads/metadata.json` | Requires systemd unit | Requires `bd` pack `gc dolt` | Database scope |
 |---|---|---|---|---|
 | `commands/dolt-status` & `orders/external-dolt-health` | Yes | Yes | No | All non-system DBs on server |
-| `orders/external-dolt-compactor` | Yes | No | Yes | Metadata/data-dir discovered DBs (`gc dolt compact --help`; remote-backed DBs skip flattening by default, bare GC can still run) |
+| `orders/external-dolt-compactor` | Yes | No | Yes | Metadata/data-dir discovered DBs |
 | `doctor/check-external-dolt` | Yes | No | No | Configured city + rig endpoints |
 | `doctor/check-rig-hygiene` & `commands/rig-audit` | Yes (endpoint parity) | No | No | City + registered rigs |
-| `commands/workflow-status`, `workflow-cleanup`, `orders/cleanup-stale-source-beads` | Yes (direct SQL) | No | No | City + registered rigs |
+| `commands/workflow-status`, `workflow-cleanup`, `orders/workflow-hygiene` | Yes (direct SQL) | No | No | City + registered rigs |
 
-If your city runs Dolt in a container, uses custom credentials/TLS, shares a multi-tenant Dolt server, or omits `gc dolt`, skip the incompatible orders in `city.toml` (note that `check-external-dolt`, `check-rig-hygiene`, and `rig-audit` will still flag missing external-Dolt endpoints):
+To disable incompatible orders in `city.toml`:
 
 ```toml
 [orders]
 skip = [
   "external-dolt-health",
   "external-dolt-compactor",
-  "cleanup-stale-source-beads",
 ]
 ```
 
-## Multi-pack cities
+## Multi-city and multi-pack hazards
 
-- **Hygiene & cleanup:** `workflow-hygiene` mutates `gc.routed_to` on wrapped source beads and open workflow roots without a pack filter. `cleanup-stale-source-beads` and `workflow-cleanup` enforce positive pack ownership for convoys, routes, and wisps, while `workflow-cleanup`'s worktree branch matches any closed bead ID in the rig's store.
-- **Status, doctor & audit:** `workflow-status` scans open workflows and human gates across all stores; `check-overlays-and-hooks` and `rig-audit` compare merged hook files against `x-pack`'s overlay alone.
-- **Notifications:** `notify-mayor-on-human-mail` (excluding mayor senders) and `notify-mayor-on-workflow-close` (suppressing successful internal child workflow closes) replay city-wide events on a best-effort basis — failed forwards queue and retry on the next matching event. `notify-mayor-on-stalled-bead` does not read the event log; it polls non-HQ, non-suspended rigs, sessions, durable waits, and logs.
-- **Formula names:** Formula names are unqualified in the installed catalog; avoid importing another pack that exports colliding names.
+- **`~/.beads/formulas/` multi-city collision:** `bd` and `gc` resolve unqualified formula names globally across `~/.beads/formulas/` when present. Running multiple cities with different `x-pack` revisions under the same `$HOME` can cause formula version collisions — keep separate `HOME`/`GC_HOME` or ensure only one authoritative version exists.
+- **Order budget overrides:** In busy cities with concurrent formulas, tune core order intervals in `city.toml` (`beads-health = "10m"`, `gate-sweep = "10m"`, `order-tracking-sweep = "15m"`) alongside `x-pack`'s `15m` cooldowns to avoid `per-tick budget 4 spent` starvation.
+- **Hygiene & cleanup:** `workflow-hygiene` mutates `gc.routed_to` on wrapped source beads and open workflow roots without a pack filter; its 4h stale-source-bead sweep and `workflow-cleanup` enforce positive pack ownership for convoys, routes, and wisps.
+- **Status, doctor & audit:** `workflow-status` scans open workflows and gates across all stores; `check-overlays-and-hooks` and `rig-audit` compare merged hook files against `x-pack`'s overlay.
 
 ## Shell and Python linters
 
@@ -148,4 +175,4 @@ Full `gc x validate` runs `shellcheck` and `ruff`. Add them to your city's `pypr
 uv add ruff shellcheck-py
 ```
 
-If `shellcheck-py` is unavailable on your platform or mirror, install `shellcheck` via your OS package manager (`apt install shellcheck`, `brew install shellcheck`) — `validate` falls back to `shellcheck` on `PATH`. The isolated test suite (`uv run --no-project --script tests/run.py -q`) stubs both linters in its wiring test and declares `pyyaml` and `jsonschema` inline (cached by `uv` on first run).
+If `shellcheck-py` is unavailable on your platform, install `shellcheck` via your OS package manager (`apt install shellcheck`, `brew install shellcheck`) — `validate` falls back to `shellcheck` on `PATH`. The isolated test suite (`uv run --no-project --script tests/run.py -q`) stubs both linters in its wiring test and declares `pyyaml` and `jsonschema` inline (cached by `uv` on first run).

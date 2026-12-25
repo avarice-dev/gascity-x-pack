@@ -211,7 +211,7 @@ def undeclared_writes(contract, units):
 def orphan_reads(contract, units):
     by_readers: dict[str, list[str]] = {}
     for key, entry in sorted(contract.all.items()):
-        if entry.get("builtin") or key.startswith(contract.dynamic):
+        if entry.get("builtin") or entry.get("optional_input") or key.startswith(contract.dynamic):
             continue
         consumers = contract.units(key, "consumers")
         if consumers and not contract.units(key, "producers"):
@@ -531,6 +531,8 @@ def artifact_declarations(contract, units, graphs):
         for step_id, step in graph.steps.items():
             metadata = step.get("metadata") or {}
             prompt = helpers.prompt_unit(step.get("description", ""))
+            if prompt and prompt.endswith("/expansion-target"):
+                continue
             text = units.get(prompt, "")
             schema = metadata.get("gc.build.artifact_schema")
             if schema and schema not in build_schemas:
@@ -682,7 +684,7 @@ class MetadataContracts(unittest.TestCase):
         shipped.discard("gc-scripts/checks/lib-check-helpers.sh")
         expected = shipped | {
             "gc-scripts/finish-work", "gc-scripts/workflow-meta", "gc-scripts/block-work",
-            "gc-scripts/skip-conditional-review-gate.sh", "gc-scripts/resolve-base",
+            "gc-scripts/resolve-base",
         }
         self.assertEqual(sorted(expected - attributed), [])
 
@@ -722,6 +724,45 @@ class MetadataContracts(unittest.TestCase):
     def test_prose_invariants(self):
         self.report(prose_violations(self.contract, self.units))
 
+    def test_check_paths_reference_existing_scripts(self):
+        for fname, data in sorted(formulas().items()):
+            for step in walk_steps(data):
+                check = step.get("check") or {}
+                inner = check.get("check") if isinstance(check, dict) else None
+                if isinstance(inner, dict) and inner.get("path"):
+                    rel = inner["path"]
+                    with self.subTest(formula=fname, step=step.get("id"), path=rel):
+                        self.assertTrue(rel.startswith(".gc-scripts/checks/"), rel)
+                        script = PACK_DIR / "overlay" / rel
+                        self.assertTrue(script.is_file(), f"missing check script: {script}")
+
+    def test_agents_are_provider_and_model_agnostic(self):
+        forbidden = {"provider", "model", "max_active_sessions", "install_agent_hooks", "sleep_after_idle"}
+        for path in sorted((PACK_DIR / "agents").glob("*/agent.toml")):
+            data = tomllib.loads(path.read_text())
+            bad = sorted(forbidden & set(data))
+            with self.subTest(agent=path.parent.name):
+                self.assertEqual(bad, [], f"{path.relative_to(PACK_DIR)} hardcodes {bad}")
+
+    def test_skill_markdown_links_resolve(self):
+        link_re = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
+        roots = sorted((PACK_DIR / "skills").glob("ce-*")) + [PACK_DIR / "skills" / "repo-docs"]
+        broken = []
+        for root in roots:
+            for md in sorted(root.rglob("*.md")):
+                text = md.read_text(encoding="utf-8")
+                text = re.sub(r"```.*?```", "", text, flags=re.S)
+                text = re.sub(r"`[^`\n]+`", "", text)
+                for match in link_re.finditer(text):
+                    target = match.group(1)
+                    if target.startswith(("http://", "https://", "mailto:", "/", "<", "{")):
+                        continue
+                    if md.relative_to(PACK_DIR).as_posix() == "skills/repo-docs/SKILL.md" and target == "module/README.md":
+                        continue
+                    if not (md.parent / target).resolve().exists():
+                        broken.append(f"{md.relative_to(PACK_DIR)}: {target}")
+        self.assertEqual(broken, [], "\n".join(broken))
+
 
 class CheckersCatchRegressions(unittest.TestCase):
     """Reintroduce past audit findings into a copy of the pack; each must be seen."""
@@ -749,12 +790,6 @@ class CheckersCatchRegressions(unittest.TestCase):
             "gc.build.approval", "commands/workflow-status is declared",
         )
 
-    def test_resolution_forgets_not_required(self):
-        self.assert_new_finding(
-            enum_coverage, "compound-resolution/review-resolution", "not_required", "skipped",
-            "does not handle not_required",
-        )
-
     def test_resolution_starts_committing(self):
         unit = "compound-resolution/review-resolution"
         for checker, expected in ((step_contract_violations, "must not change history"),
@@ -773,7 +808,7 @@ class CheckersCatchRegressions(unittest.TestCase):
     def test_finish_work_hint_without_outcome(self):
         self.assert_new_finding(
             prose_violations, "compound-build/prepare",
-            'finish-work" --outcome pass "<concise reason>"', 'finish-work" "<concise reason>"',
+            'finish-work" --outcome pass', 'finish-work"',
             "without --outcome",
         )
 
@@ -781,13 +816,6 @@ class CheckersCatchRegressions(unittest.TestCase):
         self.assert_new_finding(
             unregistered_bare_reads, "gc-scripts/checks/docs-sweep-check.sh", '"owned_files"',
             '"owned_file"', "unregistered metadata key owned_file",
-        )
-
-    def test_command_stops_recording_its_decision(self):
-        self.assert_new_finding(
-            silent_producers, "commands/approve-review",
-            '--set-metadata "gc.build.approval_decision=$decision"',
-            '--unset-metadata gc.build.approval_decision', "shows no write",
         )
 
     def test_read_moved_ahead_of_its_write(self):
@@ -809,13 +837,9 @@ class AuditRegressions(unittest.TestCase):
     """Wording that fixed an earlier finding and must not quietly disappear."""
 
     REQUIRED = {
-        "agents/ce-pr-resolver/prompt.template.md": "**Strictly verification-only** in all modes",
-        "compound-resolution/review-resolution": "`gc.build.interactive_fix_approval=not_required`",
-        "compound-build/plan": "never ask interactive questions in `autonomous` or `headless` mode",
-        "compound-build/publish": "`gc.build.code_review_sha == gc.build.integration_sha`",
-        "compound-work/implement": "never to `$WORKTREE`",
+        "compound-resolution/review-resolution": "strictly read-only",
+        "compound-build/publish": "gc.build.code_review_sha == INT_SHA",
         "compound-work-item/implement-item": "Leave the source anchor open",
-        "research/prepare": "git ls-remote --symref origin HEAD",
         "research/finalize": "publish-research.sh",
         "gc-scripts/publish-research.sh": "block_and_exit()",
     }

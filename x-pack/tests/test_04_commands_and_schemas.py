@@ -17,7 +17,7 @@ from helpers import PACK_DIR, MockGCEnv, TempGitRepo, bead
 
 COMMANDS_DIR = PACK_DIR / "commands"
 COMMANDS = (
-    "approve-review", "dolt-status", "herdr-recover", "rig-audit", "validate",
+    "dolt-status", "explain", "herdr-recover", "land", "rig-audit", "validate",
     "workflow-cleanup", "workflow-status",
 )
 LONG_AGO = "2020-01-01T00:00:00Z"
@@ -178,83 +178,61 @@ class PackManifests(unittest.TestCase):
                     script = script.replace("{{.ConfigDir}}", str(PACK_DIR))
                     self.assertTrue(os.access(script, os.X_OK), script)
 
-    def test_every_agent_uses_a_stock_provider(self):
+    def test_every_agent_is_provider_and_model_agnostic(self):
+        forbidden = {"provider", "model", "max_active_sessions", "install_agent_hooks", "sleep_after_idle"}
         for path in sorted((PACK_DIR / "agents").glob("*/agent.toml")):
             with self.subTest(agent=path.parent.name):
-                provider = tomllib.loads(path.read_text()).get("provider")
-                self.assertEqual(provider, "claude")
+                data = tomllib.loads(path.read_text())
+                self.assertEqual(sorted(forbidden & set(data)), [])
 
 
-class ApproveReview(CommandCase):
-    def park(self, *, report_text="findings\n", requested=None, status="blocked"):
-        report = self.write(self.mock.root / "report.md", report_text)
-        self.sha = hashlib.sha256(report.read_bytes()).hexdigest()
-        self.mock.set_beads(
-            bead("dr-gate", status=status, labels=["hold:external"], metadata={
-                "gc.step_ref": "loop.approve-review-fixes", "gc.root_bead_id": "dr-root",
-                "gc.build.approval_requested_sha": requested or self.sha,
-                "gc.build.blocked_claim": "s:0:0",
-            }),
-            bead("dr-root", metadata={
-                "gc.var.review_mode": "interactive", "gc.build.code_review_report_path": str(report),
-            }),
-        )
-        return report
+class ExplainCommand(CommandCase):
+    def test_explain_prints_bead_json(self):
+        self.mock.set_beads(bead("dr-step", status="closed", metadata={
+            "gc.outcome": "pass",
+            "gc.formula_name": "compound-build",
+            "gc.kind": "task",
+            "gc.work_dir": str(self.rig),
+            "gc.artifact_root": "plans/x",
+        }))
+        data = self.report("explain", "dr-step", "--rig", "demo-rig")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["id"], "dr-step")
+        self.assertEqual(data["status"], "closed")
+        self.assertEqual(data["outcome"], "pass")
+        self.assertEqual(data["formula"], "compound-build")
 
-    def test_decision_requeues_the_parked_step(self):
-        for decision, city_flag in (("approved", "split"), ("declined", "joined")):
-            with self.subTest(decision=decision):
-                self.park()
-                data = self.report(
-                    "approve-review", "demo-rig", "dr-gate", self.sha, decision, city_flag=city_flag
-                )
-                self.assertEqual(data, {"step": "dr-gate", "decision": decision, "requeued": True})
-                gate = self.mock.bead("dr-gate")
-                self.assertEqual(gate["status"], "open")
-                self.assertNotIn("hold:external", gate["labels"])
-                self.assertNotIn("gc.build.blocked_claim", gate["metadata"])
-                self.assertEqual(gate["metadata"]["gc.build.approval_decision"], decision)
-                self.assertEqual(gate["metadata"]["gc.build.approval_decision_sha"], self.sha)
+    def test_explain_missing_bead_id_exits_2(self):
+        self.assertEqual(self.command("explain").returncode, 2)
 
-    def test_json_flag_may_appear_anywhere(self):
-        for position in (0, 2, 4):
-            with self.subTest(position=position):
-                self.park()
-                args = ["demo-rig", "dr-gate", self.sha, "approved"]
-                args.insert(position, "--json")
-                proc = self.command("approve-review", *args)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertEqual(json.loads(proc.stdout)["requeued"], True)
 
-    def test_commands_go_to_the_requested_city_and_rig(self):
-        self.park()
-        self.command("approve-review", "demo-rig", "dr-gate", self.sha, "approved")
-        for argv in self.mock.calls("gc"):
-            self.assertEqual(argv[:4], ["--city", str(self.city), "--rig", "demo-rig"])
+class LandCommand(CommandCase):
+    def test_land_has_no_pr_flag(self):
+        help_text = self.command("land", "--help").stdout
+        self.assertNotIn("--pr", help_text)
+        proc = self.command("land", "feature", "--pr")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("unknown option", proc.stderr)
 
-    def test_report_changed_after_the_request_is_refused(self):
-        report = self.park()
-        report.write_text("different findings\n")
-        proc = self.command("approve-review", "demo-rig", "dr-gate", self.sha, "approved")
-        self.assertEqual(proc.returncode, 1, proc.stdout)
-        self.assertIn("report changed", proc.stderr)
-        self.assertEqual(self.mock.bead("dr-gate")["status"], "blocked")
+    def test_land_ff_only_merges_branch_into_main(self):
+        repo = TempGitRepo(self.mock.root / "land-repo")
+        repo.git("checkout", "-q", "-b", "feature")
+        sha = repo.commit({"feat.txt": "ok\n"}, "add feature")
+        data = self.report("land", "feature", "--repo", str(repo.path), "--target", "main", "--ff-only", city_flag="none")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["mode"], "ff-only")
+        self.assertFalse(data["pushed"])
+        self.assertEqual(data["head"], sha)
+        self.assertEqual(repo.git("rev-parse", "main"), sha)
 
-    def test_stale_digest_or_unparked_step_is_refused(self):
-        self.park(requested="0" * 64)
-        proc = self.command("approve-review", "demo-rig", "dr-gate", self.sha, "approved")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("not parked", proc.stderr)
-        self.park(status="open")
-        proc = self.command("approve-review", "demo-rig", "dr-gate", self.sha, "approved")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("no longer waiting", proc.stderr)
-
-    def test_bad_arguments_exit_2(self):
-        self.park()
-        for args in (("demo-rig", "dr-gate", "abc", "approved"), ("demo-rig", "dr-gate", self.sha, "maybe"), ()):
-            with self.subTest(args=args):
-                self.assertEqual(self.command("approve-review", *args).returncode, 2)
+    def test_land_dirty_tree_fails_closed(self):
+        repo = TempGitRepo(self.mock.root / "land-dirty")
+        repo.git("checkout", "-q", "-b", "feature")
+        repo.commit({"feat.txt": "ok\n"}, "add feature")
+        repo.write("dirty.txt", "wip\n")
+        data = self.report("land", "feature", "--repo", str(repo.path), "--target", "main", code=1, city_flag="none")
+        self.assertFalse(data["ok"])
+        self.assertIn("dirty", data["message"])
 
 
 def row(bead_id: str, *, status="open", issue_type="task", assignee="", updated_at=LONG_AGO,

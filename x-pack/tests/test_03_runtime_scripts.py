@@ -34,8 +34,8 @@ class MockCase(unittest.TestCase):
         self.addCleanup(repo.cleanup)
         return repo
 
-    def check(self, name: str, bead_id: str = "dr-check", **env):
-        return self.mock.run([CHECKS / name], GC_BEAD_ID=bead_id, **env)
+    def check(self, name: str, bead_id: str = "dr-check", *args: str, **env):
+        return self.mock.run([CHECKS / name, *args], GC_BEAD_ID=bead_id, **env)
 
     def script(self, name: str, *args, **kwargs):
         kwargs.setdefault("GC_SESSION_ID", self.mock.session_id)
@@ -164,18 +164,19 @@ class ImplementationReviewGate(MockCase):
         ]
         if verdict:
             rows.append(bead("dr-apply", status="closed", metadata={
-                "gc.root_bead_id": "dr-root", "gc.attempt": "1", "code_review.verdict": verdict,
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.outcome": "pass", "code_review.verdict": verdict,
             }))
         self.mock.set_beads(*rows)
 
     def gate(self):
-        return self.check("implementation-review-approved.sh")
+        return self.check("review-approved.sh", "dr-check", "--kind", "implementation")
 
     def test_survives_one_transient_read_failure(self):
         self.arrange()
         self.mock.set_state(fail={"bd show": 1})
         proc = self.gate()
-        self.assertEqual(proc.returncode, 0, "implementation-review-approved.sh: one failed bead read fails the "
+        self.assertEqual(proc.returncode, 0, "review-approved.sh: one failed bead read fails the "
                          f"gate and spends a review attempt\n{proc.stderr}")
 
     def test_report_mode_needs_only_the_report(self):
@@ -189,17 +190,14 @@ class ImplementationReviewGate(MockCase):
         self.assertExit(self.gate(), 1)
 
     def test_approval_of_the_integration_head_passes(self):
-        for mode in ("agent", "interactive"):
-            with self.subTest(mode=mode):
-                self.arrange(mode=mode)
-                self.assertExit(self.gate(), 0, "approved")
+        self.arrange(mode="agent")
+        self.assertExit(self.gate(), 0, "approved")
 
     def test_approval_of_another_sha_does_not_count(self):
-        for mode in ("agent", "interactive"):
-            for reviewed, head in (("abc", "def"), ("", "")):
-                with self.subTest(mode=mode, reviewed=reviewed, head=head):
-                    self.arrange(mode=mode, reviewed=reviewed, head=head)
-                    self.assertExit(self.gate(), 1, "does not match integration head")
+        for reviewed, head in (("abc", "def"), ("", "")):
+            with self.subTest(reviewed=reviewed, head=head):
+                self.arrange(mode="agent", reviewed=reviewed, head=head)
+                self.assertExit(self.gate(), 1, "does not match integration_sha")
 
     def test_iterate_or_missing_verdict_loops_again(self):
         for verdict in ("iterate", ""):
@@ -221,15 +219,16 @@ class DesignAndResearchReviewGates(MockCase):
         ]
         if verdict:
             rows.append(bead("dr-fix", status="closed", metadata={
-                "gc.root_bead_id": "dr-root", "gc.attempt": "1", "gc.scope_ref": "s", key: verdict,
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1", "gc.scope_ref": "s",
+                "gc.outcome": "pass", key: verdict,
             }))
         self.mock.set_beads(*rows)
 
     def test_design_review_survives_one_transient_read_failure(self):
-        self.arrange("design_review.verdict", "done")
+        self.arrange("design_review.verdict", "done", {"gc.build.plan_review_status": "approved"})
         self.mock.set_state(fail={"bd show": 1})
-        proc = self.check("design-review-approved.sh")
-        self.assertEqual(proc.returncode, 0, "design-review-approved.sh: one failed bead read fails the gate "
+        proc = self.check("review-approved.sh", "dr-check", "--kind", "design")
+        self.assertEqual(proc.returncode, 0, "review-approved.sh --kind design: one failed bead read fails the gate "
                          f"and spends a review attempt\n{proc.stderr}")
 
     def test_research_review_survives_one_transient_read_failure(self):
@@ -240,13 +239,13 @@ class DesignAndResearchReviewGates(MockCase):
             "gc.research.slug": "fixture",
         })
         self.mock.set_state(fail={"bd show": 1})
-        self.assertExit(self.check("research-review-approved.sh"), 0)
+        self.assertExit(self.check("review-approved.sh", "dr-check", "--kind", "research"), 0)
 
     def test_design_review_verdicts(self):
         for verdict, code in (("done", 0), ("approved", 0), ("iterate", 1), ("", 1), ("maybe", 1)):
             with self.subTest(verdict=verdict):
-                self.arrange("design_review.verdict", verdict)
-                self.assertExit(self.check("design-review-approved.sh"), code)
+                self.arrange("design_review.verdict", verdict, {"gc.build.plan_review_status": "approved"})
+                self.assertExit(self.check("review-approved.sh", "dr-check", "--kind", "design"), code)
 
     def test_research_review_needs_a_valid_dossier_and_a_verdict(self):
         artifacts = self.mock.root / "research"
@@ -258,10 +257,24 @@ class DesignAndResearchReviewGates(MockCase):
         for verdict, code in (("approved", 0), ("iterate", 1), ("", 1)):
             with self.subTest(verdict=verdict):
                 self.arrange("research_review.verdict", verdict, metadata)
-                self.assertExit(self.check("research-review-approved.sh"), code)
+                self.assertExit(self.check("review-approved.sh", "dr-check", "--kind", "research"), code)
         self.write(artifacts / "dossier.md", "no front matter")
         self.arrange("research_review.verdict", "approved", metadata)
-        self.assertExit(self.check("research-review-approved.sh"), 1, "frontmatter")
+        self.assertExit(self.check("review-approved.sh", "dr-check", "--kind", "research"), 1, "frontmatter")
+
+    def test_generic_review_verdict(self):
+        self.mock.set_beads(
+            bead("dr-check", metadata={
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.review.kind": "generic", "gc.review.verdict_key": "custom.verdict",
+            }),
+            bead("dr-root", metadata={}),
+            bead("dr-fix", status="closed", metadata={
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.outcome": "pass", "custom.verdict": "pass",
+            }),
+        )
+        self.assertExit(self.check("review-approved.sh"), 0, "Generic review approved")
 
 
 # --- research and docs-sweep artifact checks ---------------------------------
@@ -421,6 +434,7 @@ class DocsSweepCheck(MockCase):
             "schema": "docs-sweep.edit.v1", "commit_sha": head, "owned_files": ["docs/a.md"],
             "checks": {"loss_check": "pass", "fact_check": "pass", "links_and_fences": "pass"},
         }, "Summary.\n"))
+        self.edit_repo = repo
         self.mock.set_beads(
             bead("dr-check", metadata={"gc.root_bead_id": "dr-root", "gc.docs_sweep.schema": "docs-sweep.edit.v1"}),
             bead("dr-root", metadata={"gc.input_convoy_id": "dr-unit"}),
@@ -434,7 +448,7 @@ class DocsSweepCheck(MockCase):
         )
 
     def gate(self):
-        return self.check("docs-sweep-check.sh")
+        return self.check("docs-sweep-check.sh", GC_RIG_ROOT=str(self.edit_repo.path))
 
     def test_owned_edit_passes(self):
         self.edit_fixture(commits=[{"docs/a.md": "better\n"}])
@@ -503,7 +517,7 @@ class DocsSweepCheck(MockCase):
                         "gc.docs_sweep.review_verdict": root_verdict,
                     }),
                 )
-                self.assertExit(self.check("docs-sweep-check.sh"), code)
+                self.assertExit(self.check("docs-sweep-check.sh", GC_RIG_ROOT=str(self.mock.root)), code)
 
 
 # --- worker wrappers and hooks -----------------------------------------------
@@ -546,20 +560,22 @@ class FinishWork(WorkerCase):
 
     def test_commit_owning_role_needs_a_git_worktree(self):
         self.claim()
-        self.assertExit(self.finish("--outcome", "pass", SUMMARY), 1, "git worktree")
+        self.assertExit(self.finish("--outcome", "pass", SUMMARY, GC_WORK_DIR=str(self.mock.root)), 1, "git worktree")
         self.assertEqual(self.mock.bead("dr-step")["status"], "in_progress")
 
     def test_dirty_tree_blocks_unless_allowed(self):
         self.claim()
         repo = self.repo()
         repo.write("untracked.txt", "x")
-        self.assertExit(self.finish("--outcome", "pass", SUMMARY, cwd=repo.path), 1, "uncommitted changes")
-        self.assertExit(self.finish("--allow-dirty", "--outcome", "pass", SUMMARY, cwd=repo.path), 0)
+        self.assertExit(self.finish("--outcome", "pass", SUMMARY, cwd=repo.path, GC_WORK_DIR=str(repo.path)), 1, "uncommitted changes")
+        self.assertExit(self.finish("--allow-dirty", "--outcome", "pass", SUMMARY, cwd=repo.path, GC_WORK_DIR=str(repo.path)), 0)
 
     def test_clean_tree_records_metadata_and_closes(self):
         self.claim()
+        repo = self.repo()
         proc = self.finish(
-            "--outcome", "pass", "--meta", "code_review.verdict=done", SUMMARY, cwd=self.repo().path
+            "--outcome", "pass", "--meta", "code_review.verdict=done", SUMMARY,
+            cwd=repo.path, GC_WORK_DIR=str(repo.path),
         )
         self.assertExit(proc, 0, "Closed dr-step")
         step = self.mock.bead("dr-step")
@@ -590,7 +606,10 @@ class FinishWork(WorkerCase):
         self.claim()
         repo = self.repo()
         (repo.path / ".git" / "index").write_bytes(b"not an index")
-        self.assertExit(self.finish("--outcome", "pass", SUMMARY, cwd=repo.path), 1, "git status failed")
+        self.assertExit(
+            self.finish("--outcome", "pass", SUMMARY, cwd=repo.path, GC_WORK_DIR=str(repo.path)),
+            1, "git status failed",
+        )
         self.assertEqual(self.mock.bead("dr-step")["status"], "in_progress")
 
     def test_current_bead_ignores_control_and_container_beads(self):
@@ -615,14 +634,14 @@ class FinishWork(WorkerCase):
         self.assertExit(self.script("block-work", "waiting on review"), 0)
         block_updates = self.mock.bd_calls("update")
         self.assertTrue(
-            any("--if-status" in call and "in_progress" in call and "--if-assignee" in call for call in block_updates),
+            any("--if-status=in_progress" in call and any(a.startswith("--if-assignee=") for a in call) for call in block_updates),
             block_updates,
         )
         self.assertExit(self.finish("--allow-dirty", "--outcome", "pass", SUMMARY), 0)
         finish_updates = self.mock.bd_calls("update")
         self.assertGreaterEqual(len(finish_updates), 2)
-        self.assertIn("--if-status", finish_updates[-1])
-        self.assertIn("--if-assignee", finish_updates[-1])
+        self.assertIn("--if-status=in_progress", finish_updates[-1])
+        self.assertTrue(any(a.startswith("--if-assignee=") for a in finish_updates[-1]), finish_updates[-1])
 
 
 class StopGuard(WorkerCase):
@@ -848,7 +867,7 @@ class StalledBeadOrder(MockCase):
             "    if data['log_fails']:\n"
             "        sys.stderr.write('log read failed\\n'); sys.exit(1)\n"
             "    print('line1'); sys.exit(0)\n"
-            "if args[:2] == ['mail', 'send']:\n"
+            "if args[:2] == ['session', 'nudge']:\n"
             "    with open(sent_log, 'a') as fh:\n"
             "        fh.write(json.dumps({'args': args[2:]}) + '\\n')\n"
             "    sys.exit(0)\n"
@@ -857,7 +876,7 @@ class StalledBeadOrder(MockCase):
         fake_gc.chmod(0o755)
         return fake_gc, sent_log
 
-    def test_log_read_failure_skips_tick_without_paging(self):
+    def test_log_read_failure_falls_back_to_bead_timestamp_and_nudges(self):
         state_dir = self.mock.root / "stalled-state-logfail"
         state_dir.mkdir()
         fake_gc, sent_log = self._make_stalled_fake_gc(
@@ -872,8 +891,7 @@ class StalledBeadOrder(MockCase):
             GC_STALLED_BEAD_RECIPIENT="x.mayor",
         )
         self.assertExit(proc, 0)
-        self.assertIn("failed to read logs for session s-1", proc.stderr)
-        self.assertFalse(sent_log.exists())
+        self.assertTrue(sent_log.exists())
 
     def test_ambiguous_alias_skips_tick_without_paging(self):
         state_dir = self.mock.root / "stalled-state-ambig"
@@ -933,10 +951,9 @@ class StalledBeadOrder(MockCase):
 
 
 class NotificationOrders(MockCase):
-    """Direct tests for notify-mayor-on-workflow-close.sh and notify-mayor-on-human-mail.sh."""
+    """Direct tests for notify-mayor-on-workflow-close.sh (gc session nudge)."""
 
     WF_SCRIPT = PACK_DIR / "assets" / "scripts" / "notify-mayor-on-workflow-close.sh"
-    MAIL_SCRIPT = PACK_DIR / "assets" / "scripts" / "notify-mayor-on-human-mail.sh"
 
     def make_fake_gc(
         self,
@@ -944,15 +961,15 @@ class NotificationOrders(MockCase):
         head_seq: int,
         events: list[dict],
         beads: dict[str, dict | None] | None = None,
-        fail_mail: bool = False,
+        fail_nudge: bool = False,
     ) -> tuple[Path, Path]:
-        sent_log = self.mock.root / "sent-mail.jsonl"
+        sent_log = self.mock.root / "sent-nudges.jsonl"
         data_file = self.mock.root / "fake-gc-data.json"
         data_file.write_text(json.dumps({
             "head_seq": head_seq,
             "events": events,
             "beads": beads or {},
-            "fail_mail": fail_mail,
+            "fail_nudge": fail_nudge,
         }))
         fake_gc = self.mock.root / "fake-gc"
         fake_gc.write_text(
@@ -986,9 +1003,9 @@ class NotificationOrders(MockCase):
             "    row = data['beads'].get(bid)\n"
             "    print(json.dumps([] if row is None else [row]))\n"
             "    sys.exit(0)\n"
-            "if args[:2] == ['mail', 'send']:\n"
-            "    if data['fail_mail']:\n"
-            "        sys.stderr.write('simulated mail send failure\\n')\n"
+            "if args[:2] == ['session', 'nudge']:\n"
+            "    if data['fail_nudge']:\n"
+            "        sys.stderr.write('simulated nudge failure\\n')\n"
             "        sys.exit(1)\n"
             "    with open(sent_log, 'a') as fh:\n"
             "        fh.write(json.dumps({'args': args[2:]}) + '\\n')\n"
@@ -1027,11 +1044,11 @@ class NotificationOrders(MockCase):
             GC_PACK_STATE_DIR=str(state_dir),
             GC_NOTIFY_WF_RECIPIENT="x.mayor",
         )
-        self.assertExit(proc, 0, "notified x.mayor for 1 bead")
+        self.assertExit(proc, 0, "nudged x.mayor for 1 bead")
         self.assertIn("rebasing to lookback", proc.stderr)
         sent = [json.loads(line) for line in sent_log.read_text().splitlines()]
         self.assertEqual(len(sent), 1)
-        self.assertIn("WORKFLOW CLOSED [pass]: ci-wf-1 (compound-build)", sent[0]["args"])
+        self.assertIn("WORKFLOW CLOSED [pass]: ci-wf-1 (compound-build)", sent[0]["args"][1])
         state = json.loads((state_dir / "notify-mayor-on-workflow-close-state.json").read_text())
         self.assertEqual(state["last_seq"], 12)
         self.assertIn("ci-wf-1", state["sent"])
@@ -1067,140 +1084,6 @@ class NotificationOrders(MockCase):
         self.assertIn("dropping ci-wf-missing", p2.stderr)
         s2 = json.loads((state_dir / "notify-mayor-on-workflow-close-state.json").read_text())
         self.assertEqual(s2["pending"], [])
-
-    def test_human_mail_truncates_long_body_and_caps_pending(self):
-        state_dir = self.mock.root / "pack-state-mail"
-        state_dir.mkdir()
-        long_body = "A" * 1200
-        ev = {
-            "seq": 7,
-            "type": "mail.sent",
-            "message": "human",
-            "payload": {
-                "rig": "demo",
-                "message": {
-                    "id": "ci-mail-1",
-                    "from": "demo/x.rig-owner",
-                    "to": "human",
-                    "subject": "Approval needed",
-                    "body": long_body,
-                    "thread_id": "t-1",
-                },
-            },
-        }
-        fake_gc, sent_log = self.make_fake_gc(head_seq=7, events=[ev])
-        proc = self.mock.run(
-            [self.MAIL_SCRIPT],
-            GC_BIN=str(fake_gc),
-            GC_CITY_PATH=str(self.mock.city),
-            GC_PACK_STATE_DIR=str(state_dir),
-            GC_NOTIFY_HUMAN_MAIL_RECIPIENT="x.mayor",
-        )
-        self.assertExit(proc, 0, "forwarded 1 human mail")
-        sent = [json.loads(line) for line in sent_log.read_text().splitlines()]
-        self.assertEqual(len(sent), 1)
-        msg_body = sent[0]["args"][sent[0]["args"].index("-m") + 1]
-        self.assertIn("gc mail read ci-mail-1", msg_body)
-        self.assertIn("[truncated; run: gc mail read ci-mail-1]", msg_body)
-        self.assertLess(len(msg_body), 800)
-
-        # Verify failed send stores truncated pending row and respects MAX_PENDING cap.
-        (state_dir / "notify-mayor-on-human-mail-state.json").write_text(
-            json.dumps({
-                "last_seq": 7,
-                "sent": {},
-                "pending": {
-                    "old-1": {"id": "old-1", "from": "a", "rig": "", "subject": "s", "body": "b", "thread_id": "", "queued_at": "2020-01-01T00:00:00Z"},
-                },
-            })
-        )
-        ev2 = dict(ev, seq=8, payload={"rig": "demo", "message": {**ev["payload"]["message"], "id": "ci-mail-2"}})
-        fake_gc_fail, _ = self.make_fake_gc(head_seq=8, events=[ev2], fail_mail=True)
-        p_fail = self.mock.run(
-            [self.MAIL_SCRIPT],
-            GC_BIN=str(fake_gc_fail),
-            GC_CITY_PATH=str(self.mock.city),
-            GC_PACK_STATE_DIR=str(state_dir),
-            GC_NOTIFY_HUMAN_MAIL_RECIPIENT="x.mayor",
-        )
-        self.assertExit(p_fail, 1)
-        state = json.loads((state_dir / "notify-mayor-on-human-mail-state.json").read_text())
-        self.assertNotIn("old-1", state["pending"])
-        self.assertIn("ci-mail-2", state["pending"])
-        self.assertLess(len(state["pending"]["ci-mail-2"]["body"]), 600)
-
-    def test_partial_since_window_warning_refuses_to_advance_cursor(self):
-        state_dir = self.mock.root / "pack-state-partial"
-        state_dir.mkdir()
-        (state_dir / "notify-mayor-on-human-mail-state.json").write_text(
-            json.dumps({"last_seq": 100, "sent": {}, "pending": {}})
-        )
-        fake_gc = self.mock.root / "bin" / "fake-gc-partial"
-        fake_gc.write_text(
-            "#!/usr/bin/env bash\n"
-            "if [[ \"$*\" == *\"events --seq\"* ]]; then echo 5; exit 0; fi\n"
-            "if [[ \"$*\" == *\"--since\"* ]]; then\n"
-            "  echo 'gc events: showing the newest 1 events in the window; the walk ran out of time before reaching the older end. Use a narrower --since to fetch a full window.' >&2\n"
-            "  exit 0\n"
-            "fi\n"
-            "exit 0\n"
-        )
-        fake_gc.chmod(0o755)
-        proc = self.mock.run(
-            [self.MAIL_SCRIPT],
-            GC_BIN=str(fake_gc),
-            GC_CITY_PATH=str(self.mock.city),
-            GC_PACK_STATE_DIR=str(state_dir),
-            GC_NOTIFY_HUMAN_MAIL_RECIPIENT="x.mayor",
-        )
-        self.assertExit(proc, 1, "incomplete --since window")
-        state = json.loads((state_dir / "notify-mayor-on-human-mail-state.json").read_text())
-        self.assertEqual(state["last_seq"], 100)
-
-    def test_expired_pending_is_not_sent_and_zero_cap_drops_pending(self):
-        state_dir = self.mock.root / "pack-state-expire"
-        state_dir.mkdir()
-        (state_dir / "notify-mayor-on-human-mail-state.json").write_text(
-            json.dumps({
-                "last_seq": 10,
-                "sent": {},
-                "pending": {
-                    "old-1": {
-                        "id": "old-1", "from": "a", "rig": "", "subject": "old",
-                        "body": "stale", "thread_id": "", "queued_at": "2020-01-01T00:00:00Z",
-                    },
-                },
-            })
-        )
-        fake_gc_ok, sent_log = self.make_fake_gc(head_seq=10, events=[])
-        p_ok = self.mock.run(
-            [self.MAIL_SCRIPT],
-            GC_BIN=str(fake_gc_ok),
-            GC_CITY_PATH=str(self.mock.city),
-            GC_PACK_STATE_DIR=str(state_dir),
-            GC_NOTIFY_HUMAN_MAIL_RECIPIENT="x.mayor",
-        )
-        self.assertExit(p_ok, 0)
-        self.assertFalse(sent_log.exists())
-        # Now verify MAX_PENDING=0 retains zero failed entries.
-        ev = {
-            "seq": 11,
-            "type": "mail.sent",
-            "message": "human",
-            "payload": {"rig": "demo", "message": {"id": "ci-m-11", "from": "u", "to": "human", "subject": "s", "body": "b"}},
-        }
-        fake_gc_fail, _ = self.make_fake_gc(head_seq=11, events=[ev], fail_mail=True)
-        p_zero = self.mock.run(
-            [self.MAIL_SCRIPT],
-            GC_BIN=str(fake_gc_fail),
-            GC_CITY_PATH=str(self.mock.city),
-            GC_PACK_STATE_DIR=str(state_dir),
-            GC_NOTIFY_HUMAN_MAIL_RECIPIENT="x.mayor",
-            GC_NOTIFY_HUMAN_MAIL_MAX_PENDING="0",
-        )
-        self.assertExit(p_zero, 1)
-        state = json.loads((state_dir / "notify-mayor-on-human-mail-state.json").read_text())
-        self.assertEqual(state["pending"], {})
 
 
 class MockFidelity(MockCase):
@@ -1342,11 +1225,328 @@ class HookOverlays(unittest.TestCase):
         configs = sorted(overlays.rglob("*.json"))
         self.assertEqual(configs, expected)
         for config in configs:
-            names = re.findall(r"\.gc-scripts/([\w.-]+)", config.read_text())
+            data = json.loads(config.read_text())
+            self.assertEqual(data.get("env", {}).get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"), "1")
+            raw = config.read_text()
+            self.assertNotIn("mail check --inject", raw)
+            names = re.findall(r"\.gc-scripts/([\w.-]+)", raw)
             self.assertTrue(names, config)
             for name in names:
                 with self.subTest(config=config.name, script=name):
                     self.assertTrue(os.access(OVERLAY_SCRIPTS / name, os.X_OK))
+
+
+class StaticPolicyGuards(unittest.TestCase):
+    """Portability, python3-vs-uv split, bd flag, and zero-mail/PR policy guards."""
+
+    def test_xpack_portability(self):
+        # Build regexes dynamically so this test file itself stays grep-clean.
+        home_re = re.compile(r"/" + r"(?:home|Users)/[A-Za-z0-9._-]+/")
+        uid_re = re.compile(r"/" + r"run/user/[0-9]+/")
+        banned_names = (
+            "cell" + "hack2",
+            "repo-" + "hygiene",
+            "scratch-" + "city",
+            "scratch-" + "rigs",
+        )
+        names_re = re.compile("|".join(re.escape(n) for n in banned_names))
+        offenders = []
+        for path in sorted(PACK_DIR.rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts or ".git" in path.parts:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if home_re.search(line) or uid_re.search(line) or names_re.search(line):
+                    offenders.append(f"{path.relative_to(PACK_DIR)}:{lineno}: {line.strip()[:120]}")
+        self.assertEqual(offenders, [], "\n".join(offenders[:30]))
+
+    def test_no_bare_bd_commands(self):
+        bare_re = re.compile(r"(?:^|[;&|]\s*|\$\()bd\s+(?:list|ready|show|update|close|create|comments)\b")
+        offenders = []
+        for folder in (PACK_DIR / "overlay" / ".gc-scripts", PACK_DIR / "assets" / "scripts", PACK_DIR / "commands"):
+            for path in sorted(folder.rglob("*.sh")):
+                for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                    s = line.strip()
+                    if s.startswith("#") or "gc bd " in line or "gc_bd " in line or '"$GC_BIN"' in line:
+                        continue
+                    if bare_re.search(line):
+                        offenders.append(f"{path.relative_to(PACK_DIR)}:{lineno}: {s[:120]}")
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
+    def test_shipped_bd_flags_exist(self):
+        space_flag = re.compile(r"--if-(?:status|assignee)\s+")
+        offenders = []
+        for folder in (PACK_DIR / "overlay" / ".gc-scripts", PACK_DIR / "commands"):
+            for path in sorted(folder.rglob("*")):
+                if not path.is_file() or path.suffix in (".pyc", ".json", ".yaml"):
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    continue
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    if line.strip().startswith("#"):
+                        continue
+                    if space_flag.search(line):
+                        offenders.append(f"{path.relative_to(PACK_DIR)}:{lineno}: {line.strip()[:120]}")
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
+    def test_no_uv_in_gc_ops(self):
+        offenders = []
+        candidates = (
+            list((PACK_DIR / "overlay" / ".gc-scripts").glob("*.sh"))
+            + list((PACK_DIR / "overlay" / ".gc-scripts" / "checks").glob("*.sh"))
+            + list((PACK_DIR / "assets" / "scripts").glob("*.sh"))
+            + [p for p in (PACK_DIR / "doctor").glob("*/run.sh") if p.parent.name != "check-uv-env"]
+            + [p for p in (PACK_DIR / "commands").glob("*/run.sh") if p.parent.name != "validate"]
+        )
+        for path in sorted(candidates):
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.strip().startswith("#"):
+                    continue
+                if "uv run" in line:
+                    offenders.append(f"{path.relative_to(PACK_DIR)}:{lineno}: {line.strip()[:120]}")
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
+    def test_zero_mail_or_pr_refs(self):
+        terms = [
+            "mail check --" + "inject",
+            "gc mail " + "send",
+            "open" + "_pr",
+            "ce-pr-" + "resolver",
+            "ce-prev-" + "rev",
+            "ce-swift-" + "rev",
+            "ce-arch-" + "rev",
+            "approve-" + "review",
+        ]
+        pat = re.compile("|".join(re.escape(t) for t in terms))
+        offenders = []
+        for name in ("formulas", "orders", "overlay", "commands", "agents", "assets"):
+            for path in sorted((PACK_DIR / name).rglob("*")):
+                if not path.is_file() or "__pycache__" in path.parts:
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    continue
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    if pat.search(line):
+                        offenders.append(f"{path.relative_to(PACK_DIR)}:{lineno}: {line.strip()[:120]}")
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
+
+class GcOpsUnitTests(unittest.TestCase):
+    """Run gc_ops.py with pure stdlib python3 under minimal conditionPATH()."""
+
+    GC_OPS = OVERLAY_SCRIPTS / "gc_ops.py"
+
+    def run_ops(self, *args: str, stdin: str = "", timeout: int = 30) -> subprocess.CompletedProcess:
+        env = {"HOME": "/tmp", "PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.run(
+            ["python3", str(self.GC_OPS), *args],
+            input=stdin, capture_output=True, text=True, env=env, timeout=timeout,
+        )
+
+    def test_help_and_import_under_minimal_path(self):
+        proc = self.run_ops("--help")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for sub in ("resolve", "validate", "query", "diff-guard", "discover-gates", "receipt", "mint-convoy"):
+            self.assertIn(sub, proc.stdout)
+
+    def test_requirements_resolve_validate_query_and_diff_guard(self):
+        with TempGitRepo() as repo:
+            r = self.run_ops("resolve", "--repo", str(repo.path))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout)["status"], "missing")
+
+            req = (
+                "---\n"
+                "schema: requirements.v1\n"
+                "version: 1\n"
+                "status: active\n"
+                "---\n"
+                "# Requirements\n\n"
+                "```yaml\n"
+                "schema: requirements.v1\n"
+                "version: 1\n"
+                "status: active\n"
+                "components:\n"
+                "  core:\n"
+                "    paths:\n"
+                "      - src/\n"
+                "requirements:\n"
+                "  - id: CORE-001\n"
+                "    component: core\n"
+                "    text: Keep builds deterministic\n"
+                "    verify: make test\n"
+                "```\n"
+            )
+            repo.commit({"docs/REQUIREMENTS.md": req}, "add requirements")
+            val = self.run_ops("validate", "--repo", str(repo.path))
+            self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
+
+            q = self.run_ops("query", "--repo", str(repo.path), "--component", "core")
+            self.assertEqual(q.returncode, 0, q.stderr)
+            self.assertIn("CORE-001", q.stdout)
+
+            base = repo.head()
+            repo.commit({"docs/REQUIREMENTS.md": req + "\nUnauthorized edit\n"}, "mutate req")
+            dg = self.run_ops("diff-guard", "--repo", str(repo.path), "--diff", f"{base}..HEAD")
+            self.assertNotEqual(dg.returncode, 0)
+
+    def test_hygiene_subcommands_run_cleanly(self):
+        with TempGitRepo() as repo:
+            base = repo.head()
+            repo.commit({"src/app.py": "# clean module\ndef run():\n    return 1\n", "docs/guide.md": "# Guide\n\nSee `src/app.py`.\n"}, "add code and doc")
+            for sub in ("provenance", "doc-bloat", "comments", "stale-refs", "commits", "gate"):
+                proc = self.run_ops(sub, "--repo", str(repo.path), "--diff", f"{base}..HEAD")
+                self.assertEqual(proc.returncode, 0, f"{sub}: {proc.stdout}\n{proc.stderr}")
+            aud = self.run_ops("audit", "--repo", str(repo.path), "--summary")
+            self.assertEqual(aud.returncode, 0, aud.stderr)
+
+    def test_discover_gates_language_agnostic_and_uncovered(self):
+        with TempGitRepo() as c_repo:
+            c_repo.commit({"Makefile": "test:\n\t@true\n", "main.c": "int main(){return 0;}\n"}, "c repo")
+            p = self.run_ops("discover-gates", "--repo", str(c_repo.path), "--format", "json")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            data = json.loads(p.stdout)
+            self.assertIn("UNCOVERED", json.dumps(data))
+
+        with TempGitRepo() as rs_repo:
+            rs_repo.commit({"Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n', "src/lib.rs": ""}, "rust repo")
+            p = self.run_ops("discover-gates", "--repo", str(rs_repo.path), "--format", "json")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("cargo", p.stdout)
+
+        with TempGitRepo() as py_repo:
+            py_repo.commit({
+                "pyproject.toml": (
+                    '[project]\nname = "demo"\nversion = "0.1.0"\n'
+                    '[tool.uv]\n[tool.ruff]\n[tool.pytest.ini_options]\n'
+                ),
+                "tests/test_app.py": "def test_ok():\n    assert True\n",
+            }, "py repo")
+            p = self.run_ops("discover-gates", "--repo", str(py_repo.path), "--format", "json")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("uv run", p.stdout)
+
+    def test_select_lanes_review_ledger_prescan_mechanics_claims_verdict_receipt(self):
+        with TempGitRepo() as repo:
+            art = repo.path / "plans" / "x"
+            art.mkdir(parents=True)
+            base = repo.head()
+            repo.commit({"app.py": "def f():\n    return 1\n", "docs/note.md": "# Note\n\nUses `app.py`.\n"}, "feat")
+            head = repo.head()
+
+            sl = self.run_ops("select-lanes", "--repo", str(repo.path), "--diff", f"{base}..HEAD")
+            self.assertEqual(sl.returncode, 0, sl.stderr)
+            self.assertIn("correctness", sl.stdout)
+
+            lane_file = art / "correctness.json"
+            lane_file.write_text(json.dumps({
+                "reviewer": "ce-corr-rev",
+                "verdict": "approve",
+                "findings": [],
+                "residual_risks": [],
+                "testing_gaps": [],
+            }))
+            fm = self.run_ops("findings-mechanics", "--input-dir", str(art))
+            self.assertEqual(fm.returncode, 0, fm.stdout + fm.stderr)
+
+            rl = self.run_ops("review-ledger", "--input-dir", str(art))
+            self.assertEqual(rl.returncode, 0, rl.stdout + rl.stderr)
+
+            dp = self.run_ops("doc-prescan", "--repo", str(repo.path))
+            self.assertEqual(dp.returncode, 0, dp.stderr)
+
+            vdc = self.run_ops("validate-doc-claims", "--repo", str(repo.path), "--files", "docs/note.md")
+            self.assertEqual(vdc.returncode, 0, vdc.stdout + vdc.stderr)
+
+            vfile = art / "generic-verdict.json"
+            vfile.write_text(json.dumps({"verdict": "pass", "status": "approved"}))
+            vv = self.run_ops("validate-verdict", "--path", str(vfile), "--mode", "generic")
+            self.assertEqual(vv.returncode, 0, vv.stdout + vv.stderr)
+
+            rc = self.run_ops(
+                "receipt", "--repo", str(repo.path), "--artifact-root", str(art),
+                "--base-sha", base, "--head-sha", head, "--tier", "standard",
+                "--publish-mode", "ff_local", "--workflow-id", "wf-1",
+            )
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            receipt_md = (art / "receipt.md").read_text()
+            self.assertNotIn("gh pr create", receipt_md)
+
+    def test_mint_convoy_auto_generic_docs_zero_edit_and_protected_req(self):
+        with TempGitRepo() as repo:
+            art = repo.path / "plans" / "m"
+            art.mkdir(parents=True)
+            # 1. Generic custom schema dry-run
+            custom_plan = art / "custom.md"
+            custom_plan.write_text(
+                "---\nitems:\n  - id: T1\n    title: Do work\n    files:\n      - a.txt\n---\n# Custom Plan\n"
+            )
+            p_gen = self.run_ops(
+                "mint-convoy", "--mode", "auto", "--plan", str(custom_plan),
+                "--root", "dr-root", "--dry-run",
+            )
+            self.assertEqual(p_gen.returncode, 0, p_gen.stdout + p_gen.stderr)
+
+            # 2. docs-sweep 0-edit short-circuit
+            zero_plan = art / "zero-docs.md"
+            zero_plan.write_text("---\nschema: docs-sweep.plan.v1\nmode: full\nedit_units: []\n---\n# Empty\n")
+            p_zero = self.run_ops(
+                "mint-convoy", "--mode", "auto", "--plan", str(zero_plan),
+                "--root", "dr-root", "--dry-run",
+            )
+            self.assertEqual(p_zero.returncode, 0, p_zero.stdout + p_zero.stderr)
+
+            # 3. Protected REQUIREMENTS.md rejection
+            bad_plan = art / "bad-docs.md"
+            bad_plan.write_text(
+                "---\nschema: docs-sweep.plan.v1\nmode: full\n"
+                "edit_units:\n  - id: EDIT-01\n    title: Touch req\n    files:\n      - docs/REQUIREMENTS.md\n---\n"
+            )
+            p_bad = self.run_ops(
+                "mint-convoy", "--mode", "auto", "--plan", str(bad_plan),
+                "--root", "dr-root", "--dry-run",
+            )
+            self.assertNotEqual(p_bad.returncode, 0, p_bad.stdout + p_bad.stderr)
+
+
+class GuardHookTests(unittest.TestCase):
+    HOOK = OVERLAY_SCRIPTS / "guard-hook.sh"
+
+    def test_fast_path_allows_unrelated_tool_call_quickly(self):
+        import time
+        payload = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "src/main.py"}})
+        t0 = time.monotonic()
+        proc = subprocess.run(
+            [str(self.HOOK), "pre"], input=payload, capture_output=True, text=True,
+            env={"HOME": "/tmp", "PATH": "/usr/local/bin:/usr/bin:/bin"}, timeout=5,
+        )
+        elapsed_ms = (time.monotonic() - t0) * 1000
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertLess(elapsed_ms, 50, f"guard-hook fast path took {elapsed_ms:.1f}ms")
+
+    def test_pre_tool_use_blocks_direct_requirements_edit(self):
+        with TempGitRepo() as repo:
+            repo.commit({"docs/REQUIREMENTS.md": "# Requirements\n"}, "init req")
+            payload = json.dumps({
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(repo.path / "docs" / "REQUIREMENTS.md")},
+            })
+            proc = subprocess.run(
+                [str(self.HOOK), "pre"], input=payload, capture_output=True, text=True,
+                env={
+                    "HOME": "/tmp", "PATH": "/usr/local/bin:/usr/bin:/bin",
+                    "GC_WORK_DIR": str(repo.path),
+                },
+                timeout=5,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
