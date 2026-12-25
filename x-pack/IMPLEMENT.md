@@ -9,14 +9,14 @@ This guide covers adopting `x-pack` in a Gas City: prerequisites, first-run setu
 - **Rig/test Python tooling:** `uv` for target-repo Python projects and running `tests/run.py`
 - **Container runtime (optional):** rootless Docker with portable `DOCKER_HOST` (e.g. `unix://${XDG_RUNTIME_DIR}/docker.sock`) — never hardcode a UID socket path
 - **Provider:** configured in `city.toml` (for example `builtin:claude` with optional ACP adapter); all 28 `agents/*/agent.toml` roles are provider-, model-, and session-agnostic
-- **Session provider:** `herdr` for persistent interactive sessions (`x.mayor`, `x.rig-owner`), and/or `acp` for ephemeral worker/reviewer seats
+- **Session provider:** `herdr` for persistent interactive sessions (`x.mayor`, `x.rig-owner`, started via `herdr --session <city> server`), and/or `acp` for ephemeral worker/reviewer seats
 - **Linters:** `shellcheck` and `ruff` for full `gc x validate` ([setup](#shell-and-python-linters))
 
 ## `python3` vs `uv` split
 
 Gas City `v1.5.1` `conditionPATH()` strips `uv` from `[steps.check]` subprocess environments. To prevent silent failures:
 
-- **Gas City operations (`python3` stdlib only, zero `uv`, zero `PyYAML`):** `overlay/.gc-scripts/gc_ops.py`, all `overlay/.gc-scripts/checks/*`, hooks (`guard-hook.sh`, `guard-bd-close.sh`), `orders/` scripts, `doctor/` checks, and `commands/*/run.sh` (except `validate` invoking repo linters/tests).
+- **Gas City operations (`python3` stdlib only, zero `uv`, zero `PyYAML`):** `overlay/.gc-scripts/gc_ops.py` (33 subcommands), all `overlay/.gc-scripts/checks/*`, hooks (`guard-hook.sh`, `guard-bd-close.sh`), `orders/` scripts, `doctor/` checks, and `commands/*/run.sh` (except `validate` invoking repo linters/tests).
 - **Target-repo Python work (`uv`-first):** project tests, linters, `gc_ops.py discover-gates` commands emitted for Python rigs, and running `tests/run.py`.
 
 ## First-run setup
@@ -62,7 +62,7 @@ Gas City `v1.5.1` `conditionPATH()` strips `uv` from `[steps.check]` subprocess 
 
 ## Agnostic roles and `city.toml` patches
 
-All 28 `agents/*/agent.toml` files omit `provider`, `model`, `max_active_sessions`, `install_agent_hooks`, and `sleep_after_idle`. Bind runtime preferences in `city.toml`:
+All 28 `agents/*/agent.toml` files omit `provider`, `model`, `max_active_sessions`, `install_agent_hooks`, and `sleep_after_idle`. Split interactive coordinators (`herdr`, `supports_acp = false`) from ephemeral ACP workers/reviewers (`session = "acp"`, `supports_acp = true`) in `city.toml`:
 
 ```toml
 [workspace]
@@ -83,28 +83,43 @@ progress_stall_timeout = "10m"
 handshake_timeout = "60s"
 nudge_busy_timeout = "60s"
 
+# Interactive coordinator provider (herdr)
 [providers.claude]
+base = "builtin:claude"
+supports_acp = false
+
+[providers.claude.option_defaults]
+effort = "medium"
+permission_mode = "unrestricted"
+
+# Ephemeral worker/reviewer provider (ACP)
+[providers.claude-acp]
 base = "builtin:claude"
 supports_acp = true
 acp_command = "<path-to-claude-agent-acp>"
 
-[providers.claude.option_defaults]
+[providers.claude-acp.option_defaults]
 effort = "medium"
-model = "claude-sonnet-5-5"
 permission_mode = "unrestricted"
 
 # Ephemeral worker/reviewer seats on ACP with idle draining
 [[patches.agent]]
 rig = "*"
 name = "x.ce-work"
+provider = "claude-acp"
 session = "acp"
 sleep_after_idle = "5m"
 
 # Persistent coordinator roles stay interactive on Herdr
 [[patches.agent]]
 name = "x.mayor"
-session = "herdr"
 sleep_after_idle = "off"
+```
+
+Start a dedicated Herdr server matching your city session namespace before `gc start`:
+
+```bash
+herdr --session <city> server
 ```
 
 ### Non-`x` import bindings (`binding_prefix`)
@@ -118,9 +133,11 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 
 | Constraint | Workaround / Requirement |
 |---|---|
-| `builtin:claude` sets `SupportsACP: true` with empty `ACPCommand` | Pin `acp_command` explicitly under `[providers.claude]`; verified by `doctor/check-acp-and-ralph`. |
+| `builtin:claude` sets `SupportsACP: true` with empty `ACPCommand` | Set `supports_acp = false` on `[providers.claude]` (Herdr coordinators) and pin `acp_command` on `[providers.claude-acp]`; verified by `doctor/check-acp-and-ralph`. |
 | `acp/conn.go` 1 MiB `bufio.Scanner` cap kills `readLoop` | Set `progress_stall_timeout = "10m"` under `[session]`; keep `repo-map.md` `<40KB` and context bundles `<500KB`. |
-| ACP drops `session/request_permission` and swallows nudge errors | Set `permission_mode = "unrestricted"` under `[providers.claude.option_defaults]` and `[session.acp]` timeouts (`60s`). |
+| ACP drops `session/request_permission` and swallows nudge errors | Set `permission_mode = "unrestricted"` under `[providers.claude-acp.option_defaults]` and `[session.acp]` timeouts (`60s`). |
+| Allowlisted step-check env strips `DOCKER_HOST` and `XDG_RUNTIME_DIR` | `lib-check-helpers.sh` and `docker-cleanup.sh` auto-detect `/run/user/$(id -u)/docker.sock` when `DOCKER_HOST` is unset and the socket exists. |
+| Single-predicate formula `condition` | Multi-step runtime skipping piggybacks on `transition.sh --action skip-on-verdict` with `gc.transition.pre_checks` (for example `compound-build` `tier = "tiny"` using `implement-tiny`). |
 | `skill_integration.go` skips `.claude/skills/` materialization when `session = "acp"` | `doctor/check-materialization` warns (`exit 1`) on missing `.claude/skills/` under ACP; `ce-skill-worker` prompts specify `{{.ConfigDir}}/skills/<skill>/SKILL.md` fallback. |
 | Auto-memory leaks stale state across headless seats | Set `CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"` in both `city.toml` `[workspace.env]` and `overlay/per-provider/claude/.claude/settings.json`. |
 | `PreStart` trust provisioning | `pre-start-trust.sh` matches `claude\|claude-*` and `GC_PROVIDER_KIND`. Set `GC_AUTO_TRUST_PROVIDERS=0` to disable. |
@@ -130,7 +147,9 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 
 - **Direct landing (no PR workflows):** `compound-build`, `docs-sweep`, `research`, and `compound-bugfix` accept `publish_mode = "branch" | "ff_local" | "push"` (default `"ff_local"`). Use `gc x land <branch> --target main [--ff-only|--merge] [--push]` for manual landing.
 - **No mail / no human gates:** Alerts from `notify-mayor-on-stalled-bead` and `notify-mayor-on-workflow-close` use `gc session nudge` directly. Escalations go to `x.mayor` or `x.rig-owner` via bead state and nudges.
-- **Protected `REQUIREMENTS.md`:** `guard-hook.sh` blocks direct edits to `REQUIREMENTS.md` via `PreToolUse` (`exit 2`), and `repo-guard-check.sh` enforces approved SHA matching (`gc_ops.py diff-guard`).
+- **Protected `REQUIREMENTS.md`:** `guard-hook.sh` (`gc_ops.py hook-pre`) enforces a segment-aware Bash guard and commit-message parser to block direct edits to `REQUIREMENTS.md` via `PreToolUse` (`exit 2`); `repo-guard-check.sh` enforces approved SHA matching (`gc_ops.py diff-guard`). Apply approved proposals in one step with `gc_ops.py apply-proposal <proposal.yaml>`.
+- **Formula step-bead close safety:** `guard-bd-close.sh` blocks raw `bd close` without `gc.outcome` on formula step beads (directing callers to `finish-work --outcome pass|fail|skipped`), blocks container/cross-session closes, and unwraps shell wrappers (`sh -c`, `bash -c`, `eval`, `xargs`, `env -S`, `nice`, `sudo`, `$GC`).
+- **Verification & review tooling:** `gc_ops.py discover-gates` locks each category at the highest matching tier (`.gc-verify.toml` > `REQUIREMENTS.md` > docs > `Makefile`/`Justfile` > build manifests > linter/CI configs). `findings-mechanics` accepts `--mode auto|code|plan|generic`, `review-ledger --ledger` persists cross-iteration state with line-shift-tolerant keys, and `review-approved.sh --kind generic` falls back to the root bead verdict when step beads omit it.
 
 ## Dedicated external Dolt server
 
@@ -169,7 +188,18 @@ skip = [
 
 ## Shell and Python linters
 
-Full `gc x validate` runs `shellcheck` and `ruff`. Add them to your city's `pyproject.toml` so `uv run --project <city>` resolves both automatically:
+Full `gc x validate` runs `shellcheck` and `ruff`. Declare both in your city's `pyproject.toml` (no `pyyaml` needed — runtime GC scripts are pure stdlib):
+
+```toml
+[project]
+name = "my-city"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["ruff", "shellcheck-py"]
+
+[tool.uv]
+package = false
+```
 
 ```bash
 uv add ruff shellcheck-py

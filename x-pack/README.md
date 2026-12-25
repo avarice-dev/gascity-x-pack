@@ -34,14 +34,21 @@ To adopt `x-pack` in a city, follow [IMPLEMENT.md](IMPLEMENT.md).
 
 All Gas City operational scripts, formula `[steps.check]` gates, hooks, orders, and doctor checks run **`python3` directly (pure stdlib, zero `PyYAML`, zero `uv`)** because `gc v1.5.1` `conditionPATH()` strips `uv`. Target-repo Python work (project tests, linters, `discover-gates` output for Python rigs, and `tests/run.py`) stays **`uv`-first**.
 
-- **`gc_ops.py`** — 32 pure-stdlib subcommands covering requirements (`resolve`, `validate`, `query`, `diff-guard`, `approve`, `migrate`), hygiene (`provenance`, `doc-bloat`, `comments`, `stale-refs`, `commits`, `gate`, `audit`), language-agnostic verification (`discover-gates`), hooks (`hook-pre`, `hook-post`), review/docs tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `validate-context`, `validate-verdict`, `findings-mechanics`, `validate-doc-claims`, `verify-anchors`), workflow utilities (`classify-tier`/`tier`, `repo-map`, `receipt`, `profile`, `repair`, `rollback`, `mint-convoy`).
-- **`guard-hook.sh`** — POSIX `sh` `PreToolUse`/`PostToolUse` wrapper with a `<5ms` `case` fast-path (zero `python3` spawn on unrelated tool calls).
-- **`checks/lib-check-helpers.sh`** — shared POSIX helpers (`resolve_rig_root()` with `GC_STORE_PATH` fallback, `run_py()`, 4-leg `gmol_ready()`, `batch_skip_beads()`, stderr digest cap, `fail_hard()`).
-- **`checks/review-approved.sh`** — unified fail-closed verdict reducer (`--kind design|implementation|research|generic`) supporting custom step-metadata keys.
-- **`checks/verify-project.sh`** — language-agnostic gate runner consuming `gc_ops.py discover-gates` (`.gc-verify.toml` override, `UNCOVERED` reporting, `--mode item|integration|repro-red|fix-green`).
+- **`gc_ops.py`** — 33 pure-stdlib subcommands covering requirements (`resolve`, `validate`, `query`, `diff-guard`, `approve`, `apply-proposal`, `migrate`), hygiene (`provenance`, `doc-bloat`, `comments`, `stale-refs`, `commits`, `gate`, `audit`), language-agnostic verification (`discover-gates`), hooks (`hook-pre`, `hook-post`), review/docs tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `validate-context`, `validate-verdict`, `findings-mechanics`, `validate-doc-claims`, `verify-anchors`), workflow utilities (`classify-tier`/`tier`, `repo-map`, `receipt`, `profile`, `repair`, `rollback`, `mint-convoy`).
+- **`guard-hook.sh`** — POSIX `sh` `PreToolUse`/`PostToolUse` wrapper with a `<5ms` `case` fast-path (zero `python3` spawn on unrelated tool calls) invoking segment-aware `hook-pre`/`hook-post` (`REQUIREMENTS.md` Bash guard and commit-message parser).
+- **`guard-bd-close.sh`** — POSIX `sh` `PreToolUse` guard enforcing `--reason`, blocking container/cross-session closes and raw `bd close` without `gc.outcome` on formula step beads, and unwrapping shell wrappers (`sh -c`, `bash -c`, `eval`, `xargs`, `env -S`, `nice`, `sudo`, `$GC`).
+- **`checks/lib-check-helpers.sh`** — shared POSIX helpers (`resolve_rig_root()` with depth-aware `.gc-scripts/` handling and `GC_STORE_PATH` fallback, `resolve_anchor_work_dir()`, automatic rootless `DOCKER_HOST` fallback when unset, `run_py()`, 4-leg `gmol_ready()`, `batch_skip_beads()`, stderr digest cap, `fail_hard()`).
+- **`checks/review-approved.sh`** — unified fail-closed verdict reducer (`--kind design|implementation|research|generic`) supporting custom step-metadata keys and root-bead verdict fallback for `generic`.
+- **`checks/verify-project.sh`** — language-agnostic gate runner consuming `gc_ops.py discover-gates` with strict priority locking (`.gc-verify.toml` > `REQUIREMENTS.md` > docs > `Makefile`/`Justfile` > build manifests > linter/CI configs), `UNCOVERED` reporting, `--mode item|integration|repro-red|fix-green`, and `gc.bugfix.artifact_root` support.
 - **`checks/worktree-commit-hygiene.sh`** — clean tree, `HEAD > base_sha`, `gc.work_dir == work_dir`, checkpoints, and `gc_ops.py gate --bundle work`.
 - **`checks/repo-guard-check.sh`** — thin `[steps.check]` wrapper for `gc_ops.py diff-guard` / `gate` (`EX_TEMPFAIL = 75`).
-- **`checks/transition.sh`** — idempotent piggyback transition runner (`--action mint-convoy|close-anchor|integrate|setup-review|teardown`, supporting `gc.transition.pre_checks`).
+- **`checks/transition.sh`** — idempotent piggyback transition runner (`--action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown`, supporting `gc.transition.pre_checks`).
+
+Key operational behaviors:
+- `compound-build` supports `tier = "tiny"` via a dedicated `implement-tiny` leaf step and `prepare` `skip-on-verdict` short-circuiting.
+- `gc_ops.py findings-mechanics` accepts `--mode auto|code|plan|generic`; `review-ledger --ledger` persists cross-iteration state with line-shift-tolerant finding keys (`sha256(reviewer|loc|normalized_title)[:16]`).
+- `gc_ops.py apply-proposal` validates, merges/appends, and stamps `approved_sha256` in `REQUIREMENTS.md` in one step.
+- `docker-cleanup.sh` falls back to `/run/user/$(id -u)/docker.sock` when `DOCKER_HOST` and `XDG_RUNTIME_DIR` are unset.
 
 ### CLI Commands (`gc x <command>`)
 
