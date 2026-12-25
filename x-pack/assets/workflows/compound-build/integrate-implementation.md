@@ -1,44 +1,30 @@
-Assemble all implementation commits in dependency order into a dedicated integration worktree and run combined verification.
+Assemble all implementation commits in dependency order into a dedicated integration worktree and run combined language-agnostic verification + hygiene/REQUIREMENTS guards. Never modify the launcher checkout directly.
 
-This stage is mandatory before summarization, code review, and publication. Never modify the launcher checkout directly.
-
-1. Read workflow root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump`:
-   - `ROOT_ID="$("${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" root-id)"`
-   - `ARTIFACT_ROOT` (`gc.var.artifact_root` or `gc.build.artifact_root`)
-   - `BASE_SHA` (`gc.build.base_sha`), `gc.var.drain_policy`, and
-     `gc.build.implementation_convoy_id`. Require the frozen base from prepare.
-2. Collect the passing, closed source anchors from the implementation convoy
-   in the drain manifest order. For each, require the recorded `work_dir`,
-   `gc.implementation.base_sha`, and `gc.implementation.head_sha`. Verify
-   that each worktree belongs to this repository, is clean, and that the
-   recorded base is an ancestor of the recorded head. An empty range requires
-   an explicitly recorded, verified no-op.
-3. Assemble or verify the integration branch for the drain policy:
-   - **Separate:** Create `compound-build/$ROOT_ID` in a dedicated worktree
-     (`INT_WT="$(pwd)/worktrees/compound-build-$ROOT_ID"`) at `BASE_SHA`.
-     Verify each item worktree still points to its recorded head and its
-     base matches the frozen build base. Cherry-pick each nonempty
-     `<item-base>..<item-head>` range in drain order. If reusing an existing
-     integration worktree, verify its repository and branch and reconcile
-     previously applied commits before continuing. Resolve cherry-pick
-     conflicts and verify the result, or close the step with a failed outcome.
-   - **Same-session:** Use `gc.build.shared_worktree` as `INT_WT` and
-     `gc.build.shared_branch` as `BRANCH`. Verify the branch and confirm
-     that all anchors refer to this worktree. Walk the ranges in order:
-     the first item base must equal `BASE_SHA`, each next base must equal
-     the previous head, and the final head must equal the worktree HEAD.
-     The item commits are already integrated on this branch.
-4. Run combined verification inside `$INT_WT`:
-   - Follow the rig's `AGENTS.md` and `docker-tools` policy to run the combined build, lint, and test suite against the integrated tree.
-   - If combined verification fails, fix integration-level regressions in `$INT_WT` and commit the integration fix, or fail closed with `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome fail "<verification failure>"` if unfixable.
-   - Confirm `$INT_WT` has a clean working tree (`git -C "$INT_WT" status --porcelain` is empty).
-5. Capture the immutable integration SHA and write evidence artifacts:
+1. Read workflow root metadata via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && "$S/workflow-meta" dump`:
+   - `ROOT_ID="$("$S/workflow-meta" root-id)"`
+   - `LAUNCHER_ROOT` (`gc.work_dir` — fail closed if missing or not a git checkout; **never** use `$(pwd)`!)
+   - `ARTIFACT_ROOT`, `BASE_SHA` (`gc.build.base_sha`), `gc.var.drain_policy`, `gc.build.implementation_convoy_id`.
+2. Collect passing, closed source anchors in drain manifest order. Require each anchor's `work_dir` (matching `gc.work_dir` when set), `gc.implementation.base_sha`, and `gc.implementation.head_sha`. Verify clean worktrees and ancestry.
+3. Assemble or verify the integration branch (`BRANCH="compound-build/$ROOT_ID"`):
+   - **Separate:** `INT_WT="$LAUNCHER_ROOT/worktrees/compound-build-$ROOT_ID"`. Create at `BASE_SHA` if missing and cherry-pick each non-empty `<item-base>..<item-head>` range in drain order. On retry, verify repo, branch, and already-applied commits before continuing.
+   - **Same-session:** Use `gc.build.shared_worktree` as `INT_WT` and `gc.build.shared_branch` as `BRANCH`; verify ordered contiguous commit ranges ending at `HEAD`.
+4. Run combined verification and hygiene guards inside `$INT_WT` (**never** skip quality gates by language; record `UNCOVERED` gaps explicitly):
+   ```bash
+   "$S/checks/verify-project.sh" --mode integration --repo "$INT_WT" --artifact-root "$ARTIFACT_ROOT" &&
+   "$S/checks/worktree-commit-hygiene.sh" --repo "$INT_WT" --base-sha "$BASE_SHA" --checkpoint --artifact-root "$ARTIFACT_ROOT" &&
+   "$S/checks/repo-guard-check.sh" --mode gate --bundle integration --repo "$INT_WT" --base-sha "$BASE_SHA" --artifact-root "$ARTIFACT_ROOT"
+   ```
+   - If verification fails, fix integration regressions in `$INT_WT`, commit cleanly, and re-run. If unfixable, close with `"$S/finish-work" --outcome fail "<reason>"`.
+   - If `repo-guard-check.sh` detects an unapproved `REQUIREMENTS.md` mutation, STOP — never edit `REQUIREMENTS.md`; close with `--outcome fail --meta gc.failure_class=hard`.
+5. Capture immutable SHA and evidence:
    - `INTEGRATION_SHA="$(git -C "$INT_WT" rev-parse HEAD)"`
    - `git -C "$INT_WT" diff "$BASE_SHA..$INTEGRATION_SHA" > "$ARTIFACT_ROOT/integration.diff"`
-   - Write `"$ARTIFACT_ROOT/integration-verification.md"` recording `base_sha`, `integration_branch`, `integration_worktree`, `integration_sha`, integrated source anchors and commit SHAs in order, combined verification commands, and observed pass/fail outputs.
-6. Persist the immutable integration metadata on the workflow root bead:
+   - Write `"$ARTIFACT_ROOT/integration-verification.md"` (SHAs, branch, worktree, gates executed, pass/fail output, any `UNCOVERED` categories).
+6. Persist metadata on workflow root (dual-writing `work_dir` = `gc.work_dir` = `$LAUNCHER_ROOT`):
    ```bash
-   "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set \
+   "$S/workflow-meta" set \
+     "work_dir=$LAUNCHER_ROOT" \
+     "gc.work_dir=$LAUNCHER_ROOT" \
      "gc.build.base_sha=$BASE_SHA" \
      "gc.build.integration_branch=$BRANCH" \
      "gc.build.integration_worktree=$INT_WT" \
@@ -47,5 +33,6 @@ This stage is mandatory before summarization, code review, and publication. Neve
      "gc.build.integration_verified_sha=$INTEGRATION_SHA" \
      "gc.build.integration_verification_path=$ARTIFACT_ROOT/integration-verification.md"
    ```
-7. Close this step via:
-   `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "Integrated implementation commits onto $BRANCH at $INTEGRATION_SHA with combined verification passing"`
+7. Close via `"$S/finish-work" --outcome pass "Integrated onto $BRANCH at $INTEGRATION_SHA with combined gates passing"`.
+
+Note: `[steps.check]` runs `repo-guard-check.sh` (`gc.guard.mode = "diff-guard"`, `max_attempts = 1`) to hard-halt on any unapproved `REQUIREMENTS.md` mutation.

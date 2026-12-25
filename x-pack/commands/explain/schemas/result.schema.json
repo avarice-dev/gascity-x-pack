@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gc <binding> explain result",
+  "type": "object",
+  "required": ["ok", "id", "status"],
+  "properties": {
+    "ok": {"type": "boolean"},
+    "id": {"type": "string"},
+    "title": {"type": "string"},
+    "status": {"type": "string"},
+    "outcome": {"type": "string"},
+    "failure_class": {"type": "string"},
+    "formula": {"type": "string"},
+    "kind": {"type": "string"},
+    "work_dir": {"type": "string"},
+    "artifact_root": {"type": "string"},
+    "metadata": {"type": "object"}
+  }
+}

@@ -7,8 +7,8 @@
 description = "Probe external Dolt server health, per-DB bead counts, and endpoint parity"
 scope = "city"
 trigger = "cooldown"
-interval = "5m"
+interval = "15m"
 timeout = "120s"
 no_work_gate = true
-reserved_dispatch = true
+reserved_dispatch = false
 exec = '"$PACK_DIR/assets/scripts/external-dolt-health.sh"'

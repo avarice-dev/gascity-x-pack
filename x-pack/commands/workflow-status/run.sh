@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
 done
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" uv run --no-project python - "$CITY_DIR" "$RIG_FILTER" "$ROOT_ID" "$JSON_MODE" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" "$RIG_FILTER" "$ROOT_ID" "$JSON_MODE" <<'PY' || rc=$?
 import json
 import os
 import subprocess

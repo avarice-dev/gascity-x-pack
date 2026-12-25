@@ -27,7 +27,7 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 | `<pack>/commands/<name>/` | Pack CLI commands (`gc <binding> --help`) | `command.toml` + `help.md` + executable `run.sh` supporting `--help`, `--json`, exit `0`/`1`/`2`. |
 | `<pack>/doctor/<name>/` | Custom `gc doctor` checks | `doctor.toml` + executable `run.sh` with exit `0`=PASS, `1`=WARN, `2`=FAIL (line 1 summary, line 2 hint). |
 | `<pack>/template-fragments/` | Reusable Go prompt fragments | Invoked via `{{ template "<name>" . }}`; verify rendering with `gc prime --strict <agent>`. |
-| `<pack>/skills/` | Pack-projected skills | Materialized natively by `gc` into `.claude/skills/` on supervisor ticks and worktree `PreStart`. Do not manually symlink skills into rigs. |
+| `<pack>/skills/` | Pack-projected skills | Materialized natively by `gc` into `.claude/skills/` for non-ACP Claude sessions on supervisor ticks and worktree `PreStart` *(skipped by `v1.5.1` when `session = "acp"` — keep `{{.ConfigDir}}/skills/<skill>/SKILL.md` fallbacks in prompts)*. Do not manually symlink skills into rigs. |
 
 ### Non-Negotiable Invariants
 - **External Dolt (`NativeDoltStore`):** Inspect live host, port, data dir, and health via `gc <binding> dolt-status --json` and `city.toml` `[dolt]`. Rigs inherit `[dolt]` from `city.toml`.
@@ -90,7 +90,8 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 ### E. Editing Hook Overlays (`<pack>/overlay/per-provider/`)
 1. Edit source overlays only (never manually `cp` them into `city/` or rigs — `gc` stages and JSON-merges `per-provider/<provider>/` natively on session start/reconcile):
    - Claude: `<pack>/overlay/per-provider/claude/.claude/settings.json` (must use `gc prime --hook --hook-format claude`).
-   - Hook scripts live under `<pack>/overlay/.gc-scripts/` and are invoked via `"${GC_DIR:-.}/.gc-scripts/<script>"` (since `$GC_PACK_DIR` is not exported into agent sessions).
+   - Hook scripts live under `<pack>/overlay/.gc-scripts/` and are invoked via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/<script>"` (since `$GC_PACK_DIR` is not exported into agent sessions and `GC_DIR` may be a worktree).
+   - Operational scripts/hooks/checks run pure `python3` stdlib (zero `uv`, zero `PyYAML`). Target-repo Python projects remain `uv`-first.
 2. Verify:
    ```bash
    gc <binding> validate --fast
@@ -100,10 +101,13 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 ## 3. Troubleshooting Decision Tree
 
 - **Workflow seems stuck or silent:**
-  1. `gc <binding> workflow-status` (identifies active vs ready steps, missing sessions, open human mail/gates).
-  2. `gc session list --state all --json` & `gc <binding> herdr-recover` (checks for stalled Herdr startup prompts or orphaned markers).
-  3. `gc mail inbox` (checks for unanswered human approval gates or escalations).
-  4. `gc <binding> workflow-cleanup` (dry-run first to inspect orphaned convoys, stale `gc.routed_to`, or closed-bead worktrees).
+  1. `gc <binding> workflow-status` and `gc <binding> explain <root-id>` (identifies active vs ready steps, failure class, and artifact paths).
+  2. `gc session list --state all --json` & `gc <binding> herdr-recover` (checks for stalled coordinator prompts or orphaned Herdr markers; ACP workers exit `herdr-enter-recovery` immediately).
+  3. **Review-loop exhaustion (max 4 attempts):** Inspect `{artifact_root}/{plan,code}-review/iter-<N>/` and `findings-ledger.json`. Do not blindly raise `max_attempts` — resolve the blocking finding or scope conflict, or escalate to Mayor / Rig Owner via `gc session nudge`.
+  4. **ACP stall / `readLoop` cap:** Check `[session] progress_stall_timeout` and `[session.acp]` (`handshake_timeout`, `nudge_busy_timeout`) in `city.toml`, confirm `repo-map.md` `<40 KB`, and run `gc session restart <session-id>`.
+  5. `gc <binding> workflow-cleanup` (dry-run first to inspect orphaned convoys, stale `gc.routed_to`, or closed-bead worktrees).
+- **Opt-in repo verification (`tools/rig-check`):**
+  - Repositories may provide an executable `tools/rig-check --fast|--full|--audit` for language-agnostic project verification. `gc <binding> rig-audit` detects its presence automatically.
 - **Beads / Dolt errors or slow queries:**
   1. `gc <binding> dolt-status` (checks SQL latency, DB counts, disk usage, endpoint parity).
   2. `gc status --json | jq .beads` (confirm `NativeDoltStore`).
@@ -112,7 +116,7 @@ In commands below, `<binding>` denotes the import binding under which this pack 
   1. `gc order check`
   2. `gc order history <order-name>`
   3. `gc order show <order-name>`
-- **Rig issues (broken symlinks, missing instructions, Docker down, worktree clutter):**
+- **Rig issues (broken symlinks, missing instructions, Docker down, worktree clutter, nested `rigs/rigs/`):**
   1. `gc <binding> rig-audit`
   2. `gc doctor --verbose`
 - **Before committing city changes:**

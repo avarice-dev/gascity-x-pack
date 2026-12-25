@@ -5,7 +5,7 @@ CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
 export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CITY_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 python3 - "$CITY_DIR" <<'PY' || rc=$?
 import os
 import re
 import stat
@@ -103,12 +103,19 @@ for tgt in scan_targets:
                         fails.append(f"hardcoded home path ({hm.group(1)}) in {rel}:{lineno}")
                         break
 
-# Check CLAUDE_CONFIG_DIR/settings.json (mode 0600) only for providers configured in city.toml
+# Check CLAUDE_CONFIG_DIR/settings.json (mode 0600) and portable path warnings in city.toml
+docker_uid_re = re.compile(r"/run/user/[0-9]+/docker\.sock")
 checked_cfgs = []
 city_toml = city_dir / "city.toml"
 if city_toml.is_file():
     try:
-        ct = tomllib.loads(city_toml.read_text(encoding="utf-8"))
+        ct_raw = city_toml.read_text(encoding="utf-8")
+        for lineno, line in enumerate(ct_raw.splitlines(), 1):
+            if docker_uid_re.search(line):
+                warns.append(f"city.toml:{lineno}: UID-hardcoded DOCKER_HOST socket")
+            elif home_path_re.search(line) and not line.lstrip().startswith("#"):
+                warns.append(f"city.toml:{lineno}: hardcoded host-specific home path")
+        ct = tomllib.loads(ct_raw)
         for pname, pcfg in (ct.get("providers") or {}).items():
             if not isinstance(pcfg, dict):
                 continue
@@ -132,8 +139,8 @@ if fails:
     sys.exit(2)
 
 if warns:
-    print(f"Secrets/paths check warned ({len(warns)} unreadable file(s)): " + "; ".join(warns[:3]))
-    print("Verify file permissions so doctor can scan all pack and city files.")
+    print(f"Secrets/paths check warned ({len(warns)} warning(s)): " + "; ".join(warns[:3]))
+    print("Verify file permissions and avoid hardcoded host-specific paths or UID sockets in city config.")
     sys.exit(10)
 
 cfg_note = f"; {len(checked_cfgs)} provider settings.json checked (0600)" if checked_cfgs else ""

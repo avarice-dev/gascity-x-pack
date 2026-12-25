@@ -41,10 +41,11 @@ while [ $# -gt 0 ]; do
 done
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" uv run --no-project python - "$CITY_DIR" "$RIG_FILTER" "$JSON_MODE" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" "$RIG_FILTER" "$JSON_MODE" <<'PY' || rc=$?
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -202,6 +203,9 @@ for rname in all_names:
     rpath = rig_path(rname)
     prefix = city_rigs.get(rname, {}).get("prefix") or route_prefix(rname)
 
+    hygiene_summary = None
+    rig_check = False
+
     if not rpath or not rpath.is_dir():
         issues.append(f"rig path missing on disk: {rpath_str}")
     else:
@@ -241,6 +245,72 @@ for rname in all_names:
         if broken:
             issues.append(f"broken symlinks: {', '.join(broken[:5])}")
 
+        # Nested <RIGS_DIR>/rigs/ and recursive .gc/worktrees/*/.gc/worktrees/
+        if (rpath.parent / "rigs").is_dir() and rpath.parent.name == "rigs":
+            issues.append(f"nested rigs directory detected: {rpath.parent / 'rigs'}")
+        wt_root = rpath / ".gc" / "worktrees"
+        if wt_root.is_dir():
+            for child in wt_root.iterdir():
+                if child.is_dir() and (child / ".gc" / "worktrees").is_dir():
+                    issues.append(f"recursive worktree directory: {child / '.gc' / 'worktrees'}")
+
+        # Unmerged workflow branches (derived dynamically from pack formulas + gc/*)
+        if (rpath / ".git").exists():
+            wf_prefixes = {"gc/"}
+            fdir = pack_dir / "formulas"
+            if fdir.is_dir():
+                for fp in fdir.glob("*.toml"):
+                    wf_prefixes.add(fp.stem.removesuffix(".formula") + "/")
+            default_branch = city_rigs.get(rname, {}).get("default_branch") or "main"
+            br_proc = subprocess.run(
+                ["git", "-C", str(rpath), "branch", "--no-merged", default_branch, "--format=%(refname:short)"],
+                text=True, capture_output=True, check=False, timeout=15,
+            )
+            if br_proc.returncode == 0:
+                unmerged = [
+                    b.strip() for b in br_proc.stdout.splitlines()
+                    if any(b.strip().startswith(pfx) for pfx in wf_prefixes)
+                ]
+                if unmerged:
+                    issues.append(f"unmerged workflow branches ({len(unmerged)}): {', '.join(unmerged[:5])}")
+
+        # gc_ops.py audit --summary and doc-prescan integration
+        gc_ops = pack_dir / "overlay" / ".gc-scripts" / "gc_ops.py"
+        if not gc_ops.is_file():
+            gc_ops = rpath / ".gc-scripts" / "gc_ops.py"
+        hygiene_summary = None
+        if gc_ops.is_file():
+            ap = subprocess.run(
+                ["python3", str(gc_ops), "audit", "--summary", "--repo", str(rpath)],
+                text=True, capture_output=True, check=False, timeout=30,
+            )
+            if ap.returncode == 0 and ap.stdout.strip():
+                hygiene_summary = ap.stdout.strip().splitlines()[0]
+            dp = subprocess.run(
+                ["python3", str(gc_ops), "doc-prescan", "--repo", str(rpath)],
+                text=True, capture_output=True, check=False, timeout=30,
+            )
+            if dp.returncode == 0 and dp.stdout.strip():
+                try:
+                    dp_data = json.loads(dp.stdout)
+                    if isinstance(dp_data, dict) and dp_data.get("error_count", 0):
+                        issues.append(f"doc-prescan reported {dp_data['error_count']} error(s)")
+                except json.JSONDecodeError:
+                    pass
+
+        # Opt-in tools/rig-check detection
+        rig_check = (rpath / "tools" / "rig-check").is_file()
+
+        # Check .gc/settings.json hook-format parity if present
+        gc_settings = rpath / ".gc" / "settings.json"
+        if gc_settings.is_file():
+            try:
+                gs_text = gc_settings.read_text(encoding="utf-8", errors="ignore")
+                if "--hook-format codex" in gs_text and c.get("workspace", {}).get("provider", "claude").startswith("claude"):
+                    issues.append(".gc/settings.json contains '--hook-format codex' on a Claude workspace")
+            except OSError:
+                pass
+
     if issues:
         drift = True
     results.append({
@@ -249,6 +319,8 @@ for rname in all_names:
         "prefix": prefix,
         "ok": len(issues) == 0,
         "issues": issues,
+        "hygiene_summary": hygiene_summary,
+        "has_rig_check": rig_check,
     })
 
 if json_mode:

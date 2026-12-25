@@ -38,6 +38,15 @@ Per [formula-spec-v2.md §4](upstream/docs/reference/specs/formula-spec-v2.md#4-
 - **`[steps.gate]` `type` vocabulary & materialization**: Any string is accepted for `gate.type`, and `stepToBead` drops `Gate` fields during materialization (never setting `.await_type == "human"` on the resulting bead, so the bundled human-gate notifier does not fire). `[steps.gate]` still creates a real `blocks` edge — only use it when you supply a verified closure path (manual closure or an external watcher).
 - **`vars.<name>.type` (`string`/`int`/`bool`)**: Parsed on `VarDef`, but never enforced (only `required`, `enum`, and `pattern` are checked).
 
+### Normative Formulas v2 Rules (Ralph, Failure Class, Teardown & Continuation)
+
+- **Ralph containers (`KindRalph`):** Do not set `gc.run_target` or `description_file` on Ralph container steps — the engine ignores both. Set `gc.run_target` on inner leaf steps only.
+- **`validateDrain` separation:** A single step cannot declare both `check` and `drain`. Put shared-worktree setup in a preceding leaf step before `[steps.drain]`.
+- **Fail-closed hard stops (`gc.failure_class = "hard"`):** Use exit code `75` (`EX_TEMPFAIL`) for transient infrastructure retries; stamp `gc.outcome=fail` + `gc.failure_class=hard` (and `max_attempts = 1` on mechanical invariant guards) to halt Ralph immediately without burning retry budget.
+- **Post-settlement teardown:** Mark cleanup steps with `gc.scope_role = "teardown"` and `gc.kind = "cleanup"` so they execute after workflow settlement.
+- **Continuation groups:** Never share `gc.continuation_group` across `separate`-drain items, because ACP pins `cmd.Dir` / `cwd` for process lifetime.
+- **Compile-time conditions:** `condition = "{{...}}"` is evaluated only at compile time. Runtime skips must piggyback inside `[steps.check]` using `gc bd close --force` with `gc.outcome=pass` and a `hold:mayor` `trap`.
+
 ## Orders (discovery, triggers, and scope)
 
 Orders live in `orders/` (flat or per-order subdirectories) inside a city or pack and are either **formula orders** (dispatching a formula) or **exec orders** (running a shell script/command). Trigger fields (`gate`, `interval`, `schedule`, `event`, etc.) determine when the order fires; same-name orders in higher-precedence layers override lower ones. Keep the order's **target scope** (`GC_STORE_SCOPE`, `GC_RIG`, `GC_STORE_ROOT`) distinct from the declaring pack's **asset directory** (`PACK_DIR` / `GC_PACK_DIR`). Formula orders append their own discovery layer at highest priority, so a plain `gc formula show` can preview a different same-named recipe than the one the order actually dispatches.

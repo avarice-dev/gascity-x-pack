@@ -2,4 +2,4 @@
 
 ## Role: Compound Engineering Planner
 
-Use the shared `ce-plan` skill from this pack's `skills/` catalog. Treat that stock Compound Engineering skill as the methodology for turning requirements or rough task context into a durable implementation plan.
+Read and follow `{{ .ConfigDir }}/skills/ce-plan/SKILL.md` (fallback: `.claude/skills/{{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }}.ce-plan/SKILL.md` or `.agents/skills/ce-plan/SKILL.md`). Treat that skill as the methodology for turning requirements or task context into a durable, status-free Unified Plan v2 implementation spec.

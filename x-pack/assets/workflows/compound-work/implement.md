@@ -1,27 +1,9 @@
 Implement this Compound Engineering item with {{binding_prefix}}{{implementation_target}}.
 
-Read `work_dir` from the source anchor, validate that it is an absolute existing
-git worktree, set `WORKTREE` to that path, and `cd "$WORKTREE"` before reading
-or editing source files. If `work_dir` is missing, invalid, or points at the
-launcher checkout, fail before editing. `gc.work_dir` is the launcher rig root,
-not the implementation worktree; do not edit, test, or commit in the launcher
-checkout.
-
-Use the installed ce-work guidance as the implementation prompt for this Gas
-City lane. Implement only the owned source anchor boundary, run focused
-verification from inside the worktree, then make a focused commit in the
-worktree (`git add` the changed files and `git commit`). The inherited
-`close-source-anchor` step fails closed when the worktree has no implementation
-commit, so uncommitted edits are a failed implementation, not a pass. Resolve the artifact root (`{{artifact_root}}` if non-empty, else `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" get gc.build.artifact_root` / `gc.var.artifact_root`, or `"${GC_RIG_ROOT:-${GC_DIR}}/plans/build"`). If the resolved path is relative, anchor it to `"${GC_RIG_ROOT:-${GC_DIR}}"` (never to `$WORKTREE`) before writing an implementation summary to `<artifact-root>/task-<source-anchor-id>-summary.md`. Record the absolute summary
-path on the workflow root bead via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set "gc.implementation.summary_path=<abs-path>"`
-(required by `build-artifact-valid.sh`), on this implement step (`--meta gc.implementation.summary_path=<abs-path>`),
-and on the source anchor alongside the focused commit hash, changed files, and
-verification result.
-
-Close this step via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass --meta "gc.implementation.summary_path=<abs-path>" "<summary>"`
-only after the work is implemented, verified, and committed.
-
-Do not invoke provider-native subagents. Leave the source anchor open for the
-close-source-anchor step.
-
-Artifact validation: this step is gated by `.gc-scripts/checks/build-artifact-valid.sh`, which validates the summary recorded at `gc.implementation.summary_path` (fallbacks `gc.build.implementation_summary_path`, then `gc.var.summary_path`) against schema `gc.build.implementation-summary.v1`. On repair attempts (`gc.attempt` greater than 1), read the validator errors from `gc.attempt_log` on the validation loop control bead (the dependent of this step bead) and repair the summary in place instead of rewriting it. Two bounded repair attempts follow the first failure; exhausting them closes this stage with `gc.outcome=fail` and machine-readable validation errors that block downstream stages. Never ask questions in headless mode; record unresolved ambiguity inside the summary.
+1. Read `gc.work_dir` (verify it equals `work_dir`) from the source anchor; validate it is an absolute existing git worktree (NOT the launcher checkout), and `cd "$WORKTREE"` before reading or editing source files.
+2. **Precedence & traceability:** Respect canonical `REQUIREMENTS.md` (never edit it without approval; write `plans/requirements-proposals/<slug>.yaml` and fail hard on Rank-1 conflict). Keep `REQ-*`, `TASK-*`, `plans/`, bead, and workflow IDs strictly inside `{artifact_root}/` — never in tracked code, comments, tests, or commit messages.
+3. **Quality gates (C6):** Run repo-discovered format/lint/typecheck/test/coverage gates via `python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/gc_ops.py" discover-gates --repo "$WORKTREE"` (`uv run` for Python repos). **NEVER** skip quality gates by claiming a language exception; list any `UNCOVERED` category explicitly in the summary.
+4. Commit your minimal changes inside `$WORKTREE` (`git status --porcelain` clean) and write `<artifact_root>/task-<source-anchor-id>-summary.md` (`gc.build.implementation-summary.v1`, anchored to `${GC_RIG_ROOT:-${GC_DIR}}` — never `$WORKTREE`). Record `gc.implementation.summary_path`, `gc.implementation.head_sha`, `commit_sha`, changed files, and verification results on the source anchor and workflow root.
+5. **Retry idempotency:** On `gc.attempt > 1`, read `gc.attempt_log` and handle both JSON array and object responses when reading bead JSON (`if type == "array" then .[0] else . end`). Repair in place instead of rewriting valid commits.
+6. Leave the source anchor open — this step's check (`transition.sh` with `gc.transition.pre_checks = "build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh"` and `gc.transition.action = "close-anchor"`) validates all four gates and closes the anchor automatically.
+7. Close via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass --meta "gc.implementation.summary_path=<abs-path>" "<summary>"`. Do not invoke provider-native subagents.

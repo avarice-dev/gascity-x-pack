@@ -2,13 +2,13 @@
 # Pre-start hook: pre-trust GC_DIR for Claude Code so unattended agents do not
 # stall on workspace trust dialogs in new rigs or worktrees.
 #
-# Every entry is keyed strictly to GC_DIR and only runs when GC_PROVIDER=claude.
+# Every entry is keyed strictly to GC_DIR and only runs for Claude providers.
 # Set GC_AUTO_TRUST_PROVIDERS=0 (e.g. in city.toml [workspace.env]) to opt out.
 set -eu
 
 [ "${GC_AUTO_TRUST_PROVIDERS:-1}" != "0" ] || exit 0
-case "${GC_PROVIDER:-}" in
-  claude) ;;
+case "${GC_PROVIDER:-}:${GC_PROVIDER_KIND:-}" in
+  claude:*|claude-*:*|*:claude|*:claude-*) ;;
   *) exit 0 ;;
 esac
 

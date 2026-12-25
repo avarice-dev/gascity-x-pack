@@ -11,6 +11,6 @@ description = "Nudge every rig-owner to survey its rig and refresh rollups + sta
 scope = "city"
 trigger = "cooldown"
 interval = "3h"
-timeout = "60s"
+timeout = "120s"
 no_work_gate = true
 exec = '"$PACK_DIR/assets/scripts/rig-owner-triage.sh"'

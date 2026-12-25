@@ -1,0 +1,2 @@
+description = "Explain workflow root bead state, metadata, active/failed steps, and artifact paths"
+run = "run.sh"

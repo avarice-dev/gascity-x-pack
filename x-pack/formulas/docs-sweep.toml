@@ -1,29 +1,28 @@
 description = """
 Repository-wide or scoped documentation sweep workflow.
 
-Audits repository documentation against the codebase and the `repo-docs` skill
-house style, plans focused edit batches of at most 1-2 doc files per worker,
-applies each batch in an isolated worker session and git worktree, integrates
-the commits onto a review branch, runs parallel adversarial
-fact-checking and loss/style checking, synthesizes findings, fixes blocking
-issues, and optionally pushes the sweep branch when `push=true`.
+Runs deterministic `doc-prescan` + `stale-refs --full`, audits docs against
+`repo-docs` house style, piggybacks `mint-convoy` (with `edit_count == 0`
+short-circuit), applies 1-2 file isolated worker edits, integrates commits onto
+a sweep branch, runs a bounded 3-attempt Ralph review/fix loop with
+`repo-guard-check.sh`, publishes per `publish_mode`, and performs
+post-settlement teardown.
 """
 formula = "docs-sweep"
-version = 2
-target_required = true
 
 [requires]
 formula_compiler = ">=2.0.0"
 
 [catalog]
 name = "docs-sweep"
-description = "Audit, simplify, fact-check, and refine repository docs in isolated 1-2 file worker batches following the repo-docs skill."
+description = "Audit, simplify, fact-check, and refine repository docs in isolated 1-2 file worker batches following repo-docs."
 
 [vars]
 
 [vars.binding_prefix]
 description = "Import binding prefix, including the trailing dot."
 default = "x."
+
 [vars.scope]
 description = "Space-separated paths or globs to sweep, or 'all' for all canonical docs (excluding docs/archive/ and plans/)."
 default = "all"
@@ -34,11 +33,11 @@ default = "full"
 enum = ["full", "fact-check", "simplify"]
 
 [vars.artifact_root]
-description = "Directory for sweep working artifacts (inventory, plan, reviews, diffs). Defaults to plans/docs-sweep-<root-bead-id>."
+description = "Directory for sweep working artifacts. Defaults to <rig-root>/plans/docs-sweep-<root-bead-id>."
 default = ""
 
 [vars.include_archive]
-description = "Set true only if docs/archive/ should be swept (default false: archive is treated as immutable historical record)."
+description = "Set true only if docs/archive/ should be swept (default false)."
 default = "false"
 enum = ["true", "false"]
 
@@ -46,22 +45,22 @@ enum = ["true", "false"]
 description = "Worker role for applying each 1-2 doc edit bead (base name; binding prefix applied automatically)."
 default = "ce-work"
 
-[vars.push]
-description = "Set true to automatically push the docs-sweep branch to origin after verification passes."
-default = "false"
-enum = ["true", "false"]
+[vars.publish_mode]
+description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+default = "ff_local"
+enum = ["branch", "ff_local", "push"]
 
 [[steps]]
 id = "prepare"
-title = "Inventory repository docs and baseline"
+title = "Inventory docs, run doc-prescan and stale-refs"
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/docs-sweep/prepare.md"
 
 [[steps]]
 id = "audit-and-plan"
-title = "Audit docs against repo-docs skill and plan 1-2 file batches"
+title = "Audit docs, plan 1-2 file batches, and mint edit convoy"
 needs = ["prepare"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.docs_sweep.schema" = "docs-sweep.plan.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.plan_path" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.docs_sweep.schema" = "docs-sweep.plan.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.plan_path", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "docs-sweep", "gc.transition.pre_checks" = "docs-sweep-check.sh" }
 description_file = "../assets/workflows/docs-sweep/audit-and-plan.md"
 
 [steps.check]
@@ -69,20 +68,13 @@ max_attempts = 3
 
 [steps.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/docs-sweep-check.sh"
+path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"
-
-[[steps]]
-id = "decompose-edits"
-title = "Create edit convoy (max 1-2 doc files per bead)"
-needs = ["audit-and-plan"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
-description_file = "../assets/workflows/docs-sweep/decompose-edits.md"
 
 [[steps]]
 id = "apply-edits"
 title = "Apply doc edits in isolated 1-2 file worker sessions"
-needs = ["decompose-edits"]
+needs = ["audit-and-plan"]
 description_file = "../assets/workflows/docs-sweep/apply-edits.md"
 
 [steps.drain]
@@ -98,60 +90,87 @@ metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/docs-sweep/integrate-edits.md"
 
 [[steps]]
-id = "fact-check"
-title = "Diff-scoped doc fact-check and link/fence verification"
+id = "review-loop"
+title = "Run bounded docs review and fix loop"
 needs = ["integrate-edits"]
+metadata = { "gc.review.kind" = "generic", "gc.review.verdict_key" = "gc.docs_sweep.review_verdict", "gc.review.verdict_path_key" = "gc.docs_sweep.review_synthesis_path" }
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/review-approved.sh"
+timeout = "10m"
+
+[[steps.children]]
+id = "fact-check"
+title = "Doc fact-check (all claims on touched docs) and link/fence verification"
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-coher-rev", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.fact_check_path", "gc.docs_sweep.review_stage" = "fact-check" }
 description_file = "../assets/workflows/docs-sweep/fact-check.md"
 
-[steps.check]
+[steps.children.check]
 max_attempts = 3
 
-[steps.check.check]
+[steps.children.check.check]
 mode = "exec"
 path = ".gc-scripts/checks/docs-sweep-check.sh"
 timeout = "5m"
 
-[[steps]]
+[[steps.children]]
 id = "loss-and-style-check"
 title = "Loss-check and repo-docs style/terminology review"
-needs = ["integrate-edits"]
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.loss_style_path", "gc.docs_sweep.review_stage" = "loss-and-style-check" }
 description_file = "../assets/workflows/docs-sweep/loss-and-style-check.md"
 
-[steps.check]
+[steps.children.check]
 max_attempts = 3
 
-[steps.check.check]
+[steps.children.check.check]
 mode = "exec"
 path = ".gc-scripts/checks/docs-sweep-check.sh"
 timeout = "5m"
 
-[[steps]]
+[[steps.children]]
 id = "synthesize-review"
 title = "Synthesize review findings and filter false positives"
 needs = ["fact-check", "loss-and-style-check"]
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.review_synthesis_path", "gc.docs_sweep.review_stage" = "synthesize-review" }
 description_file = "../assets/workflows/docs-sweep/synthesize-review.md"
 
-[steps.check]
+[steps.children.check]
 max_attempts = 3
 
-[steps.check.check]
+[steps.children.check.check]
 mode = "exec"
 path = ".gc-scripts/checks/docs-sweep-check.sh"
 timeout = "5m"
 
-[[steps]]
+[[steps.children]]
 id = "fix-findings"
 title = "Fix blocking review findings on sweep branch"
 needs = ["synthesize-review"]
-metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.guard.mode" = "gate", "gc.guard.bundle" = "docs" }
 description_file = "../assets/workflows/docs-sweep/fix-findings.md"
+
+[steps.children.check]
+max_attempts = 3
+
+[steps.children.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/repo-guard-check.sh"
+timeout = "5m"
 
 [[steps]]
 id = "finalize"
-title = "Verify sweep branch and optionally push"
-needs = ["fix-findings"]
+title = "Verify sweep branch, run diff-guard, and publish per publish_mode"
+needs = ["review-loop"]
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/docs-sweep/finalize.md"
+
+[[steps]]
+id = "teardown"
+title = "Post-settlement teardown and receipt"
+needs = ["finalize"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown", "gc.transition.wait_root" = "true" }
+description_file = "../assets/workflows/docs-sweep/teardown.md"

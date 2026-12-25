@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gc <binding> land result",
+  "type": "object",
+  "required": ["ok", "branch", "target", "mode", "pushed"],
+  "properties": {
+    "ok": {"type": "boolean"},
+    "repo": {"type": "string"},
+    "branch": {"type": "string"},
+    "target": {"type": "string"},
+    "mode": {"type": "string", "enum": ["ff-only", "merge"]},
+    "pushed": {"type": "boolean"},
+    "head": {"type": "string"},
+    "message": {"type": "string"}
+  }
+}

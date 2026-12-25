@@ -216,7 +216,7 @@ plan.
   ship. `ce-plan`'s Phase 0.1 resume fast path keys on `active`. In HTML,
   status MUST render as `<span class="status">{value}</span>` so the flip
   mechanic can locate and rewrite it by selector (see
-  `references/html-rendering.md`).
+  `references/markdown-rendering.md`).
 - **`date`** — creation date in ISO 8601 (`YYYY-MM-DD`), ASCII digits only.
 
 ### Optional but well-known
@@ -277,10 +277,15 @@ The format-specific references describe how to render these sections in each
 output format:
 
 - **Markdown rendering:** `references/markdown-rendering.md`
-- **HTML rendering:** `references/html-rendering.md`
+- **HTML rendering:** `references/markdown-rendering.md`
 
 This reference (`plan-sections.md`) is about WHAT the plan contains;
 rendering references are about HOW each format presents it. The plan is
 written in one format — markdown OR HTML, never both — based on the
 resolved output mode. The section catalog is the same regardless of
 format.
+
+
+## Unified Plan v2 Alignment
+
+Keep plan bodies status-free (`Summary`, `Requirements`, `Scope Boundaries`, implementation units). Lifecycle status (`draft`, `approved`, `in_progress`, `done`) lives exclusively in Gas City bead metadata.

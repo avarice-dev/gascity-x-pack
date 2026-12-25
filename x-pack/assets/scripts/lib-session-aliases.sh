@@ -6,7 +6,7 @@ pack_session_lookup() {
     local pack_dir
     pack_dir="${GC_PACK_DIR:-${PACK_DIR:-$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
     GC_BIN="$GC_BIN" PYTHONDONTWRITEBYTECODE=1 \
-        uv run --no-project python "$pack_dir/assets/pack_binding.py" "$1" "$CITY" "$pack_dir"
+        python3 "$pack_dir/assets/pack_binding.py" "$1" "$CITY" "$pack_dir"
 }
 
 # Set RECIPIENT once, keeping an explicit override.  Fails instead of guessing.

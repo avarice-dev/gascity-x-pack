@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# notify-mayor-on-workflow-close — mail + nudge mayor when a workflow root bead
+# notify-mayor-on-workflow-close — nudge mayor when a workflow root bead
 # closes (pass or fail) or a workflow drain/finalize step closes with fail.
-# Uses a persisted gc events --after <seq> cursor + retry queue for failed deliveries.
+# Uses a persisted gc events --after <seq> cursor + bounded retry queue.
+# Uses `gc session nudge` (zero `gc mail` dependency).
 set -euo pipefail
 
 if ! command -v jq >/dev/null 2>&1; then
@@ -14,7 +15,9 @@ GC_BIN="${GC_BIN:-gc}"
 # shellcheck disable=SC2034
 LOOKBACK="${GC_NOTIFY_WF_LOOKBACK:-5m}"
 RETENTION="${GC_NOTIFY_WF_RETENTION:-2h}"
-# Empty means "resolve this pack's mayor session when there is something to send".
+MAX_SEND_RETRIES="${GC_NOTIFY_WF_MAX_SEND_RETRIES:-3}"
+MAX_EMPTY_RETRIES="${GC_NOTIFY_WF_MAX_EMPTY_RETRIES:-3}"
+RETRY_TTL_SECONDS="${GC_NOTIFY_WF_RETRY_TTL_SECONDS:-7200}"
 RECIPIENT="${GC_NOTIFY_WF_RECIPIENT:-}"
 # shellcheck source=lib-session-aliases.sh
 . "$(dirname "$0")/lib-session-aliases.sh"
@@ -32,23 +35,23 @@ duration_to_seconds() {
     esac
 }
 
-# Load or migrate state: {last_seq: int|null, sent: {id: iso}, pending: [id, ...], retries: {id: int}}
+# Load or migrate state: {last_seq, sent: {id: iso}, pending: [id], retries: {id: int}, first_seen: {id: epoch}}
 RAW_STATE=""
 if [ -f "$STATE_FILE" ]; then
     RAW_STATE="$(cat "$STATE_FILE")"
 fi
 if [ -z "$RAW_STATE" ]; then
-    STATE='{"last_seq":null,"sent":{},"pending":[],"retries":{}}'
+    STATE='{"last_seq":null,"sent":{},"pending":[],"retries":{},"first_seen":{}}'
 else
     STATE="$(printf '%s' "$RAW_STATE" | jq -c '
         if type != "object" then
-            {"last_seq":null,"sent":{},"pending":[],"retries":{}}
+            {"last_seq":null,"sent":{},"pending":[],"retries":{},"first_seen":{}}
         elif has("sent") and has("last_seq") then
-            . + {pending: (.pending // []), retries: (.retries // {})}
+            . + {pending: (.pending // []), retries: (.retries // {}), first_seen: (.first_seen // {})}
         else
-            {"last_seq":null,"sent":.,"pending":[],"retries":{}}
+            {"last_seq":null,"sent":.,"pending":[],"retries":{},"first_seen":{}}
         end
-    ' 2>/dev/null || printf '{"last_seq":null,"sent":{},"pending":[],"retries":{}}')"
+    ' 2>/dev/null || printf '{"last_seq":null,"sent":{},"pending":[],"retries":{},"first_seen":{}}')"
 fi
 
 LAST_SEQ="$(printf '%s' "$STATE" | jq -r '.last_seq // empty')"
@@ -114,11 +117,33 @@ PENDING_IDS="$(printf '%s' "$STATE" | jq -r '.pending[]? // empty')"
 CANDIDATE_IDS="$(printf '%s\n%s\n' "$PENDING_IDS" "$NEW_IDS" | awk 'NF' | sort -u)"
 
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+NOW_EPOCH="$(date -u +%s)"
 NOTIFIED=0
 FAILED=0
 NEW_PENDING='[]'
 NEW_RETRIES='{}'
-MAX_EMPTY_RETRIES="${GC_NOTIFY_WF_MAX_EMPTY_RETRIES:-3}"
+NEW_FIRST_SEEN='{}'
+
+queue_retry() {
+    local bid="$1"
+    local max_retries="$2"
+    local reason="$3"
+    local prev_retries next_retries first_seen age
+    prev_retries="$(printf '%s' "$STATE" | jq -r --arg k "$bid" '.retries[$k] // 0')"
+    first_seen="$(printf '%s' "$STATE" | jq -r --arg k "$bid" '.first_seen[$k] // empty')"
+    [ -n "$first_seen" ] || first_seen="$NOW_EPOCH"
+    age=$((NOW_EPOCH - first_seen))
+    next_retries=$((prev_retries + 1))
+    if [ "$next_retries" -lt "$max_retries" ] && [ "$age" -lt "$RETRY_TTL_SECONDS" ]; then
+        echo "notify-mayor-on-workflow-close: ${reason} for $bid (attempt $next_retries/$max_retries); queuing retry" >&2
+        NEW_PENDING="$(printf '%s' "$NEW_PENDING" | jq -c --arg k "$bid" '. + [$k] | unique')"
+        NEW_RETRIES="$(printf '%s' "$NEW_RETRIES" | jq -c --arg k "$bid" --argjson n "$next_retries" '.[$k] = $n')"
+        NEW_FIRST_SEEN="$(printf '%s' "$NEW_FIRST_SEEN" | jq -c --arg k "$bid" --argjson t "$first_seen" '.[$k] = $t')"
+        FAILED=$((FAILED + 1))
+    else
+        echo "notify-mayor-on-workflow-close: dropping $bid after $next_retries attempts (age ${age}s): ${reason}" >&2
+    fi
+}
 
 if [ -n "$CANDIDATE_IDS" ]; then
     while IFS= read -r bead_id; do
@@ -130,31 +155,17 @@ if [ -n "$CANDIDATE_IDS" ]; then
         fi
 
         set_rig_args "$bead_id"
-        if ! BEAD_JSON="$("$GC_BIN" --city "$CITY" bd show "$bead_id" ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} --json 2>/dev/null \
-            | jq -c 'if type == "array" then .[0] else . end' 2>/dev/null)"; then
-            PREV_RETRIES="$(printf '%s' "$STATE" | jq -r --arg k "$bead_id" '.retries[$k] // 0')"
-            NEXT_RETRIES=$((PREV_RETRIES + 1))
-            if [ "$NEXT_RETRIES" -lt "$MAX_EMPTY_RETRIES" ]; then
-                echo "notify-mayor-on-workflow-close: failed to read bead $bead_id (attempt $NEXT_RETRIES/$MAX_EMPTY_RETRIES); queuing retry" >&2
-                NEW_PENDING="$(printf '%s' "$NEW_PENDING" | jq -c --arg k "$bead_id" '. + [$k] | unique')"
-                NEW_RETRIES="$(printf '%s' "$NEW_RETRIES" | jq -c --arg k "$bead_id" --argjson n "$NEXT_RETRIES" '.[$k] = $n')"
-                FAILED=$((FAILED + 1))
-            else
-                echo "notify-mayor-on-workflow-close: dropping $bead_id after $NEXT_RETRIES failed reads" >&2
-            fi
+        # Two-step capture: check bd show exit code explicitly before jq parsing.
+        if ! RAW_BEAD="$("$GC_BIN" --city "$CITY" bd show "$bead_id" ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} --json 2>/dev/null)"; then
+            queue_retry "$bead_id" "$MAX_EMPTY_RETRIES" "failed to read bead"
+            continue
+        fi
+        if ! BEAD_JSON="$(printf '%s' "$RAW_BEAD" | jq -ce 'if type == "array" then .[0] else . end' 2>/dev/null)"; then
+            queue_retry "$bead_id" "$MAX_EMPTY_RETRIES" "invalid bead JSON"
             continue
         fi
         if [ -z "$BEAD_JSON" ] || [ "$BEAD_JSON" = "null" ]; then
-            PREV_RETRIES="$(printf '%s' "$STATE" | jq -r --arg k "$bead_id" '.retries[$k] // 0')"
-            NEXT_RETRIES=$((PREV_RETRIES + 1))
-            if [ "$NEXT_RETRIES" -lt "$MAX_EMPTY_RETRIES" ]; then
-                echo "notify-mayor-on-workflow-close: empty bead read for $bead_id (attempt $NEXT_RETRIES/$MAX_EMPTY_RETRIES); queuing retry" >&2
-                NEW_PENDING="$(printf '%s' "$NEW_PENDING" | jq -c --arg k "$bead_id" '. + [$k] | unique')"
-                NEW_RETRIES="$(printf '%s' "$NEW_RETRIES" | jq -c --arg k "$bead_id" --argjson n "$NEXT_RETRIES" '.[$k] = $n')"
-                FAILED=$((FAILED + 1))
-            else
-                echo "notify-mayor-on-workflow-close: dropping $bead_id after $NEXT_RETRIES empty reads" >&2
-            fi
+            queue_retry "$bead_id" "$MAX_EMPTY_RETRIES" "empty bead read"
             continue
         fi
 
@@ -168,33 +179,30 @@ if [ -n "$CANDIDATE_IDS" ]; then
         REASON="$(printf '%s' "$BEAD_JSON" | jq -r '.close_reason // .metadata.close_reason // ""')"
 
         if [ "$KIND" = "workflow" ]; then
-            SUBJECT="WORKFLOW CLOSED [$OUTCOME]: $bead_id ($FORMULA)"
+            HEADER="WORKFLOW CLOSED [$OUTCOME]: $bead_id ($FORMULA)"
         else
-            SUBJECT="WORKFLOW STEP FAILED: $bead_id ($STEP_ID)"
+            HEADER="WORKFLOW STEP FAILED: $bead_id ($STEP_ID)"
         fi
 
-        BODY="Bead: $bead_id
+        MSG="$HEADER
 Kind: ${KIND:-step}
-Formula/Title: $FORMULA
 Outcome: $OUTCOME"
-        [ -n "$ROOT_ID" ] && BODY="$BODY
+        [ -n "$ROOT_ID" ] && MSG="$MSG
 Workflow root: $ROOT_ID"
-        [ -n "$STEP_ID" ] && BODY="$BODY
+        [ -n "$STEP_ID" ] && MSG="$MSG
 Step: $STEP_ID"
-        [ -n "$ARTIFACT_ROOT" ] && BODY="$BODY
+        [ -n "$ARTIFACT_ROOT" ] && MSG="$MSG
 Artifact root: $ARTIFACT_ROOT"
-        [ -n "$FINAL_REPORT" ] && BODY="$BODY
+        [ -n "$FINAL_REPORT" ] && MSG="$MSG
 Final report: $FINAL_REPORT"
-        [ -n "$REASON" ] && BODY="$BODY
+        [ -n "$REASON" ] && MSG="$MSG
 Close reason: $REASON"
 
-        if ensure_mayor_recipient && "$GC_BIN" --city "$CITY" mail send "$RECIPIENT" -s "$SUBJECT" -m "$BODY" --notify >/dev/null; then
+        if ensure_mayor_recipient && "$GC_BIN" --city "$CITY" session nudge "$RECIPIENT" "$MSG" >/dev/null; then
             STATE="$(printf '%s' "$STATE" | jq -c --arg k "$bead_id" --arg now "$NOW" '.sent[$k] = $now')"
             NOTIFIED=$((NOTIFIED + 1))
         else
-            echo "notify-mayor-on-workflow-close: FAILED to notify ${RECIPIENT:-mayor (unresolved)} for $bead_id; queuing retry" >&2
-            NEW_PENDING="$(printf '%s' "$NEW_PENDING" | jq -c --arg k "$bead_id" '. + [$k] | unique')"
-            FAILED=$((FAILED + 1))
+            queue_retry "$bead_id" "$MAX_SEND_RETRIES" "failed to nudge ${RECIPIENT:-mayor (unresolved)}"
         fi
     done <<EOF
 $CANDIDATE_IDS
@@ -202,10 +210,16 @@ EOF
 fi
 
 RETENTION_S="$(duration_to_seconds "$RETENTION")"
-STATE="$(printf '%s' "$STATE" | jq -c --argjson keep "$RETENTION_S" --argjson seq "$MAX_SEEN_SEQ" --argjson pending "$NEW_PENDING" --argjson retries "$NEW_RETRIES" '
+STATE="$(printf '%s' "$STATE" | jq -c \
+    --argjson keep "$RETENTION_S" \
+    --argjson seq "$MAX_SEEN_SEQ" \
+    --argjson pending "$NEW_PENDING" \
+    --argjson retries "$NEW_RETRIES" \
+    --argjson first_seen "$NEW_FIRST_SEEN" '
     .last_seq = $seq
     | .pending = $pending
     | .retries = $retries
+    | .first_seen = $first_seen
     | .sent = ((.sent // {}) | with_entries(select((now - (.value | fromdateiso8601)) <= $keep)))
 ')"
 
@@ -214,7 +228,7 @@ printf '%s\n' "$STATE" > "$TMP"
 mv -f "$TMP" "$STATE_FILE"
 
 if [ "$NOTIFIED" -gt 0 ]; then
-    echo "notify-mayor-on-workflow-close: notified $RECIPIENT for $NOTIFIED bead(s)"
+    echo "notify-mayor-on-workflow-close: nudged $RECIPIENT for $NOTIFIED bead(s)"
 fi
 
 if [ "$FAILED" -gt 0 ]; then

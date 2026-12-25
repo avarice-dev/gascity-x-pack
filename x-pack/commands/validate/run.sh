@@ -49,7 +49,7 @@ if [ -f "${CITY_DIR}/.gc/site.toml" ]; then
   cp -a "${CITY_DIR}/.gc/site.toml" "${SCRATCH}/.gc/site.toml"
 fi
 
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CITY_DIR" "$SCRATCH" "$FAST_MODE" "$JSON_MODE" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$CITY_DIR" "$SCRATCH" "$FAST_MODE" "$JSON_MODE" <<'PY'
 import json
 import os
 import re

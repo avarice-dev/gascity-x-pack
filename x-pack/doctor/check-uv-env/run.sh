@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Verify uv projects in the city (city root + non-HQ rigs whose pyproject.toml
-# comes with a uv.lock or a [tool.uv] table) have uv.lock current and the
-# environment synced with it. Other repos are skipped: a pyproject.toml alone may
-# only configure linters or another package manager, and .gc-scripts/ runs via
-# PEP 723 `--no-project`.
+# Verify uv projects in non-HQ rigs whose pyproject.toml comes with a uv.lock
+# or a [tool.uv] table have uv.lock current and the environment synced with it.
+# City root (x-pack ops use python3 stdlib) and non-Python repos are skipped.
 set -euo pipefail
 
 CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
@@ -14,11 +12,10 @@ fail() {
   exit 2
 }
 
-command -v uv >/dev/null 2>&1 || fail "uv is required on PATH"
 command -v jq >/dev/null 2>&1 || fail "jq is required on PATH"
 
-# Repos to check: the city root + each non-HQ, non-suspended rig path.
-repos=("$CITY_DIR")
+# Repos to check: each non-HQ, non-suspended rig path (skip city root).
+repos=()
 ERR_FILE="$(mktemp)"
 trap 'rm -f "$ERR_FILE"' EXIT
 if ! RIG_JSON="$("$GC_BIN" --city "$CITY_DIR" rig list --json 2>"$ERR_FILE")"; then
@@ -53,6 +50,10 @@ for root in "${repos[@]}"; do
     continue
   fi
   checked=$((checked + 1))
+  if ! command -v uv >/dev/null 2>&1; then
+    details+=("$name: uv is required on PATH for this Python uv project")
+    fails=$((fails + 1)); continue
+  fi
   if ! uv lock --check --project "$root" >/dev/null 2>&1; then
     details+=("$name: uv.lock missing or stale (run uv lock)")
     fails=$((fails + 1)); continue

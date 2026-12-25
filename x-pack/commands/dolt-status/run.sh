@@ -56,7 +56,7 @@ if [ "$FORCE_GC" -eq 1 ] && [ "$DO_GC" -eq 0 ]; then
 fi
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" uv run --no-project python - "$CITY_DIR" "$DATA_DIR" "$JSON_MODE" "$DO_GC" "$FORCE_GC" "$BACKUP_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" "$DATA_DIR" "$JSON_MODE" "$DO_GC" "$FORCE_GC" "$BACKUP_DIR" <<'PY' || rc=$?
 import json
 import os
 import subprocess

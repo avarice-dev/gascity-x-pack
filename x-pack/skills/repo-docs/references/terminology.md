@@ -14,7 +14,7 @@ prints or expects, the docs now lie.
    *literals*.
 2. **Rename prose only**, with judgment per occurrence — fix articles,
    capitalization, and grammar so it reads naturally (e.g. "an X" → "a Y").
-3. **Preserve literals:**
+3. **Preserve literals (only while they still exist in source code; delete references to removed literals):**
    - Real program output inside a code fence (verify against source code; if
      the program prints it, the doc must match).
    - JSON/API field names, config keys, CLI flags, environment variables, file

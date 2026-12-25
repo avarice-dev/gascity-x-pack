@@ -7,7 +7,7 @@ unstructured learnings for synthesis. If no relevant knowledge base exists or
 no applicable learning is found, write a no-op artifact that says so.
 
 Read `gc.build.code_review_context_path` from the workflow root. Write this lane
-artifact to `{artifact_root}/code-review/learnings-research.md`. Close with
+artifact to `<code_review_iter_dir>/learnings-research.json`. Close with
 `gc.outcome=pass`, `code_review.review_verdict=approve|iterate`, and
 `code_review.lane_report_path=<lane artifact path>`. Do not set
 `code_review.verdict` or `code_review.report_path`; the apply-review-findings
@@ -15,3 +15,5 @@ lane owns the final loop verdict consumed by the approval check.
 
 Do not invoke provider-native subagents. You are the Gas City lane for this CE
 agent.
+
+Reject violations of active `REQUIREMENTS.md` rules (`blocking`); suppress critiques contradicting Rank 1. Write structured JSON matching the `ce-json-reviewer` schema.

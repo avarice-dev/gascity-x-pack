@@ -5,7 +5,7 @@ CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
 export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CITY_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 python3 - "$CITY_DIR" <<'PY' || rc=$?
 import json
 import os
 import re
@@ -106,6 +106,23 @@ if is_live:
             c_mat = load_json(c_path, f"{label} .claude/settings.json")
             check_claude_subset(c_src, c_mat, f"{label} .claude/settings.json")
             check_hook_commands(c_mat, f"{label} .claude/settings.json")
+        # Verify --hook-format parity across .gc/settings.json, .claude/settings.json, .agents/hooks.json, .codex/hooks.json
+        for rel_hf, expected_fmt in (
+            (".claude/settings.json", "claude"),
+            (".agents/hooks.json", "antigravity"),
+            (".codex/hooks.json", "codex"),
+        ):
+            hf_path = root / rel_hf
+            if hf_path.is_file():
+                hf_text = hf_path.read_text(encoding="utf-8", errors="ignore")
+                for m in re.finditer(r"--hook-format\s+([A-Za-z0-9_-]+)", hf_text):
+                    if m.group(1) != expected_fmt:
+                        fails.append(f"{label} {rel_hf}: mismatched --hook-format {m.group(1)} (expected {expected_fmt})")
+        gc_settings = root / ".gc" / "settings.json"
+        if gc_settings.is_file():
+            gs_text = gc_settings.read_text(encoding="utf-8", errors="ignore")
+            if "--hook-format codex" in gs_text:
+                warns.append(f"{label} .gc/settings.json contains '--hook-format codex' (stale copy can leak into ACP sessions)")
 
 # Check scripts in pack assets/scripts and overlay/.gc-scripts
 script_dirs = [pack_dir / "assets" / "scripts", pack_dir / "overlay" / ".gc-scripts"]

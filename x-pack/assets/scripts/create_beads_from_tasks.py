@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = [
-#   "pyyaml>=6.0",
-# ]
-# ///
 from __future__ import annotations
 
 import argparse
@@ -18,10 +12,291 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-try:
-    import yaml
-except ImportError:  # pragma: no cover
-    yaml = None
+
+def _strip_yaml_comment(line: str) -> str:
+    in_s = False
+    in_d = False
+    esc = False
+    for i, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if in_d:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_d = False
+        elif in_s:
+            if ch == "'":
+                in_s = False
+        else:
+            if ch == "'":
+                in_s = True
+            elif ch == '"':
+                in_d = True
+            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                return line[:i].rstrip()
+    return line.rstrip()
+
+
+def _parse_yaml_scalar(raw: str) -> Any:
+    s = raw.strip()
+    if s == "" or s in {"null", "Null", "NULL", "~"}:
+        return None
+    if s in {"true", "True", "TRUE"}:
+        return True
+    if s in {"false", "False", "FALSE"}:
+        return False
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            return json.loads(s)
+        except json.JSONDecodeError:
+            return s[1:-1]
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    if s.startswith("[") and s.endswith("]"):
+        inner = s[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_yaml_scalar(part) for part in _split_flow(inner)]
+    if s.startswith("{") and s.endswith("}"):
+        inner = s[1:-1].strip()
+        if not inner:
+            return {}
+        out: dict[str, Any] = {}
+        for part in _split_flow(inner):
+            if ":" not in part:
+                raise PlanError(f"invalid flow mapping entry: {part!r}")
+            k, v = part.split(":", 1)
+            out[str(_parse_yaml_scalar(k.strip()))] = _parse_yaml_scalar(v.strip())
+        return out
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", s):
+        return int(s)
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]+", s):
+        return float(s)
+    return s
+
+
+def _split_flow(text: str) -> list[str]:
+    parts: list[str] = []
+    cur: list[str] = []
+    in_s = False
+    in_d = False
+    depth = 0
+    esc = False
+    for ch in text:
+        if esc:
+            cur.append(ch)
+            esc = False
+            continue
+        if in_d:
+            cur.append(ch)
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_d = False
+            continue
+        if in_s:
+            cur.append(ch)
+            if ch == "'":
+                in_s = False
+            continue
+        if ch == '"':
+            in_d = True
+            cur.append(ch)
+        elif ch == "'":
+            in_s = True
+            cur.append(ch)
+        elif ch in "[{":
+            depth += 1
+            cur.append(ch)
+        elif ch in "]}":
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if cur or parts:
+        parts.append("".join(cur).strip())
+    return parts
+
+
+def _split_yaml_kv(text: str) -> tuple[str, str] | None:
+    in_s = False
+    in_d = False
+    esc = False
+    for i, ch in enumerate(text):
+        if esc:
+            esc = False
+            continue
+        if in_d:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_d = False
+        elif in_s:
+            if ch == "'":
+                in_s = False
+        else:
+            if ch == "'":
+                in_s = True
+            elif ch == '"':
+                in_d = True
+            elif ch == ":" and (i + 1 == len(text) or text[i + 1].isspace()):
+                return text[:i].strip(), text[i + 1 :].strip()
+    return None
+
+
+def _parse_yaml_stdlib(text: str) -> Any:
+    raw_lines = text.splitlines()
+    lines: list[tuple[int, str]] = []
+    for raw in raw_lines:
+        stripped = _strip_yaml_comment(raw)
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        lines.append((indent, stripped.lstrip(" ")))
+    if not lines:
+        return None
+
+    def parse_block_scalar(start_idx: int, parent_indent: int, folded: bool) -> tuple[str, int]:
+        block: list[str] = []
+        idx = start_idx
+        base_indent: int | None = None
+        while idx < len(lines):
+            ind, content = lines[idx]
+            if ind <= parent_indent:
+                break
+            if base_indent is None:
+                base_indent = ind
+            pad = max(0, ind - base_indent)
+            block.append((" " * pad) + content)
+            idx += 1
+        return ((" ".join(block)) if folded else "\n".join(block)), idx
+
+    def parse_node(idx: int, indent: int) -> tuple[Any, int]:
+        if idx >= len(lines):
+            return None, idx
+        cur_indent, cur_text = lines[idx]
+        if cur_indent < indent:
+            return None, idx
+        if cur_text == "-" or cur_text.startswith("- "):
+            return parse_seq(idx, cur_indent)
+        if _split_yaml_kv(cur_text) is not None:
+            return parse_map(idx, cur_indent)
+        return _parse_yaml_scalar(cur_text), idx + 1
+
+    def parse_seq(idx: int, seq_indent: int) -> tuple[list[Any], int]:
+        items: list[Any] = []
+        while idx < len(lines):
+            ind, text = lines[idx]
+            if ind < seq_indent:
+                break
+            if ind != seq_indent or not (text == "-" or text.startswith("- ")):
+                break
+            rest = text[1:].lstrip(" ")
+            idx += 1
+            if not rest:
+                val, idx = parse_node(idx, seq_indent + 1)
+                items.append(val)
+                continue
+            if rest in {"|", "|-", "|+", ">", ">-", ">+"}:
+                val, idx = parse_block_scalar(idx, seq_indent, rest.startswith(">"))
+                items.append(val)
+                continue
+            kv = _split_yaml_kv(rest)
+            if kv is not None:
+                k_raw, v_raw = kv
+                item_indent = ind + 2
+                entry: dict[str, Any] = {}
+                key = str(_parse_yaml_scalar(k_raw))
+                if v_raw in {"|", "|-", "|+", ">", ">-", ">+"}:
+                    val, idx = parse_block_scalar(idx, seq_indent, v_raw.startswith(">"))
+                    entry[key] = val
+                elif v_raw == "":
+                    val, idx = parse_node(idx, item_indent)
+                    entry[key] = val
+                else:
+                    entry[key] = _parse_yaml_scalar(v_raw)
+                while idx < len(lines) and lines[idx][0] >= item_indent:
+                    if lines[idx][0] == seq_indent and (lines[idx][1] == "-" or lines[idx][1].startswith("- ")):
+                        break
+                    sub_kv = _split_yaml_kv(lines[idx][1])
+                    if sub_kv is None:
+                        break
+                    sk_raw, sv_raw = sub_kv
+                    s_ind = lines[idx][0]
+                    s_key = str(_parse_yaml_scalar(sk_raw))
+                    idx += 1
+                    if sv_raw in {"|", "|-", "|+", ">", ">-", ">+"}:
+                        s_val, idx = parse_block_scalar(idx, s_ind, sv_raw.startswith(">"))
+                        entry[s_key] = s_val
+                    elif sv_raw == "":
+                        s_val, idx = parse_node(idx, s_ind + 1)
+                        entry[s_key] = s_val
+                    else:
+                        entry[s_key] = _parse_yaml_scalar(sv_raw)
+                items.append(entry)
+                continue
+            items.append(_parse_yaml_scalar(rest))
+        return items, idx
+
+    def parse_map(idx: int, map_indent: int) -> tuple[dict[str, Any], int]:
+        mapping: dict[str, Any] = {}
+        while idx < len(lines):
+            ind, text = lines[idx]
+            if ind < map_indent:
+                break
+            if ind != map_indent:
+                break
+            kv = _split_yaml_kv(text)
+            if kv is None:
+                break
+            k_raw, v_raw = kv
+            key = str(_parse_yaml_scalar(k_raw))
+            if key in mapping:
+                raise PlanError(f"duplicate YAML key: {key!r}")
+            idx += 1
+            if v_raw in {"|", "|-", "|+", ">", ">-", ">+"}:
+                val, idx = parse_block_scalar(idx, map_indent, v_raw.startswith(">"))
+                mapping[key] = val
+            elif v_raw == "":
+                if idx < len(lines) and (
+                    lines[idx][0] > map_indent
+                    or (lines[idx][0] == map_indent and (lines[idx][1] == "-" or lines[idx][1].startswith("- ")))
+                ):
+                    val, idx = parse_node(idx, lines[idx][0])
+                    mapping[key] = val
+                else:
+                    mapping[key] = None
+            else:
+                mapping[key] = _parse_yaml_scalar(v_raw)
+        return mapping, idx
+
+    parsed, _ = parse_node(0, lines[0][0])
+    return parsed
+
+
+def _dump_yaml_flat(data: dict[str, Any]) -> str:
+    out: list[str] = []
+    for k, v in data.items():
+        if v is None:
+            out.append(f"{k}: null")
+        elif isinstance(v, bool):
+            out.append(f"{k}: {'true' if v else 'false'}")
+        elif isinstance(v, (int, float)):
+            out.append(f"{k}: {v}")
+        elif isinstance(v, (list, dict)):
+            out.append(f"{k}: {json.dumps(v)}")
+        else:
+            s = str(v)
+            if s == "" or any(c in s for c in ":#{}[],&*!|>'\"%@`") or s.strip() != s:
+                out.append(f"{k}: {json.dumps(s)}")
+            else:
+                out.append(f"{k}: {s}")
+    return "\n".join(out)
 
 
 PAYLOAD_RE = re.compile(
@@ -132,18 +407,14 @@ def shell_join(args: list[str]) -> str:
     return " ".join(shlex.quote(arg) for arg in args)
 
 
-def require_yaml() -> None:
-    if yaml is None:
-        raise PlanError("PyYAML is required to parse tasks.md")
-
-
 def extract_payload(markdown: str) -> dict[str, Any]:
-    require_yaml()
     match = PAYLOAD_RE.search(markdown)
     if not match:
         raise PlanError("missing ## Bead Creation Payload fenced yaml block")
     try:
-        payload = yaml.safe_load(match.group("body"))
+        payload = _parse_yaml_stdlib(match.group("body"))
+    except PlanError:
+        raise
     except Exception as exc:
         raise PlanError(f"invalid YAML payload: {exc}") from exc
     if not isinstance(payload, dict):
@@ -455,26 +726,24 @@ def explicit_edges_for_items(items: list[Runnable]) -> set[tuple[str, str]]:
 
 
 def front_matter_status(markdown: str) -> str:
-    require_yaml()
     match = FRONT_MATTER_RE.match(markdown)
     if not match:
         return ""
-    data = yaml.load(match.group("body"), Loader=yaml.BaseLoader) or {}
+    data = _parse_yaml_stdlib(match.group("body")) or {}
     if not isinstance(data, dict):
         return ""
     return str(data.get("status", "")).strip()
 
 
 def update_front_matter(markdown: str, updates: dict[str, str]) -> str:
-    require_yaml()
     match = FRONT_MATTER_RE.match(markdown)
     if not match:
         return markdown
-    data = yaml.load(match.group("body"), Loader=yaml.BaseLoader) or {}
+    data = _parse_yaml_stdlib(match.group("body")) or {}
     if not isinstance(data, dict):
         data = {}
     data.update(updates)
-    rendered = yaml.safe_dump(data, sort_keys=False).strip()
+    rendered = _dump_yaml_flat(data).strip()
     return f"---\n{rendered}\n---\n" + markdown[match.end() :]
 
 

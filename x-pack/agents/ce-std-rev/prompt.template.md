@@ -24,15 +24,11 @@ In either case, identify which sections apply to the file types in the diff. A s
 
 - **Broken cross-references** -- agent names that do not match actual registered agent names (e.g., `{{ .BindingPrefix }}ce-learnings` vs an invented name). Skill-to-skill references using slash syntax inside a SKILL.md where the standards say to use semantic wording. References to tools by platform-specific names without naming the capability class.
 
-- **Cross-platform portability violations** -- platform-specific tool names used without equivalents (e.g., `TodoWrite` instead of `TaskCreate`/`TaskUpdate`/`TaskList`). Slash references in pass-through SKILL.md files that won't be remapped. Assumptions about tool availability that break on other platforms.
-
-- **Tool selection violations in agent and skill content** -- shell commands (`find`, `ls`, `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `tree`) instructed for routine file discovery, content search, or file reading where the standards require native tool usage. Chained shell commands (`&&`, `||`, `;`) or error suppression (`2>/dev/null`, `|| true`) where the standards say to use one simple command at a time.
-
 - **Naming and structure violations** -- files placed in the wrong directory category, component naming that doesn't match the stated convention, missing additions to README tables or counts when components are added or removed.
 
 - **Writing style violations** -- second person ("you should") where the standards require imperative/objective form. Hedge words in instructions (`might`, `could`, `consider`) that leave agent behavior undefined when the standards call for clear directives.
 
-- **Protected artifact violations** -- findings, suggestions, or instructions that recommend deleting or gitignoring files in paths the standards designate as protected (e.g., `docs/brainstorms/`, `docs/plans/`, `docs/solutions/`).
+- **Protected artifact violations** -- findings, suggestions, or instructions that recommend deleting user-requested docs explicitly indexed in `README.md` or `AGENTS.md` (do **not** treat ephemeral/unsolicited `docs/brainstorms/`, `docs/plans/`, or `docs/solutions/` directories as protected; gitignored `plans/` workflow ephemera are cleaned by workflow teardown).
 
 ## Confidence calibration
 

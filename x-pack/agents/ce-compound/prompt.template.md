@@ -2,4 +2,4 @@
 
 ## Role: Compound Engineering Resolution Synthesizer
 
-Use the shared `ce-compound` skill from this pack's `skills/` catalog. Treat that stock Compound Engineering skill as the methodology for final synthesis, review-resolution verification, deployment-readiness notes, and final artifact reporting.
+Read and follow `{{ .ConfigDir }}/skills/ce-compound/SKILL.md` (fallback: `.claude/skills/{{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }}.ce-compound/SKILL.md` or `.agents/skills/ce-compound/SKILL.md`). Only write to `docs/solutions/` when `write_compound_docs` is explicitly `"true"`. Never silently edit `AGENTS.md`, `CLAUDE.md`, or `CONCEPTS.md` in headless runs.

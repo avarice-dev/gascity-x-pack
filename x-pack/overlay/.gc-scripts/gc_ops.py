@@ -3296,10 +3296,151 @@ def _parse_build_units(fm: dict[str, Any], body: str) -> list[dict[str, Any]]:
     return parsed
 
 
+_AUTO_ITEMS_KEYS = ("items", "work_items", "work_units", "edit_units", "tasks")
+
+
+def _normalize_namespace(raw: str) -> str:
+    ns = re.sub(r"[^a-z0-9_]+", "_", raw.strip().lower().replace("-", "_")).strip("_")
+    return ns or "generic"
+
+
+def _infer_namespace(
+    mode: str,
+    explicit_ns: str,
+    fm: dict[str, Any],
+    policy: dict[str, Any],
+) -> str:
+    if explicit_ns:
+        return _normalize_namespace(explicit_ns)
+    if policy.get("namespace"):
+        return _normalize_namespace(str(policy["namespace"]))
+    low_mode = mode.strip().lower()
+    if low_mode and low_mode not in ("auto", "generic"):
+        return _normalize_namespace(low_mode)
+    schema = str(fm.get("schema") or "").strip().lower()
+    if schema == "docs-sweep.plan.v1" or schema.startswith("docs-sweep."):
+        return "docs_sweep"
+    if schema == "gc.build.decomposition.v1" or schema.startswith("gc.build."):
+        return "build"
+    if schema:
+        parts = [p for p in re.split(r"[.\-]", schema) if p and not re.fullmatch(r"v\d+", p)]
+        if len(parts) >= 2:
+            return _normalize_namespace(parts[-1])
+        if parts:
+            return _normalize_namespace(parts[0])
+    if "edit_units" in fm:
+        return "docs_sweep"
+    if "work_items" in fm or "work_units" in fm:
+        return "build"
+    return "generic"
+
+
+def _parse_generic_units(
+    fm: dict[str, Any],
+    body: str,
+    *,
+    namespace: str,
+    items_key: str,
+    max_files_per_unit: int | None,
+    require_disjoint_files: bool,
+    protect_paths: set[str],
+    require_h3_body: bool,
+    require_edit_id: bool,
+) -> list[dict[str, Any]]:
+    raw_items: Any = None
+    chosen_key = ""
+    if items_key:
+        if items_key not in fm:
+            raise ValueError(f"plan frontmatter missing requested items key {items_key!r}")
+        raw_items = fm.get(items_key)
+        chosen_key = items_key
+    else:
+        for k in _AUTO_ITEMS_KEYS:
+            if k in fm:
+                raw_items = fm.get(k)
+                chosen_key = k
+                break
+    if raw_items is None:
+        raise ValueError(
+            f"plan frontmatter must contain one of {list(_AUTO_ITEMS_KEYS)} (or specify --items-key)"
+        )
+    if not isinstance(raw_items, list):
+        raise ValueError(f"plan frontmatter field {chosen_key!r} must be a list")
+
+    parsed: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_files: dict[str, str] = {}
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            raise ValueError(f"{chosen_key}[{idx}] must be a mapping")
+        uid = str(item.get("id") or item.get("key") or f"ITEM-{idx + 1:02d}").strip()
+        if require_edit_id and not re.fullmatch(r"EDIT-\d+", uid):
+            raise ValueError(f"{chosen_key}[{idx}].id must match 'EDIT-NN', got {uid!r}")
+        if uid in seen_ids:
+            raise ValueError(f"duplicate item id {uid!r}")
+        seen_ids.add(uid)
+
+        title = str(item.get("title") or "").strip()
+        if not title:
+            if namespace == "docs_sweep":
+                raise ValueError(f"{chosen_key}[{idx}] ({uid}): title must be non-empty")
+            title = uid
+
+        files_raw = item.get("files") if item.get("files") is not None else item.get("owned_files")
+        clean_files: list[str] = []
+        if files_raw is not None:
+            if not isinstance(files_raw, list):
+                raise ValueError(f"{chosen_key}[{idx}] ({uid}): files must be a list")
+            for f in files_raw:
+                rel = str(f or "").strip()
+                if not rel or rel.startswith("/") or ".." in Path(rel).parts or "\\" in rel:
+                    raise ValueError(f"{chosen_key}[{idx}] ({uid}): invalid repo-relative path {rel!r}")
+                if rel in protect_paths:
+                    raise ValueError(f"{chosen_key}[{idx}] ({uid}): {rel!r} is protected and cannot be edited")
+                if require_disjoint_files:
+                    if rel in seen_files:
+                        raise ValueError(
+                            f"file {rel!r} appears in both {seen_files[rel]} and {uid}; units must be disjoint"
+                        )
+                    seen_files[rel] = uid
+                clean_files.append(rel)
+
+        if max_files_per_unit is not None:
+            if not clean_files and namespace == "docs_sweep":
+                raise ValueError(f"{chosen_key}[{idx}] ({uid}): files must contain 1 to {max_files_per_unit} paths")
+            if len(clean_files) > max_files_per_unit:
+                raise ValueError(
+                    f"{chosen_key}[{idx}] ({uid}): files count {len(clean_files)} exceeds max {max_files_per_unit}"
+                )
+
+        section_body = _extract_md_h3_section(body, uid)
+        if require_h3_body and not section_body:
+            raise ValueError(f"markdown body is missing '### {uid}' section")
+        desc = str(item.get("description") or "").strip() or section_body or title
+
+        deps_raw = item.get("depends_on")
+        if deps_raw is None:
+            deps_raw = item.get("deps")
+        if deps_raw is None:
+            deps_raw = item.get("needs")
+        deps = [str(d).strip() for d in (deps_raw or []) if str(d).strip()] if isinstance(deps_raw, list) else []
+
+        extra_meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        parsed.append({
+            "id": uid,
+            "title": title,
+            "files": clean_files,
+            "description": desc,
+            "depends_on": deps,
+            "metadata": {str(k): str(v) for k, v in extra_meta.items()},
+        })
+    return parsed
+
+
 def cmd_mint_convoy(args: argparse.Namespace) -> int:
     root_id = args.root.strip()
     plan_path = Path(args.plan)
-    mode = args.mode
+    raw_mode = (args.mode or "auto").strip()
     if not root_id:
         emit_stderr_digest("mint-convoy", ["--root is required"])
         return EXIT_USAGE
@@ -3307,108 +3448,147 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         emit_stderr_digest("mint-convoy", [f"plan file not found: {plan_path}"])
         return EXIT_FAIL
 
+    try:
+        fm, body = parse_frontmatter_strict(plan_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, YamlError) as exc:
+        emit_stderr_digest("mint-convoy", [str(exc)])
+        return EXIT_FAIL
+
+    policy = fm.get("convoy") if isinstance(fm.get("convoy"), dict) else {}
+    ns = _infer_namespace(raw_mode, args.namespace, fm, policy)
+
     root_meta = _fetch_root_metadata(root_id, dry_run=args.dry_run)
     var_convoy = str(root_meta.get("gc.var.convoy_id") or "").strip()
     input_convoy = str(root_meta.get("gc.input_convoy_id") or "").strip()
 
-    if mode == "docs-sweep":
-        existing = str(root_meta.get("gc.docs_sweep.edit_convoy_id") or "").strip()
-        if not existing and input_convoy and input_convoy != var_convoy:
-            existing = input_convoy
-        if existing:
-            out = {
-                "convoy_id": existing,
-                "count": int(root_meta.get("gc.docs_sweep.edit_count") or 0),
-                "short_circuit": False,
-                "idempotent_skip": True,
-            }
-            print(json.dumps(out, sort_keys=True) if args.format == "json" else f"idempotent convoy_id={existing}")
-            return EXIT_OK
-    else:
-        existing = str(root_meta.get("gc.build.implementation_convoy_id") or "").strip()
-        if existing == var_convoy:
-            existing = ""
-        if not existing and input_convoy and input_convoy != var_convoy:
-            existing = input_convoy
-        if existing:
-            out = {
-                "convoy_id": existing,
-                "count": int(root_meta.get("gc.build.work_item_count") or 0),
-                "short_circuit": False,
-                "idempotent_skip": True,
-            }
-            print(json.dumps(out, sort_keys=True) if args.format == "json" else f"idempotent convoy_id={existing}")
-            return EXIT_OK
+    # Check idempotency across generic and preset keys.
+    candidate_keys = [f"gc.{ns}.convoy_id"]
+    if ns == "docs_sweep":
+        candidate_keys.insert(0, "gc.docs_sweep.edit_convoy_id")
+    elif ns == "build":
+        candidate_keys.insert(0, "gc.build.implementation_convoy_id")
+    existing = ""
+    for ck in candidate_keys:
+        val = str(root_meta.get(ck) or "").strip()
+        if val and val != var_convoy:
+            existing = val
+            break
+    if not existing and input_convoy and input_convoy != var_convoy:
+        existing = input_convoy
+    if existing:
+        count_val = (
+            root_meta.get(f"gc.{ns}.item_count")
+            or (root_meta.get("gc.docs_sweep.edit_count") if ns == "docs_sweep" else None)
+            or (root_meta.get("gc.build.work_item_count") if ns == "build" else None)
+            or 0
+        )
+        out = {
+            "convoy_id": existing,
+            "namespace": ns,
+            "count": int(count_val),
+            "short_circuit": False,
+            "idempotent_skip": True,
+        }
+        print(json.dumps(out, sort_keys=True) if args.format == "json" else f"idempotent convoy_id={existing}")
+        return EXIT_OK
+
+    # Merge policy defaults with preset defaults and explicit CLI flags.
+    max_files = args.max_files_per_unit
+    if max_files is None and isinstance(policy.get("max_files_per_unit"), int):
+        max_files = int(policy["max_files_per_unit"])
+    if max_files is None and ns == "docs_sweep":
+        max_files = 2
+
+    disjoint_files = bool(args.require_disjoint_files) or bool(policy.get("disjoint_files", False)) or (ns == "docs_sweep")
+    protect_paths: set[str] = set()
+    if isinstance(policy.get("protect_paths"), list):
+        protect_paths.update(str(p).strip() for p in policy["protect_paths"] if str(p).strip())
+    if ns == "docs_sweep":
+        protect_paths.update({CANONICAL_REQ_REL, LEGACY_REQ_REL})
+
+    short_circuit_empty = bool(policy.get("short_circuit_empty", True))
+    item_label = str(policy.get("item_label") or ("edit_unit" if ns == "docs_sweep" else "work_item"))
+    convoy_title = str(policy.get("title") or f"{ns}: {root_id}")
 
     try:
-        fm, body = parse_frontmatter_strict(plan_path.read_text(encoding="utf-8", errors="replace"))
-        units = _parse_docs_sweep_units(fm, body) if mode == "docs-sweep" else _parse_build_units(fm, body)
-    except (OSError, YamlError, ValueError) as exc:
+        if ns == "docs_sweep" and fm.get("schema") is not None and fm.get("schema") != "docs-sweep.plan.v1":
+            raise ValueError(f"schema must be 'docs-sweep.plan.v1', got {fm.get('schema')!r}")
+        units = _parse_generic_units(
+            fm,
+            body,
+            namespace=ns,
+            items_key=args.items_key,
+            max_files_per_unit=max_files,
+            require_disjoint_files=disjoint_files,
+            protect_paths=protect_paths,
+            require_h3_body=(ns == "docs_sweep"),
+            require_edit_id=(ns == "docs_sweep"),
+        )
+    except ValueError as exc:
         emit_stderr_digest("mint-convoy", [str(exc)])
         return EXIT_FAIL
 
     if not units:
         if not args.dry_run:
-            meta_key = "gc.docs_sweep.edit_count" if mode == "docs-sweep" else "gc.build.work_item_count"
-            _gc_bd_run("update", root_id, "--metadata", json.dumps({meta_key: "0"}, sort_keys=True))
-        out = {"convoy_id": "", "count": 0, "short_circuit": True}
-        print(json.dumps(out, sort_keys=True) if args.format == "json" else "short_circuit=true count=0")
+            empty_meta: dict[str, str] = {f"gc.{ns}.item_count": "0"}
+            if ns == "docs_sweep":
+                empty_meta["gc.docs_sweep.edit_count"] = "0"
+            elif ns == "build":
+                empty_meta["gc.build.work_item_count"] = "0"
+            _gc_bd_run("update", root_id, "--metadata", json.dumps(empty_meta, sort_keys=True))
+        out = {"convoy_id": "", "namespace": ns, "count": 0, "short_circuit": short_circuit_empty}
+        print(json.dumps(out, sort_keys=True) if args.format == "json" else f"short_circuit={str(short_circuit_empty).lower()} count=0")
         return EXIT_OK
 
     if args.dry_run:
         out = {
             "convoy_id": "dry-run-convoy",
+            "namespace": ns,
             "count": len(units),
             "short_circuit": False,
             "dry_run": True,
-            "mode": mode,
+            "mode": raw_mode,
             "items": [u["id"] for u in units],
         }
-        print(json.dumps(out, sort_keys=True) if args.format == "json" else f"dry-run: would mint {len(units)} {mode} beads")
+        print(json.dumps(out, sort_keys=True) if args.format == "json" else f"dry-run: would mint {len(units)} {ns} beads")
         return EXIT_OK
 
-    artifact_root = args.artifact_root or str(root_meta.get(f"gc.{'docs_sweep' if mode == 'docs-sweep' else 'build'}.artifact_root") or "")
-    convoy_meta: dict[str, str] = {"gc.root_bead_id": root_id, "gc.mint.mode": mode}
-    if mode == "docs-sweep":
-        convoy_meta["gc.docs_sweep.root_bead_id"] = root_id
-        convoy_meta["gc.docs_sweep.plan_path"] = str(plan_path)
-        if artifact_root:
-            convoy_meta["gc.docs_sweep.artifact_root"] = artifact_root
-    else:
-        convoy_meta["gc.build.root_bead_id"] = root_id
+    artifact_root = (
+        args.artifact_root
+        or str(root_meta.get(f"gc.{ns}.artifact_root") or "")
+        or str(root_meta.get("gc.artifact_root") or "")
+    )
+    convoy_meta: dict[str, str] = {
+        "gc.root_bead_id": root_id,
+        "gc.mint.mode": raw_mode,
+        "gc.mint.namespace": ns,
+        f"gc.{ns}.root_bead_id": root_id,
+        f"gc.{ns}.plan_path": str(plan_path),
+    }
+    if artifact_root:
+        convoy_meta[f"gc.{ns}.artifact_root"] = artifact_root
+    if ns == "build":
         convoy_meta["gc.build.decomposition_path"] = str(plan_path)
-        if artifact_root:
-            convoy_meta["gc.build.artifact_root"] = artifact_root
 
-    convoy_title = f"{mode}: {root_id}"
     c_out = _gc_bd_run("create", "--json", convoy_title, "-t", "convoy", "--metadata", json.dumps(convoy_meta, sort_keys=True)).stdout
     convoy_id = _extract_bead_id(c_out)
 
     id_map: dict[str, str] = {}
     for u in units:
-        if mode == "docs-sweep":
-            meta: dict[str, str] = {
-                "edit_unit": u["id"],
-                "owned_files": ",".join(u["files"]),
-                "gc.docs_sweep.root_bead_id": root_id,
-                "gc.docs_sweep.plan_path": str(plan_path),
-            }
-            if artifact_root:
-                meta["gc.docs_sweep.artifact_root"] = artifact_root
-            if args.binding_prefix:
-                meta["gc.binding_prefix"] = args.binding_prefix
-        else:
-            meta = {
-                "work_item": u["id"],
-                "gc.build.root_bead_id": root_id,
-                "gc.build.decomposition_path": str(plan_path),
-            }
-            if u.get("files"):
-                meta["owned_files"] = ",".join(u["files"])
-            if artifact_root:
-                meta["gc.build.artifact_root"] = artifact_root
-            if args.binding_prefix:
-                meta["gc.binding_prefix"] = args.binding_prefix
+        meta: dict[str, str] = {
+            item_label: u["id"],
+            f"gc.{ns}.root_bead_id": root_id,
+            f"gc.{ns}.plan_path": str(plan_path),
+            **u.get("metadata", {}),
+        }
+        if u.get("files"):
+            meta["owned_files"] = ",".join(u["files"])
+        if artifact_root:
+            meta[f"gc.{ns}.artifact_root"] = artifact_root
+        if ns == "build":
+            meta["gc.build.decomposition_path"] = str(plan_path)
+        if args.binding_prefix:
+            meta["gc.binding_prefix"] = args.binding_prefix
         b_out = _gc_bd_run(
             "create",
             "--json",
@@ -3424,27 +3604,27 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         _gc_bd_run("update", bead_id, "--parent", convoy_id)
         id_map[u["id"]] = bead_id
 
-    if mode == "build":
-        for u in units:
-            child_id = id_map[u["id"]]
-            for dep in u.get("depends_on") or []:
-                dep_bead = id_map.get(dep, dep)
-                _gc_bd_run("dep", "add", child_id, dep_bead)
-        root_update = {
-            "gc.input_convoy_id": convoy_id,
-            "gc.build.implementation_convoy_id": convoy_id,
-            "gc.build.work_item_count": str(len(units)),
-        }
-    else:
-        root_update = {
-            "gc.input_convoy_id": convoy_id,
-            "gc.docs_sweep.edit_convoy_id": convoy_id,
-            "gc.docs_sweep.edit_count": str(len(units)),
-        }
+    for u in units:
+        child_id = id_map[u["id"]]
+        for dep in u.get("depends_on") or []:
+            dep_bead = id_map.get(dep, dep)
+            _gc_bd_run("dep", "add", child_id, dep_bead)
+
+    root_update: dict[str, str] = {
+        "gc.input_convoy_id": convoy_id,
+        f"gc.{ns}.convoy_id": convoy_id,
+        f"gc.{ns}.item_count": str(len(units)),
+    }
+    if ns == "build":
+        root_update["gc.build.implementation_convoy_id"] = convoy_id
+        root_update["gc.build.work_item_count"] = str(len(units))
+    elif ns == "docs_sweep":
+        root_update["gc.docs_sweep.edit_convoy_id"] = convoy_id
+        root_update["gc.docs_sweep.edit_count"] = str(len(units))
     _gc_bd_run("update", root_id, "--metadata", json.dumps(root_update, sort_keys=True))
 
-    out = {"convoy_id": convoy_id, "count": len(units), "short_circuit": False}
-    print(json.dumps(out, sort_keys=True) if args.format == "json" else f"convoy_id={convoy_id} count={len(units)}")
+    out = {"convoy_id": convoy_id, "namespace": ns, "count": len(units), "short_circuit": False}
+    print(json.dumps(out, sort_keys=True) if args.format == "json" else f"convoy_id={convoy_id} namespace={ns} count={len(units)}")
     return EXIT_OK
 
 
@@ -3642,7 +3822,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 21. validate-verdict
     p = sub.add_parser("validate-verdict", help="Validate JSON or MD-frontmatter verdict")
     p.add_argument("--path", required=True)
-    p.add_argument("--mode", choices=("plan", "code", "research"), default="code")
+    p.add_argument("--mode", choices=("generic", "plan", "code", "research"), default="generic")
     p.add_argument("--expected-sha", default="")
     p.add_argument("--require-approve", action="store_true")
     p.add_argument("--format", choices=("json", "text"), default="json")
@@ -3728,10 +3908,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_rollback)
 
     # 32. mint-convoy
-    p = sub.add_parser("mint-convoy", help="Idempotently mint build/docs-sweep convoy and child beads")
+    p = sub.add_parser("mint-convoy", help="Formula-agnostic idempotent convoy & child bead minter")
     p.add_argument("--root", required=True, help="Workflow root bead ID")
-    p.add_argument("--plan", required=True, help="Path to sweep-plan.md or decomposition.md")
-    p.add_argument("--mode", choices=("build", "docs-sweep"), required=True)
+    p.add_argument("--plan", required=True, help="Path to plan/decomposition markdown file")
+    p.add_argument("--mode", default="auto", help="auto|generic|build|docs-sweep|<custom-namespace>")
+    p.add_argument("--namespace", default="", help="Override metadata namespace (default inferred from mode/schema)")
+    p.add_argument("--items-key", default="", help="Explicit frontmatter key containing item list")
+    p.add_argument("--max-files-per-unit", type=int, default=None, help="Optional cap on files per minted item")
+    p.add_argument("--require-disjoint-files", action="store_true", help="Enforce disjoint file ownership across items")
     p.add_argument("--artifact-root", default="")
     p.add_argument("--binding-prefix", default="")
     p.add_argument("--dry-run", action="store_true")

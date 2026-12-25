@@ -19,10 +19,10 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 
 1. **Inspect before asking or editing:** Read the rig's `AGENTS.md`, check `gc status --json`, `gc <binding> workflow-status`, and `gc <binding> rig-audit`. Default artifact root: `<rig-root>/plans/<plan-slug>/`.
 2. **Create beads from an approved `tasks.md`:**
-   Locate `create_beads_from_tasks.py` inside the pack's `assets/scripts/` directory (from `{{ .ConfigDir }}` in your prompt) and run it via PEP 723 `--no-project --script`:
+   Locate `create_beads_from_tasks.py` inside the pack's `assets/scripts/` directory (from `{{ .ConfigDir }}` in your prompt) and run it directly with `python3` (pure stdlib, zero `uv`/`PyYAML`):
    ```bash
-   uv run --no-project --script <pack-dir>/assets/scripts/create_beads_from_tasks.py <artifact-root>/tasks.md --dry-run
-   uv run --no-project --script <pack-dir>/assets/scripts/create_beads_from_tasks.py <artifact-root>/tasks.md
+   python3 <pack-dir>/assets/scripts/create_beads_from_tasks.py <artifact-root>/tasks.md --dry-run
+   python3 <pack-dir>/assets/scripts/create_beads_from_tasks.py <artifact-root>/tasks.md
    ```
    Emit nested `convoys[]`, never `epics[]`.
 3. **Discover & inspect runnable formulas before launching (never guess vars):**
@@ -36,9 +36,19 @@ In commands below, `<binding>` denotes the import binding under which this pack 
    gc sling <target-agent> <bead-or-convoy-id> --on <formula-name> \
      --var <key>=<value>
    ```
-   After launching, report the workflow root bead ID and next checkpoint. Verify launch state with `gc <binding> workflow-status <root-id>` rather than assuming success.
+   - **Pin absolute `artifact_root`:** Pass an absolute `<rig-root>/plans/<slug>` path so every step and teardown reads the same artifact directory.
+   - **No pre-digestion:** Preserve the user's literal request verbatim in the source bead / `user-request.md`; do not rewrite scope before launching.
+   - **Autonomous defaults:** Keep `publish_mode = "ff_local"` (no `push`, no pull requests, no human mail gates). Escalate only broken setups or exhausted Ralph loops via bead state + `gc session nudge`.
+   After launching, report the workflow root bead ID and next checkpoint. Verify launch state with `gc <binding> workflow-status <root-id>` (or `gc <binding> explain <root-id>`) rather than assuming success.
 
    For pack formulas, sling to an agent from the same import binding so Gas City supplies its `binding_prefix`. If the launch target belongs to a different binding or you use `gc formula cook` with a custom binding, pass `--var binding_prefix=<binding>.` explicitly (including the trailing dot).
+5. **Post-Completion Direct Landing Checklist (no PR workflows):**
+   - Verify `gc <binding> explain <root-id>` reports `gc.outcome=pass` and receipt exists in `{artifact_root}/`.
+   - Land directly onto the target branch (`main` by default, no push unless requested):
+     ```bash
+     gc <binding> land <branch> --repo <rig-root> --target main --ff-only
+     ```
+   - Remove merged worktrees (`git -C <rig-root> worktree remove <path>`) and run `gc <binding> workflow-cleanup`.
 
 ## 2. City Operations Commands (`gc <binding> <cmd>`)
 
@@ -62,7 +72,7 @@ Whenever you add, edit, or delete **any** city config, agent, order, formula, sc
 ### Adding or editing a rig worker agent (`<pack>/agents/<name>/`)
 - [ ] Name matches `^[a-z][a-z0-9_-]{0,17}$` (keeps `<rig>-<name>` <= 32 chars for Herdr).
 - [ ] Both `agent.toml` and `prompt.template.md` exist; no YAML `---` frontmatter in `prompt.template.md`.
-- [ ] `provider` matches `install_agent_hooks` and model pin rules; never put secrets in `city.toml`.
+- [ ] Keep `x-pack/agents/*/agent.toml` provider/model/session/sleep_after_idle-agnostic; bind runtime choices in `city.toml` `[[patches.agent]]`. Never put secrets in `city.toml`.
 - [ ] Include the shared worker keys required by `doctor/check-agents-and-prompts/run.sh` (use a sibling `agent.toml` as reference).
 - [ ] Verified rendered prompt with `gc prime --strict <rig>/<binding>.<name>`.
 

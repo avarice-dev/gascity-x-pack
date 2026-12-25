@@ -48,6 +48,9 @@ if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
   GC_ERR="$(mktemp)"
   trap 'rm -f "$GC_ERR"' EXIT INT TERM HUP
   BEAD_JSON="$(fetch_bead_json "$GC_BEAD_ID" "$GC_ERR")"
+  if [ "$CHECKPOINT" -eq 0 ] && [ "$(metadata_value "$BEAD_JSON" "gc.worktree.checkpoint")" = "true" ]; then
+    CHECKPOINT=1
+  fi
   ROOT_ID="$(metadata_value "$BEAD_JSON" "gc.root_bead_id")"
   ROOT_JSON="$BEAD_JSON"
   if [ -n "$ROOT_ID" ] && [ "$ROOT_ID" != "$GC_BEAD_ID" ]; then

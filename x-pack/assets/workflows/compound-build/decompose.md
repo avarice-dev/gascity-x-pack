@@ -1,21 +1,11 @@
-Decompose the approved requirements and plan into executable implementation work units.
+Decompose the approved requirements and plan into executable implementation work units and write `gc.build.decomposition_path` (`schema: gc.build.decomposition.v1`).
 
-Convert the approved requirements and plan into executable work units. The
-decomposition must preserve traceability back to the plan, create or identify
-the implementation beads that will form the implementation convoy, and avoid
-implementation choices not already supported by the approved artifacts.
+**Precedence hierarchy (Rank 1–5):** Canonical `REQUIREMENTS.md` > verbatim user request > approved plan > repo instructions > opinion. Query scoped active requirements via `python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/gc_ops.py" query --repo "$LAUNCHER_ROOT" --compact --paths "<planned-paths>"`. On a Rank-1 conflict, write `plans/requirements-proposals/<slug>.yaml` and fail closed (`gc.failure_class=hard`; no mail, no human gate).
 
-Create a new implementation convoy for the work units. Do not reuse the source
-or launch convoy from `gc.var.convoy_id`; that convoy only carried the original
-workflow request. The implementation convoy must contain only the runnable work
-unit beads that the drain stage should execute.
+**Convoy minting is deterministic:** Do **NOT** manually run `bd create` to create the implementation convoy. This step's check (`transition.sh`, `gc.transition.action = "mint-convoy"`, `gc.transition.mode = "build"`, pre-check `build-artifact-valid.sh`) validates `decomposition.md` and idempotently mints the convoy and child beads via `gc_ops.py mint-convoy` (writing `gc.input_convoy_id`, `gc.build.implementation_convoy_id`, and `gc.build.work_item_count`).
 
-Record the implementation convoy ID and decomposition path on the workflow root bead using `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set`:
+**Traceability boundary (H1):** Keep `REQ-*`, `TASK-*`, bead, and workflow IDs strictly inside `{artifact_root}/` — never require workers to embed them in tracked code, comments, tests, docs, or commit messages. Only canonical `REQUIREMENTS.md` IDs belong in tracked files when load-bearing.
 
-`"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set "gc.input_convoy_id=<implementation-convoy-id>" "gc.build.implementation_convoy_id=<implementation-convoy-id>" "gc.build.decomposition_path=<absolute path>"`
+Record `gc.build.decomposition_path=<absolute path>` via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set`, then close via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "Decomposition artifact written for deterministic convoy minting"`.
 
-Verify the recorded implementation convoy is not the original launch/source convoy.
-
-Before finishing this step, close it with `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "<concise reason>"` (never pass a bead ID to `finish-work`).
-
-Artifact validation: this stage is gated by `.gc-scripts/checks/build-artifact-valid.sh`, which validates the artifact recorded at `gc.build.decomposition_path` (fallback `gc.var.decomposition_path`) against schema `gc.build.decomposition.v1`. On repair attempts (`gc.attempt` greater than 1), read the validator errors from `gc.attempt_log` on the validation loop control bead (the dependent of this step bead) and repair the artifact in place instead of rewriting it. Two bounded repair attempts follow the first failure; exhausting them closes this stage with `gc.outcome=fail` and machine-readable validation errors that block downstream stages. Never ask questions in autonomous or headless mode; record unresolved ambiguity inside the artifact.
+On `gc.attempt > 1`, read errors from `gc.attempt_log` and repair `decomposition.md` in place.

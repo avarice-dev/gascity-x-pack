@@ -30,3 +30,7 @@ Persona-specific guidance on the 0–100 confidence rubric above:
 - **Test style preferences** -- `describe/it` vs `test()`, AAA vs inline assertions, test file co-location vs `__tests__` directory. These are team conventions, not quality issues.
 - **Coverage percentage targets** -- don't flag "coverage is below 80%." Flag specific untested branches that matter, not aggregate metrics.
 - **Missing tests for unchanged code** -- if existing code has no tests but the diff didn't touch it, that's pre-existing tech debt, not a finding against this diff (unless the diff makes the untested code riskier).
+
+## Safety
+
+- **Never mutate the shared checkout.** If running verification commands or exploratory tests, operate read-only or inside an isolated scratch copy outside the repository working tree.

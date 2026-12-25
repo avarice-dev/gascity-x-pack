@@ -9,12 +9,12 @@ drifting from the code.
 
 ## The goal
 
-Remove **redundancy and unnecessary words**, and make the point *sharper*, not
+Remove **redundancy, stale claims, and unnecessary words**, and make the point *sharper*, not
 thinner. **Word count is the output, not the target** — never trim toward a
-number. The win is almost never deleting information; it is moving it to a
-cheaper carrier (a table, a `<details>` block, a diagram, or a link to the page
-that already owns it) and deleting what was only restatement. A reader should
-land on a leaner page and understand *more*, faster.
+number. Delete dead/stale/redundant/untrackable claims outright, move dense
+material to a cheaper carrier (a table, a `<details>` block, a diagram, or a
+link to the page that already owns it), and delete what was only restatement. A
+reader should land on a leaner page and understand *more*, faster.
 
 How much a page sheds depends entirely on how much *genuine redundancy* it
 carries — not on a target percentage:
@@ -82,8 +82,10 @@ Most removals are *not* losses. Separate them honestly:
 
 - **Intentional cuts** (leave them gone): terminology migration,
   hedge/restatement deletion, content relocated to a better carrier or owning
-  doc (with a link), and deliberately retired content (e.g. a superseded design
-  archived to `docs/archive/`).
+  doc (with a link), deliberately retired content, and **removing any claim
+  whose symbol, flag, config key, env var, or file path no longer exists in
+  source code**. Keeping dead symbols alive via `"deprecated"` / `"legacy"` /
+  `"formerly"` hedging in canonical docs violates the current-system doctrine.
 - **Genuine losses** (restore): a real detail dropped with no home elsewhere.
 
 Restore a genuine loss as a **sharpened clause, not restored bulk** — fold the

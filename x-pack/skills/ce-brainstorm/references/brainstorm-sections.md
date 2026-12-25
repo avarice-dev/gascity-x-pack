@@ -292,7 +292,7 @@ The format-specific references describe how to render these sections in each
 output format:
 
 - **Markdown rendering:** `references/markdown-rendering.md`
-- **HTML rendering:** `references/html-rendering.md`
+- **HTML rendering:** `references/markdown-rendering.md`
 
 This reference (`brainstorm-sections.md`) is about WHAT the brainstorm
 contains; rendering references are about HOW each format presents it. The

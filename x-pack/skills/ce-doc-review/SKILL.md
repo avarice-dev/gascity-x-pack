@@ -4,6 +4,11 @@ description: Review requirements, plans, or specs with role-specific lenses. Use
 argument-hint: "[mode:headless|mode:non-interactive] [path/to/document.md]"
 ---
 
+> **Gas City Headless / Autonomous Adapter:**
+> - **No interactive side-doors:** Never invoke `AskUserQuestion`, human approval gates, mail, PR creation/commentary (`gh pr ...`, `--pr`), `Agent`/`Task` subagents, `ce-worktree`, `isolation: "worktree"`, `git branch -m` / `git checkout -b` / `git pull origin`, or `.compound-engineering/config.local.yaml`.
+> - **Artifact root:** Write all artifacts under `{artifact_root}` (never `/tmp/compound-engineering/`).
+> - **Single source of truth:** Respect `docs/REQUIREMENTS.md` (Rank 1) and obey the claimed step's artifact schema.
+
 # Document Review
 
 Help the author finish a sound planning document they can execute against. Find defects that would change the work's outcome or materially hinder execution, apply clearly authorized fixes, and return concise, evidence-backed findings. Judge the document by whether it guides correct work, not by how much detail it contains. An adequate document needs no changes.
@@ -14,8 +19,8 @@ Adapted from EveryInc's `compound-engineering` `ce-doc-review` for Gas City's se
 
 - **Headless / non-interactive (`mode:headless` or `mode:non-interactive`, or inside any Gas City workflow worker):**
   - Never ask blocking questions or wait for user input.
-  - Apply only `safe_auto` mechanical single-file Markdown fixes at confidence `75` or `100` with a concrete `suggested_fix` (e.g. typos, broken internal links, formatting/numbering drift derivable from authoritative text — never meaning-changing edits or new behavioral requirements).
-  - Return the structured review summary ending with `Review complete` so `ce-plan` (`references/plan-handoff.md`) can surface counts and continue.
+  - Apply only `gated_auto` mechanical single-file Markdown fixes at confidence `75` or `100` with a concrete `suggested_fix` (e.g. typos, broken internal links, formatting/numbering drift derivable from authoritative text — never meaning-changing edits or new behavioral requirements).
+  - Return the structured review summary ending with `Review complete` so `ce-plan` (`../ce-plan/references/plan-handoff.md`) can surface counts and continue.
 - **Interactive (direct mayor/rig-owner invocation without `mode:headless` / `mode:non-interactive`):**
   - Present retained findings grouped by bucket (auto-applied fixes, proposed fixes, open decisions, FYI observations) and walk through decisions using the host's question tool (or a numbered list if no question tool is available).
 
@@ -58,10 +63,10 @@ Always run the two core lenses, plus any conditional lens whose activation signa
    - `confidence: 0` or `25` → **drop silently**.
    - `confidence: 50` → **`fyi` only** (never auto-apply, never promote to `proposed_fix` or `decision`).
    - `confidence: 75` or `100` (actionable tier):
-     - `safe_auto` with a concrete non-empty `suggested_fix` (strictly mechanical, single-file Markdown correction with one right answer that does not change meaning) → apply directly to the target Markdown file and re-read edited hunks to verify clean formatting.
+     - `gated_auto` with a concrete non-empty `suggested_fix` (strictly mechanical, single-file Markdown correction with one right answer that does not change meaning) → apply directly to the target Markdown file and re-read edited hunks to verify clean formatting.
      - `gated_auto` with a concrete non-empty `suggested_fix` (specific, verified fix that changes meaning to deliver the agreed outcome, such as resolving behavior contradictions or adding implied acceptance criteria) → **`proposed_fix`** (do not auto-apply silently; report for author approval).
      - `manual` (unresolved owner choice or missing information) → **`decision`** (report with concrete options).
-     - Any `safe_auto` or `gated_auto` finding missing a concrete `suggested_fix` is downgraded to `decision` or dropped if unverified.
+     - Any `gated_auto` or `gated_auto` finding missing a concrete `suggested_fix` is downgraded to `decision` or dropped if unverified.
 4. **Output summary:**
    - Report `fixes_applied`, `proposed_fixes_count`, `decisions_count`, `fyi_count`, and `p0_p1_count`, followed by concise bulleted findings (file/heading, severity, concrete impact, recommended change).
    - End headless/non-interactive runs with the literal line `Review complete`.

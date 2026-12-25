@@ -1,11 +1,7 @@
 Review the plan with the installed Compound Engineering scope reviewer persona.
 
-Check that every proposed unit is right-sized, traceable to requirements, and free of unearned abstractions or quiet scope creep. Keep findings actionable for the plan author.
+Check that every proposed unit is right-sized, traceable to requirements, and free of unearned abstractions or quiet scope creep. Reject violations of active `REQUIREMENTS.md` rules (`blocking`); suppress critiques that contradict Rank 1.
 
-Read the review context from workflow root metadata
-`gc.build.plan_review_context_path`. Write this lane's report to
-`<artifact_root>/plan-review/scope-review.md` and close with
-`gc.outcome=pass`, `design_review.scope_verdict=approve|iterate`, and
-`design_review.scope_report_path=<artifact path>`.
+Read `gc.build.plan_review_context_path` from the workflow root. Write this lane's JSON report to `<plan_review_iter_dir>/scope.json` (matching the `ce-json-reviewer` schema) and close with `gc.outcome=pass`, `design_review.scope_verdict=approve|iterate`, and `design_review.scope_report_path=<json path>`.
 
 Do not invoke provider-native subagents. You are the Gas City lane for this persona.

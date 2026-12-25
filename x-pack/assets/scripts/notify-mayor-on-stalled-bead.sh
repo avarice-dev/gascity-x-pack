@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 # notify-mayor-on-stalled-bead — detect alive-but-stalled workflow workers and
-# wake this pack's mayor session with `gc mail send --notify`.
+# wake this pack's mayor session with `gc session nudge`.
 #
-# Zero-token exec order: runs on a 10m cooldown in bash/jq. When all workflows
+# Zero-token exec order: runs on a 15m cooldown in bash/jq. When all workflows
 # are healthy and progressing, exits 0 silently with zero LLM calls.
 #
-# Stall heuristic (avoids false positives on long-running active tasks):
-#   1. Find assigned `in_progress` workflow step beads across all non-HQ rigs
-#      (those carrying `gc.root_bead_id`, excluding `human` and `mayor`).
-#   2. Skip beads legitimately parked on a human gate / active session wait.
-#   3. Track a fingerprint of `gc session logs <sid> --tail 5` (plus bead
-#      `updated_at`) in runtime state. Whenever the bead or session logs change,
-#      reset the bead's `last_activity_epoch` to now.
-#   4. Alert mayor only when BOTH:
-#        - bead age since `updated_at` >= STALE_SECONDS (default 1200s / 20m)
-#        - session has shown no new log/bead activity for >= STALE_SECONDS
-#   5. Dedupe alerts per bead with RENOTIFY_SECONDS (default 3600s / 60m).
+# Covers:
+#   - Alive-but-stalled workers (including ACP sessions without transcripts,
+#     falling back to bead `updated_at` + session metadata fingerprinting).
+#   - acp-readloop-watchdog (active ACP sessions silent >= 2x STALE_SECONDS).
+#   - claim-contention-alert (multiple in_progress beads claimed by one session).
+#
+# Uses `gc session nudge` (zero `gc mail` dependency).
 set -euo pipefail
 
 if ! command -v jq >/dev/null 2>&1; then
@@ -25,7 +21,6 @@ fi
 
 CITY="${GC_CITY_PATH:-${GC_CITY:-${GC_STORE_ROOT:-.}}}"
 GC_BIN="${GC_BIN:-gc}"
-# Empty means "resolve this pack's mayor session when there is something to send".
 RECIPIENT="${GC_STALLED_BEAD_RECIPIENT:-}"
 # shellcheck source=lib-session-aliases.sh
 . "$(dirname "$0")/lib-session-aliases.sh"
@@ -43,14 +38,12 @@ NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STATE="$(cat "$STATE_FILE" 2>/dev/null || true)"
 echo "$STATE" | jq -e 'type == "object"' >/dev/null 2>&1 || STATE='{}'
 
-# Collect live session metadata once so we can check state and open waits.
 if ! SESSIONS_JSON="$("$GC_BIN" --city "$CITY" session list --json 2>/dev/null)" ||
    ! printf '%s' "$SESSIONS_JSON" | jq -e 'type == "object" and (.sessions | type == "array")' >/dev/null 2>&1; then
     echo "notify-mayor-on-stalled-bead: failed to list sessions in $CITY" >&2
     exit 1
 fi
 
-# Collect durable waits from gc wait list --json (gc session list omits wait fields).
 OPEN_WAIT_SESSIONS=""
 if WAITS_JSON="$("$GC_BIN" --city "$CITY" wait list --json 2>/dev/null)" &&
    printf '%s' "$WAITS_JSON" | jq -e 'type == "object" and (.waits | type == "array")' >/dev/null 2>&1; then
@@ -85,10 +78,18 @@ iso_to_epoch() {
     date -u -d "$ts" +%s 2>/dev/null || echo 0
 }
 
+nudge_mayor() {
+    local message="$1"
+    ensure_mayor_recipient || return 1
+    "$GC_BIN" --city "$CITY" session nudge "$RECIPIENT" "$message" >/dev/null
+}
+
 NOTIFIED=0
 FAILED=0
 QUERY_FAILED=0
 SEEN_IDS="[]"
+SESSION_CLAIMS_FILE="$(mktemp)"
+trap 'rm -f "$SESSION_CLAIMS_FILE"' EXIT
 
 while IFS= read -r rig; do
     [ -n "$rig" ] || continue
@@ -131,8 +132,6 @@ while IFS= read -r rig; do
 
         SEEN_IDS="$(printf '%s' "$SEEN_IDS" | jq --arg id "$BEAD_ID" '. + [$id]')"
 
-        # Check live session info (skip dead sessions — orphan-sweep owns those).
-        # Prefer exact session ID match; fall back to alias/name only if unambiguous.
         SESSION_MATCHES="$(printf '%s' "$SESSIONS_JSON" | jq -c --arg sid "$SESSION_ID" --arg asg "$ASSIGNEE" '
             [ .sessions[]? | select(.id == $sid or .id == $asg) ] as $exact
             | if ($exact | length) > 0 then $exact
@@ -152,6 +151,9 @@ while IFS= read -r rig; do
         RESOLVED_SID="$(printf '%s' "$SESSION_ROW" | jq -r '.id // empty')"
         [ -n "$RESOLVED_SID" ] && SESSION_ID="$RESOLVED_SID"
 
+        # Record claim for claim-contention detection across rigs.
+        printf '%s\t%s\n' "$SESSION_ID" "$BEAD_ID" >> "$SESSION_CLAIMS_FILE"
+
         SESSION_STATE="$(printf '%s' "$SESSION_ROW" | jq -r '(.state // "") | ascii_downcase')"
         SESSION_WAIT="$(printf '%s' "$SESSION_ROW" | jq -r '.wait // empty')"
         HAS_OPEN_WAIT=0
@@ -159,7 +161,6 @@ while IFS= read -r rig; do
             HAS_OPEN_WAIT=1
         fi
 
-        # Skip sessions legitimately parked on an active wait or asleep.
         if [ "$HAS_OPEN_WAIT" -eq 1 ] || [ -n "$SESSION_WAIT" ] || [ "$SESSION_STATE" = "asleep" ] || [ "$SESSION_STATE" = "suspended" ] || [ "$SESSION_STATE" = "closed" ]; then
             continue
         fi
@@ -171,7 +172,6 @@ while IFS= read -r rig; do
         fi
         BEAD_IDLE_SECONDS=$((NOW_EPOCH - UPDATED_EPOCH))
 
-        # Fast-path: bead itself was updated recently.
         if [ "$UPDATED_EPOCH" -gt 0 ] && [ "$BEAD_IDLE_SECONDS" -lt "$STALE_SECONDS" ]; then
             STATE="$(printf '%s' "$STATE" | jq \
                 --arg id "$BEAD_ID" \
@@ -182,26 +182,23 @@ while IFS= read -r rig; do
             continue
         fi
 
-        # Bead hasn't been updated for >= STALE_SECONDS. Check whether the
-        # worker session has produced new log output since our last check.
-        # Treat log-read failure as an observation error rather than inactivity.
-        if ! RAW_LOG="$("$GC_BIN" --city "$CITY" session logs "$SESSION_ID" --tail 5 2>/dev/null)"; then
-            echo "notify-mayor-on-stalled-bead: warning: failed to read logs for session $SESSION_ID (bead $BEAD_ID); skipping tick" >&2
-            continue
+        # Check worker logs; when unavailable (common for ACP sessions), fall back
+        # to bead updated_at + session metadata instead of skipping forever.
+        LOGS_UNAVAILABLE=0
+        if RAW_LOG="$("$GC_BIN" --city "$CITY" session logs "$SESSION_ID" --tail 5 2>/dev/null)"; then
+            LOG_TAIL="$(printf '%s\n' "$RAW_LOG" | tail -n 20)"
+            FINGERPRINT="$(hash_text "${UPDATED_AT}|${LOG_TAIL}")"
+        else
+            LOGS_UNAVAILABLE=1
+            META_FP="$(printf '%s' "$SESSION_ROW" | jq -r '[.state // "", .last_nudge_delivered_at // "", .execution_claim_nudge_at // ""] | join("|")')"
+            FINGERPRINT="$(hash_text "NO_LOGS|${UPDATED_AT}|${META_FP}")"
         fi
-        LOG_TAIL="$(printf '%s\n' "$RAW_LOG" | tail -n 20)"
-        FINGERPRINT="$(hash_text "${UPDATED_AT}|${LOG_TAIL}")"
 
         PREV_FP="$(printf '%s' "$STATE" | jq -r --arg id "$BEAD_ID" '.[$id].fingerprint // ""')"
         PREV_ACT="$(printf '%s' "$STATE" | jq -r --arg id "$BEAD_ID" '.[$id].last_activity_epoch // 0')"
         LAST_NOTIFIED="$(printf '%s' "$STATE" | jq -r --arg id "$BEAD_ID" '.[$id].last_notified_epoch // 0')"
 
         if [ "$FINGERPRINT" != "$PREV_FP" ] || [ "$PREV_ACT" -eq 0 ]; then
-            # First observation or session produced new output since last sweep.
-            # On first observation of an already-old bead, start the quiet clock
-            # now so we require at least one quiet interval before paging mayor,
-            # UNLESS bead has been untouched for >= 2x STALE_SECONDS with no
-            # prior record (catches long stalls immediately on first deploy).
             if [ "$PREV_ACT" -eq 0 ] && [ "$BEAD_IDLE_SECONDS" -ge $((STALE_SECONDS * 2)) ]; then
                 EFF_ACT="$UPDATED_EPOCH"
             else
@@ -218,26 +215,28 @@ while IFS= read -r rig; do
         fi
 
         QUIET_SECONDS=$((NOW_EPOCH - PREV_ACT))
-        if [ "$QUIET_SECONDS" -lt "$STALE_SECONDS" ]; then
+        THRESHOLD="$STALE_SECONDS"
+        if [ "$LOGS_UNAVAILABLE" -eq 1 ]; then
+            THRESHOLD=$((STALE_SECONDS * 2))
+        fi
+        if [ "$QUIET_SECONDS" -lt "$THRESHOLD" ]; then
             continue
         fi
 
-        # Respect re-notify cooldown so mayor isn't spammed every 10m.
         if [ "$LAST_NOTIFIED" -gt 0 ] && [ $((NOW_EPOCH - LAST_NOTIFIED)) -lt "$RENOTIFY_SECONDS" ]; then
             continue
         fi
 
         QUIET_MINS=$((QUIET_SECONDS / 60))
-
-        # Mail persists across session boundaries: send identifiers only, never
-        # terminal output, which can hold credentials or private repository data.
-        SUBJECT="STALLED BEAD: $BEAD_ID (${QUIET_MINS}m quiet)"
-        BODY="Bead:    $BEAD_ID
+        NOTE=""
+        if [ "$LOGS_UNAVAILABLE" -eq 1 ]; then
+            NOTE=" (logs unavailable — ACP or missing transcript; possible readLoop stall)"
+        fi
+        MSG="STALLED BEAD: $BEAD_ID (${QUIET_MINS}m quiet)${NOTE}
 Session: $SESSION_ID
-Quiet:   ${QUIET_MINS}m
 Inspect: gc session peek $SESSION_ID"
 
-        if ensure_mayor_recipient && "$GC_BIN" --city "$CITY" mail send "$RECIPIENT" -s "$SUBJECT" -m "$BODY" --notify >/dev/null; then
+        if nudge_mayor "$MSG"; then
             STATE="$(printf '%s' "$STATE" | jq \
                 --arg id "$BEAD_ID" \
                 --argjson now "$NOW_EPOCH" \
@@ -245,13 +244,36 @@ Inspect: gc session peek $SESSION_ID"
                 '.[$id] = ((.[$id] // {}) + {last_notified_epoch: $now, last_notified_iso: $now_iso})')"
             NOTIFIED=$((NOTIFIED + 1))
         else
-            echo "notify-mayor-on-stalled-bead: FAILED to mail ${RECIPIENT:-mayor (unresolved)} for $BEAD_ID" >&2
+            echo "notify-mayor-on-stalled-bead: FAILED to nudge ${RECIPIENT:-mayor (unresolved)} for $BEAD_ID" >&2
             FAILED=$((FAILED + 1))
         fi
     done <<< "$ROWS"
 done <<< "$RIG_NAMES"
 
-# Prune entries for beads no longer in_progress after retention window.
+# Claim-contention check: alert if a single session holds >1 in_progress bead.
+if [ -s "$SESSION_CLAIMS_FILE" ]; then
+    while IFS=$'\t' read -r sid count beads; do
+        [ -n "$sid" ] || continue
+        [ "$count" -gt 1 ] || continue
+        KEY="contention:${sid}"
+        LAST_C="$(printf '%s' "$STATE" | jq -r --arg id "$KEY" '.[$id].last_notified_epoch // 0')"
+        if [ "$LAST_C" -gt 0 ] && [ $((NOW_EPOCH - LAST_C)) -lt "$RENOTIFY_SECONDS" ]; then
+            continue
+        fi
+        MSG="CLAIM CONTENTION: session $sid holds $count in_progress beads: $beads"
+        if nudge_mayor "$MSG"; then
+            STATE="$(printf '%s' "$STATE" | jq \
+                --arg id "$KEY" \
+                --argjson now "$NOW_EPOCH" \
+                --arg now_iso "$NOW_ISO" \
+                '.[$id] = {last_activity_epoch: $now, last_notified_epoch: $now, last_notified_iso: $now_iso}')"
+            NOTIFIED=$((NOTIFIED + 1))
+        else
+            FAILED=$((FAILED + 1))
+        fi
+    done < <(awk -F'\t' '{c[$1]++; b[$1]=(b[$1]?b[$1]","$2:$2)} END {for (s in c) if (c[s]>1) printf "%s\t%d\t%s\n", s, c[s], b[s]}' "$SESSION_CLAIMS_FILE")
+fi
+
 if PRUNED_STATE="$(printf '%s' "$STATE" | jq \
     --argjson seen "$SEEN_IDS" \
     --argjson now "$NOW_EPOCH" \
@@ -273,7 +295,7 @@ printf '%s\n' "$STATE" > "$TMP"
 mv -f "$TMP" "$STATE_FILE"
 
 if [ "$NOTIFIED" -gt 0 ]; then
-    echo "notify-mayor-on-stalled-bead: alerted $RECIPIENT on $NOTIFIED stalled bead(s)"
+    echo "notify-mayor-on-stalled-bead: nudged $RECIPIENT on $NOTIFIED alert(s)"
 fi
 
 if [ "$FAILED" -gt 0 ]; then

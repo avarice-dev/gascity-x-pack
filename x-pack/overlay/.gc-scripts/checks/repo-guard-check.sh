@@ -16,8 +16,8 @@ CHECK_NAME="repo-guard-check"
 # shellcheck source=lib-check-helpers.sh
 source "$SCRIPT_DIR/lib-check-helpers.sh"
 
-MODE="gate"
-BUNDLE="work"
+MODE=""
+BUNDLE=""
 DIFF_RANGE=""
 BASE_SHA=""
 HEAD_SHA=""
@@ -62,29 +62,38 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case "$MODE" in
-  gate|diff-guard) ;;
-  *) fail_infra "invalid --mode '$MODE' (expected gate|diff-guard)" ;;
-esac
-
 GC_OPS="$SCRIPT_DIR/../gc_ops.py"
 [ -f "$GC_OPS" ] || fail_infra "gc_ops.py not found at $GC_OPS"
 command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
 
-# Resolve repo/artifact context from bead metadata when not supplied on CLI.
-if [ -z "$REPO_PATH" ] && [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
+# Resolve repo/artifact/mode context from bead metadata when not supplied on CLI
+# (gc v1.5.1 [steps.check.check] has no args/env).
+if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
   GC_ERR="$(mktemp)"
   trap 'rm -f "$GC_ERR"' EXIT INT TERM HUP
   BEAD_JSON="$(fetch_bead_json "$GC_BEAD_ID" "$GC_ERR")"
+  [ -n "$MODE" ] || MODE="$(metadata_value "$BEAD_JSON" "gc.guard.mode")"
+  [ -n "$BUNDLE" ] || BUNDLE="$(metadata_value "$BEAD_JSON" "gc.guard.bundle")"
+  if [ "$FULL" -eq 0 ] && [ "$(metadata_value "$BEAD_JSON" "gc.guard.full")" = "true" ]; then
+    FULL=1
+  fi
+  if [ "$STRICT" -eq 0 ] && [ "$(metadata_value "$BEAD_JSON" "gc.guard.strict")" = "true" ]; then
+    STRICT=1
+  fi
+  if [ "$SKIP_DIFF_GUARD" -eq 0 ] && [ "$(metadata_value "$BEAD_JSON" "gc.guard.skip_diff_guard")" = "true" ]; then
+    SKIP_DIFF_GUARD=1
+  fi
   ROOT_ID="$(metadata_value "$BEAD_JSON" "gc.root_bead_id")"
   ROOT_JSON="$BEAD_JSON"
   if [ -n "$ROOT_ID" ] && [ "$ROOT_ID" != "$GC_BEAD_ID" ]; then
     ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
   fi
-  REPO_PATH="$(metadata_value "$BEAD_JSON" "gc.work_dir")"
-  [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$BEAD_JSON" "work_dir")"
-  [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
-  [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "work_dir")"
+  if [ -z "$REPO_PATH" ]; then
+    REPO_PATH="$(metadata_value "$BEAD_JSON" "gc.work_dir")"
+    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$BEAD_JSON" "work_dir")"
+    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
+    [ -n "$REPO_PATH" ] || REPO_PATH="$(metadata_value "$ROOT_JSON" "work_dir")"
+  fi
   if [ -z "$ARTIFACT_ROOT" ]; then
     ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.build.artifact_root")"
     [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
@@ -100,6 +109,13 @@ if [ -z "$REPO_PATH" ] && [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}"
     [ -n "$HEAD_SHA" ] || HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
   fi
 fi
+
+[ -n "$MODE" ] || MODE="gate"
+[ -n "$BUNDLE" ] || BUNDLE="work"
+case "$MODE" in
+  gate|diff-guard) ;;
+  *) fail_infra "invalid --mode / gc.guard.mode '$MODE' (expected gate|diff-guard)" ;;
+esac
 
 if [ -z "$REPO_PATH" ]; then
   REPO_PATH="$(resolve_rig_root "$SCRIPT_DIR")"

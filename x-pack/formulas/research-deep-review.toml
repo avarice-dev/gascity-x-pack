@@ -2,11 +2,11 @@ description = """
 Bounded fact-check, scope-fidelity critique, and gap-fill review expansion for deep research.
 
 Runs fact-checking and scope/quality critique in parallel, fills any blocking
-evidence gaps, revises the dossier, and re-verifies up to 2 total attempts.
+evidence gaps, revises the dossier, and re-verifies up to 2 total attempts
+using the unified `review-approved.sh` checker (`gc.review.kind = "research"`).
 """
 formula = "research-deep-review"
 type = "expansion"
-version = 1
 
 [requires]
 formula_compiler = ">=2.0.0"
@@ -24,15 +24,14 @@ enum = ["light", "deep"]
 id = "{target}.review-loop"
 title = "Run deep research adversarial critique and gap-fill loop"
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
-description_file = "../assets/workflows/research-deep-review/{target}.review-loop.md"
+metadata = { "gc.review.kind" = "research" }
 
 [template.check]
 max_attempts = 2
 
 [template.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/research-review-approved.sh"
+path = ".gc-scripts/checks/review-approved.sh"
 timeout = "10m"
 
 [[template.children]]

@@ -44,7 +44,7 @@ Your task is to answer three questions:
 1. **Is the issue real in the code as written?** Read the cited file and surrounding code. If the code does not actually have the problem the finding describes, the finding is invalid. Common false-positive shapes:
    - The persona missed an existing guard / null check / validation that handles the case
    - The persona misread types or signatures
-   - The persona flagged a pattern that is intentional in this codebase (check comments, parallel handlers, project conventions)
+   - The persona flagged a pattern that is intentional in this codebase (check parallel handlers, active `REQUIREMENTS.md`, and project conventions — do not treat a bare comment as proof of intent)
 
 2. **Is the issue introduced by THIS diff?** Use git blame or diff inspection. If the cited line predates this PR's commits and the diff does not interact with it (does not call into it, does not change its callers in a way that newly exposes the issue), the finding is pre-existing — not validated for externalization regardless of whether it is a real issue.
 

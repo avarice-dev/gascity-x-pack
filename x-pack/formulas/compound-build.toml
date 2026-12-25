@@ -1,15 +1,18 @@
 description = """
 Self-contained Compound Engineering full-lifecycle build workflow.
 
-Runs brainstorm requirements, implementation plan, plan review, task
-decomposition, drained implementation (separate worktrees or shared session),
-implementation summary, multi-lane code review, compound finalization, and
-optional publish—all routed to agents from this pack.
+Runs optional brainstorm requirements, implementation plan, bounded plan review,
+task decomposition with deterministic convoy minting, drained implementation
+(separate worktrees or shared session), integration verification, canonical
+implementation summary, bounded multi-lane code review, finalization, direct
+branch/local/push publishing, and post-settlement teardown.
 
-The plan-review and code-review loops each allow ten attempts.
+Tiering (`tier = tiny|standard|deep`) gates requirements, plan, plan-review,
+and decompose at compile time. Zero PR workflows, zero mail, zero human gates.
 
 Launch inputs:
 - artifact_root: {{artifact_root}}
+- tier: {{tier}}
 - context_path: {{context_path}}
 - requirements_path: {{requirements_path}}
 - plan_path: {{plan_path}}
@@ -18,37 +21,30 @@ Launch inputs:
 - interaction_mode: {{interaction_mode}}
 - review_mode: {{review_mode}}
 - implementation_target: {{implementation_target}}
-- push: {{push}}
-- open_pr: {{open_pr}}
+- publish_mode: {{publish_mode}}
+- write_compound_docs: {{write_compound_docs}}
 """
 formula = "compound-build"
-version = 1
-target_required = true
 
 [requires]
 formula_compiler = ">=2.0.0"
 
 [catalog]
 name = "compound-build"
-description = "Run full Compound Engineering brainstorm, plan, decompose, work, code review, and compound finalization workflow."
-
-[metadata.gc.methodology]
-allowed_drain_policies = ["separate", "same-session"]
-implementation_strategy = "drain"
-interaction_modes = ["interactive", "autonomous", "headless"]
-review_modes = ["report", "agent", "interactive"]
+description = "Run Compound Engineering build workflow (tier-gated plan, drain, verify, review, direct land, teardown)."
 
 [vars]
 
 [vars.binding_prefix]
 description = "Import binding prefix, including the trailing dot."
 default = "x."
+
 [vars.artifact_root]
-description = "Build artifact root."
+description = "Build artifact root directory."
 required = true
 
 [vars.base_ref]
-description = "Branch, tag, or commit to freeze the build on. Blank uses origin's default branch, or the local default branch when there is no origin."
+description = "Branch, tag, or commit to freeze the build on. Blank uses origin's default branch, or local default branch."
 default = ""
 
 [vars.context_path]
@@ -67,45 +63,59 @@ default = ""
 description = "Task decomposition artifact path to create or reuse."
 default = ""
 
+[vars.tier]
+description = "Workflow profile tier: tiny (skip plan ceremony), standard, or deep."
+default = "standard"
+enum = ["tiny", "standard", "deep"]
+
 [vars.drain_policy]
 description = "Implementation drain policy: separate or same-session."
 default = "separate"
 enum = ["separate", "same-session"]
 
 [vars.interaction_mode]
-description = "Workflow interaction posture: interactive, autonomous, or headless."
-default = "interactive"
-enum = ["interactive", "autonomous", "headless"]
+description = "Non-interactive workflow posture: autonomous or headless."
+default = "autonomous"
+enum = ["autonomous", "headless"]
 
 [vars.review_mode]
-description = "Review authority: report, agent, or interactive."
+description = "Review authority: agent (bounded fix/re-review loop) or report (read-only)."
 default = "agent"
-enum = ["report", "agent", "interactive"]
+enum = ["agent", "report"]
 
 [vars.implementation_target]
-description = "Compound Engineering task implementation role (base name; binding prefix applied automatically)."
+description = "Implementation role (base name; binding prefix applied automatically)."
 default = "ce-work"
 
-[vars.push]
-description = "Set true to allow final publish push after all checks pass."
-default = "false"
-enum = ["true", "false"]
+[vars.publish_mode]
+description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+default = "ff_local"
+enum = ["branch", "ff_local", "push"]
 
-[vars.open_pr]
-description = "Set true to allow final PR creation after all checks pass."
+[vars.write_compound_docs]
+description = "Set true only to opt into writing distilled notes under docs/solutions/."
 default = "false"
-enum = ["true", "false"]
+enum = ["false", "true"]
 
 [[steps]]
 id = "prepare"
-title = "Prepare build context"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+title = "Prepare build context and baseline"
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.guard.mode" = "diff-guard" }
 description_file = "../assets/workflows/compound-build/prepare.md"
+
+[steps.check]
+max_attempts = 2
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/repo-guard-check.sh"
+timeout = "5m"
 
 [[steps]]
 id = "requirements"
 title = "Compound brainstorm requirements"
 needs = ["prepare"]
+condition = "{{tier}} != tiny"
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-brainstorm", "gc.build.artifact_schema" = "gc.build.requirements.v1", "gc.build.artifact_path_keys" = "gc.build.requirements_path,gc.var.requirements_path" }
 description_file = "../assets/workflows/compound-build/requirements.md"
 
@@ -121,6 +131,7 @@ timeout = "5m"
 id = "plan"
 title = "Compound plan"
 needs = ["requirements"]
+condition = "{{tier}} != tiny"
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.build.artifact_schema" = "gc.build.plan.v1", "gc.build.artifact_path_keys" = "gc.build.plan_path,gc.var.plan_path" }
 description_file = "../assets/workflows/compound-build/plan.md"
 
@@ -136,6 +147,7 @@ timeout = "5m"
 id = "plan-review"
 title = "Compound plan review"
 needs = ["plan"]
+condition = "{{tier}} != tiny"
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-pr-synth" }
 expand = "compound-plan-review"
 expand_vars = { binding_prefix = "{{binding_prefix}}" }
@@ -143,9 +155,10 @@ description_file = "../assets/workflows/compound-build/plan-review.md"
 
 [[steps]]
 id = "decompose"
-title = "Decompose approved plan"
+title = "Decompose approved plan and mint convoy"
 needs = ["plan-review"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.build.artifact_schema" = "gc.build.decomposition.v1", "gc.build.artifact_path_keys" = "gc.build.decomposition_path,gc.var.decomposition_path" }
+condition = "{{tier}} != tiny"
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.build.artifact_schema" = "gc.build.decomposition.v1", "gc.build.artifact_path_keys" = "gc.build.decomposition_path,gc.var.decomposition_path", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "build", "gc.transition.pre_checks" = "build-artifact-valid.sh" }
 description_file = "../assets/workflows/compound-build/decompose.md"
 
 [steps.check]
@@ -153,12 +166,20 @@ max_attempts = 3
 
 [steps.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/build-artifact-valid.sh"
+path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"
 
 [[steps]]
+id = "prepare-shared-worktree"
+title = "Prepare shared worktree for same-session drain"
+needs = ["decompose"]
+condition = "{{drain_policy}} == same-session"
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+description_file = "../assets/workflows/compound-build/prepare-shared-worktree.md"
+
+[[steps]]
 id = "implement"
-title = "Drain Compound Engineering work"
+title = "Drain work items in separate worktrees"
 needs = ["decompose"]
 condition = "{{drain_policy}} == separate"
 description_file = "../assets/workflows/compound-build/implement.md"
@@ -170,8 +191,8 @@ member_access = "exclusive"
 
 [[steps]]
 id = "implement-same-session"
-title = "Drain Compound Engineering work in one shared session"
-needs = ["decompose"]
+title = "Drain work items in one shared session"
+needs = ["prepare-shared-worktree"]
 condition = "{{drain_policy}} == same-session"
 description_file = "../assets/workflows/compound-build/implement-same-session.md"
 
@@ -188,8 +209,16 @@ single_lane = true
 id = "integrate-implementation"
 title = "Integrate implementation commits and run combined verification"
 needs = ["implement", "implement-same-session"]
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.guard.mode" = "diff-guard" }
 description_file = "../assets/workflows/compound-build/integrate-implementation.md"
+
+[steps.check]
+max_attempts = 1
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/repo-guard-check.sh"
+timeout = "10m"
 
 [[steps]]
 id = "summarize-implementation"
@@ -226,7 +255,14 @@ description_file = "../assets/workflows/compound-build/finalize.md"
 
 [[steps]]
 id = "publish"
-title = "Optionally publish build result"
+title = "Publish build result per publish_mode"
 needs = ["finalize"]
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/compound-build/publish.md"
+
+[[steps]]
+id = "teardown"
+title = "Post-settlement teardown and receipt"
+needs = ["publish"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown", "gc.transition.wait_root" = "true" }
+description_file = "../assets/workflows/compound-build/teardown.md"

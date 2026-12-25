@@ -1,5 +1,3 @@
 scope = "city"
-provider = "claude"
 pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
-install_agent_hooks = ["claude"]
-option_defaults = { model = "claude-opus-5-5", effort = "medium" }
+option_defaults = { effort = "medium" }

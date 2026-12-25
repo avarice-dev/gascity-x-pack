@@ -55,9 +55,13 @@ docs for established terms.
 
 - **Docs describe the current system, not the project's history.** Keep
   development archaeology, dated reviews, design rounds, and superseded briefs
-  out of canonical docs — they belong in `docs/archive/` (or the repo's
-  historical archive). Only include migration or historical framing when the
-  page's explicit purpose is migration or post-mortem history.
+  out of canonical docs. Delete obsolete drafts outright rather than hoarding
+  them under unsolicited `docs/archive/` directories; keep an archive only when
+  the repository explicitly maintains one. Only include migration or historical
+  framing when the page's explicit purpose is migration or post-mortem history.
+- **Remediation runbook:** For bringing an existing repository back to a
+  verified baseline grounded in `docs/REQUIREMENTS.md`, see
+  [references/remediation-playbook.md](references/remediation-playbook.md).
 - **Motivate before you mechanize.** Lead a page or section with the problem it
   solves and the outcome, then the solution, then the mechanics. Don't open on
   vocabulary.

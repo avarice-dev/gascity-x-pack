@@ -5,7 +5,7 @@ CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
 export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CITY_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 python3 - "$CITY_DIR" <<'PY' || rc=$?
 import json
 import os
 import re
@@ -131,10 +131,17 @@ for a in agents_cfg:
         if tok and tok.startswith("/"):
             check_shell_script(Path(tok), f"agent {name} pre_start")
 
-# Check [[patches.agent]] in city.toml resolve to real compiled agents
+# Check [[patches.agent]] in city.toml resolve to real compiled agents,
+# and verify session_template .Agent & [events.rotation] enabled = true.
 city_toml = city_dir / "city.toml"
 if city_toml.is_file():
     ct = tomllib.loads(city_toml.read_text())
+    stpl = (ct.get("workspace") or {}).get("session_template") or ""
+    if stpl and ".Agent" not in stpl:
+        warns.append(f"city.toml [workspace] session_template={stpl!r} does not reference .Agent")
+    ev_rot = (ct.get("events") or {}).get("rotation") or {}
+    if ev_rot.get("enabled") is not True:
+        warns.append("city.toml [events.rotation] enabled is not true")
     patches = (ct.get("patches") or {}).get("agent") or []
     for p in patches:
         pname = p.get("name") or ""

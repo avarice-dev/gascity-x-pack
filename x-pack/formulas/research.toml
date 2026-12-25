@@ -1,20 +1,15 @@
 description = """
 Self-contained hybrid (repository + web) research workflow producing a
-citation-backed research report (or optional `/grill-me`-ready decision dossier)
-committed to `docs/research/<slug>.md`.
+citation-backed research report (or optional decision dossier) committed to
+`docs/research/<slug>.md`, with publish_mode direct landing and post-settlement
+teardown.
 
 Supports two depths:
 - `light` (default): scope -> single-pass hybrid investigation -> synthesis ->
-  fact-check verification -> finalize (commit locally; push when `push=true` and origin exists).
+  fact-check verification -> finalize -> teardown.
 - `deep`: scope -> 4 parallel lanes (repo analysis, web prior art, caveats &
   limitations, optional empirical Docker spike) -> synthesis -> bounded review
-  & gap-fill loop -> finalize.
-
-Supports two output modes:
-- `report` (default): discovery and understanding write-up of the requested
-  topic — no forced decision matrix or implementation plan.
-- `grill-me`: structured decision dossier with `decision_points` and a
-  `## Decision Matrix` ready for `/grill-me` and `compound-build`.
+  & gap-fill loop -> finalize -> teardown.
 
 Launch inputs:
 - topic: {{topic}}
@@ -25,24 +20,23 @@ Launch inputs:
 - output_path: {{output_path}}
 - artifact_root: {{artifact_root}}
 - run_spike: {{run_spike}}
-- push: {{push}}
+- publish_mode: {{publish_mode}}
 """
 formula = "research"
-version = 1
-target_required = true
 
 [requires]
 formula_compiler = ">=2.0.0"
 
 [catalog]
 name = "research"
-description = "Run hybrid repo + web research (light or deep) with schema-validated artifacts to produce a discovery report (default) or /grill-me decision dossier."
+description = "Run hybrid repo + web research (light or deep) with schema-validated artifacts and direct-landing publish_mode."
 
 [vars]
 
 [vars.binding_prefix]
 description = "Import binding prefix, including the trailing dot."
 default = "x."
+
 [vars.topic]
 description = "Research question, subject, or decision topic."
 required = true
@@ -53,16 +47,16 @@ default = "light"
 enum = ["light", "deep"]
 
 [vars.output_mode]
-description = "Output format: report (default; discovery write-up with no forced decision matrix) or grill-me (decision dossier with Decision Matrix for /grill-me)."
+description = "Output format: report (default) or grill-me (decision dossier with Decision Matrix)."
 default = "report"
 enum = ["report", "grill-me"]
 
 [vars.context_path]
-description = "Optional seed brief, notes, or context doc path (relative to repo root or absolute)."
+description = "Optional seed brief, notes, or context doc path."
 default = ""
 
 [vars.slug]
-description = "Optional kebab-case slug for docs/research/<slug>.md (auto-derived from topic if omitted)."
+description = "Optional kebab-case slug for docs/research/<slug>.md."
 default = ""
 
 [vars.output_path]
@@ -70,18 +64,18 @@ description = "Canonical final dossier path relative to repo root (defaults to d
 default = ""
 
 [vars.artifact_root]
-description = "Working intermediates directory (defaults to <repo>/plans/research-<root-bead-id>)."
+description = "Working intermediates directory (defaults to <rig-root>/plans/research-<root-bead-id>)."
 default = ""
 
 [vars.run_spike]
-description = "Empirical spike policy in deep mode: auto (scope decides), always, or never."
+description = "Empirical spike policy in deep mode: auto, always, or never."
 default = "auto"
 enum = ["auto", "always", "never"]
 
-[vars.push]
-description = "Set true to push the committed research dossier to origin's default branch after finalize."
-default = "false"
-enum = ["true", "false"]
+[vars.publish_mode]
+description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+default = "ff_local"
+enum = ["branch", "ff_local", "push"]
 
 [[steps]]
 id = "prepare"
@@ -103,8 +97,6 @@ max_attempts = 3
 mode = "exec"
 path = ".gc-scripts/checks/research-check.sh"
 timeout = "5m"
-
-# --- Light Path ---
 
 [[steps]]
 id = "light-investigate"
@@ -154,14 +146,12 @@ mode = "exec"
 path = ".gc-scripts/checks/research-check.sh"
 timeout = "5m"
 
-# --- Deep Path ---
-
 [[steps]]
 id = "deep-repo-analysis"
 title = "Deep lane: repository architecture and constraints"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-arch-rev", "gc.research.schema" = "research.evidence.v1", "gc.research.artifact_file" = "evidence-repo.md", "gc.research.lane" = "repo-analysis" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-feas-rev", "gc.research.schema" = "research.evidence.v1", "gc.research.artifact_file" = "evidence-repo.md", "gc.research.lane" = "repo-analysis" }
 description_file = "../assets/workflows/research/deep-repo-analysis.md"
 
 [steps.check]
@@ -246,11 +236,16 @@ expand = "research-deep-review"
 expand_vars = { binding_prefix = "{{binding_prefix}}", depth = "{{depth}}" }
 description_file = "../assets/workflows/research/deep-review.md"
 
-# --- Finalize ---
-
 [[steps]]
 id = "finalize"
-title = "Publish canonical research dossier to docs/research (and optionally push)"
+title = "Publish canonical research dossier per publish_mode"
 needs = ["light-verify", "deep-review"]
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/research/finalize.md"
+
+[[steps]]
+id = "teardown"
+title = "Post-settlement teardown and receipt"
+needs = ["finalize"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown", "gc.transition.wait_root" = "true" }
+description_file = "../assets/workflows/research/teardown.md"

@@ -1,0 +1,2 @@
+description = "Land a workflow branch directly onto a target branch (--ff-only, --merge, or --push)"
+run = "run.sh"

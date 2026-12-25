@@ -1,36 +1,41 @@
-Prepare the documentation sweep baseline and inventory.
+Prepare the documentation sweep baseline, inventory, deterministic `doc-prescan`, and `stale-refs --full`.
 
-1. Get the workflow root bead ID via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" root-id` (hard-fail if missing) and inspect root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump`.
-2. Resolve `artifact_root`:
-   - Use `{{artifact_root}}` if non-empty.
-   - Otherwise default to `$(pwd)/plans/docs-sweep-$("${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" root-id)`.
-   - Convert to an absolute path and create the directory (`mkdir -p "$ARTIFACT_ROOT"`).
-3. Read launch inputs safely without interpolating free-form `{{scope}}` into double-quoted shell strings:
-   - Read `SCOPE` from `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" get gc.var.scope` (fallback to single-quoted heredoc `SCOPE=$(cat <<'__GC_SCOPE__' ... __GC_SCOPE__)`).
-   - Record baseline metadata on the workflow root bead:
-     - `BASE_SHA=$(git rev-parse HEAD)`
-     - `BASE_BRANCH=$(git rev-parse --abbrev-ref HEAD)`
-     - Run:
-       ```bash
-       "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set \
-         "gc.docs_sweep.artifact_root=$ARTIFACT_ROOT" \
-         "gc.docs_sweep.base_sha=$BASE_SHA" \
-         "gc.docs_sweep.base_branch=$BASE_BRANCH" \
-         "gc.docs_sweep.scope=$SCOPE" \
-         "gc.docs_sweep.mode={{mode}}" \
-         "gc.docs_sweep.include_archive={{include_archive}}"
-       ```
-4. Read the target/source bead's instructions (if present) so downstream planning honors explicit user directives:
-   - Check root metadata for `gc.source_bead_id`; if absent and `gc.input_convoy_id` is set, inspect that convoy (`gc bd show <convoy-id> --json`) and unwrap its `gc.source_bead_id` / `gc.drain_member_id` (or its single tracked member via `gc bd dep list <convoy-id> --type tracks --json` when `gc.synthetic=true`).
-   - Read the resolved source bead via `"${GC_BIN:-gc}" bd show <source-id> --json 2>/dev/null | jq '.[0]'` and capture its `id`, `title`, `description`, `notes`, and `acceptance_criteria`.
-5. Inventory documentation files in the repository:
-   - If `{{scope}}` is `all`, find all `*.md` files excluding `.git/`, `.beads/`, `.gc/`, `plans/`, `worktrees/`, `node_modules/`, `vendor/`, `.venv/`.
-   - Separate `docs/archive/` files into a **Historical Archive (excluded by default)** section unless `{{include_archive}}` is `true`.
-   - If `{{scope}}` is specific paths/globs, inventory only those paths (verify existing files; if a path is explicitly requested as a new file in the target bead, note it as a planned new file rather than failing).
-   - For every inventoried doc, record its relative path, word count (`wc -w`), and category (`root-readme`, `architecture`, `module-readme`, `docs-reference`, `docs-evidence`, `docs-archive`, or `other`).
-6. Detect any repo-native doc/lint/link check commands (inspect `Makefile`, `package.json`, `pyproject.toml`, `.github/workflows/`, `scripts/`) and note them in the inventory.
-7. Write the inventory to `"$ARTIFACT_ROOT/inventory.md"` — starting with a `## Target Bead Instructions` section containing the full `title`, `description`, `notes`, and `acceptance_criteria` of the resolved source bead — and record `gc.docs_sweep.inventory_path=$ARTIFACT_ROOT/inventory.md` on the workflow root bead.
-8. Close this step:
+1. Resolve root and launcher directory safely (**NEVER** interpolate raw `{{var}}` inside bash commands; **never** use `$(pwd)` for durable paths!):
    ```bash
-   "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "Inventory written to $ARTIFACT_ROOT/inventory.md"
+   S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"
+   ROOT_ID="$("$S/workflow-meta" root-id)" &&
+   ROOT_DUMP="$("$S/workflow-meta" dump)" &&
+   LAUNCHER_ROOT="$(git -C "${GC_RIG_ROOT:-${GC_DIR:-.}}" rev-parse --show-toplevel)" &&
+   SCOPE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.scope"] // "all"')" &&
+   SWEEP_MODE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.mode"] // "full"')" &&
+   INCLUDE_ARCHIVE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.include_archive"] // "false"')" &&
+   RAW_ART="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.artifact_root"] // ""')" &&
+   if [ -n "$RAW_ART" ]; then
+     case "$RAW_ART" in /*) ARTIFACT_ROOT="$RAW_ART" ;; *) ARTIFACT_ROOT="$LAUNCHER_ROOT/$RAW_ART" ;; esac
+   else
+     ARTIFACT_ROOT="$LAUNCHER_ROOT/plans/docs-sweep-$ROOT_ID"
+   fi &&
+   mkdir -p "$ARTIFACT_ROOT"
    ```
+2. Record baseline metadata (dual-writing `work_dir` = `gc.work_dir` = `$LAUNCHER_ROOT`):
+   ```bash
+   BASE_SHA="$(git -C "$LAUNCHER_ROOT" rev-parse HEAD)" &&
+   BASE_BRANCH="$(git -C "$LAUNCHER_ROOT" rev-parse --abbrev-ref HEAD)" &&
+   "$S/workflow-meta" set \
+     "work_dir=$LAUNCHER_ROOT" \
+     "gc.work_dir=$LAUNCHER_ROOT" \
+     "gc.docs_sweep.artifact_root=$ARTIFACT_ROOT" \
+     "gc.docs_sweep.base_sha=$BASE_SHA" \
+     "gc.docs_sweep.base_branch=$BASE_BRANCH" \
+     "gc.docs_sweep.scope=$SCOPE" \
+     "gc.docs_sweep.mode=$SWEEP_MODE" \
+     "gc.docs_sweep.include_archive=$INCLUDE_ARCHIVE"
+   ```
+3. Read the target/source bead (two-step `bd show`, never `2>/dev/null | jq`) if `gc.source_bead_id` / `gc.input_convoy_id` is set.
+4. Run deterministic pre-scan and full stale-reference audit:
+   ```bash
+   python3 "$S/gc_ops.py" doc-prescan --repo "$LAUNCHER_ROOT" --output "$ARTIFACT_ROOT/pre-scan.json" --format json &&
+   python3 "$S/gc_ops.py" stale-refs --repo "$LAUNCHER_ROOT" --full --format json > "$ARTIFACT_ROOT/stale-refs.json" || true
+   ```
+5. Inventory scoped `*.md` files (excluding `.git/`, `.beads/`, `.gc/`, `plans/`, `worktrees/`, `node_modules/`, `vendor/`, `.venv/`). **Exclude `docs/REQUIREMENTS.md` and root `REQUIREMENTS.md` from editable inventory** (authoritative read-only input, never scheduled for `EDIT-NN`!). Separate `docs/archive/` unless `INCLUDE_ARCHIVE == "true"`.
+6. Write `$ARTIFACT_ROOT/inventory.md` with `## Target Bead Instructions`, editable docs table, `pre-scan.json` / `stale-refs.json` summary, and `discover-gates` output. Record `gc.docs_sweep.inventory_path=$ARTIFACT_ROOT/inventory.md` and close via `"$S/finish-work" --outcome pass "Inventory and pre-scan written"`.

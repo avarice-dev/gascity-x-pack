@@ -24,3 +24,8 @@
 | `release` | Operational / rollout follow-up. |
 
 Do not use `review-fixer`.
+
+
+## Merge Bar
+
+Code review should **improve overall code health, not demand perfection**. Only `P0` (`confidence >= 50`) and `P1` (`confidence >= 75`) or verified broken behavior / Rank 1 `REQUIREMENTS.md` contradictions block approval.

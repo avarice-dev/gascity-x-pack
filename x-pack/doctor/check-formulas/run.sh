@@ -5,7 +5,7 @@ CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
 export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" uv run --no-project python - "$CITY_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" <<'PY' || rc=$?
 import json
 import os
 import re
@@ -95,6 +95,14 @@ def validate_resolved_target(resolved, fname, sid, raw_rt):
     else:
         fails.append(f"{fname}:{sid}: unresolved gc.run_target={raw_rt!r} (resolved {resolved!r})")
 
+KNOWN_TOP_LEVEL_KEYS = {
+    "formula", "description", "type", "version", "phase", "requires",
+    "vars", "steps", "template", "composition", "compose", "advice", "pointcuts",
+    "ext", "extends", "mixins", "metadata", "legs", "synthesis",
+    "convergence", "output", "scope", "catalog", "contract", "pour",
+}
+
+
 def check_step_targets(steps, fname, defaults_list):
     for st in steps or []:
         sid = st.get("id", "<unnamed>")
@@ -104,9 +112,27 @@ def check_step_targets(steps, fname, defaults_list):
             for defaults in defaults_list:
                 resolved = resolve_target_defaults(rt, defaults)
                 validate_resolved_target(resolved, fname, sid, rt)
+        # Flag KindRalph containers carrying dead gc.run_target or description_file keys.
+        if (meta.get("gc.kind") or "").lower() == "ralph" or isinstance(st.get("ralph"), dict):
+            if rt:
+                unverified.append(f"{fname}:{sid}: Ralph container ignores gc.run_target={rt!r}")
+            if st.get("description_file"):
+                unverified.append(f"{fname}:{sid}: Ralph container ignores description_file={st.get('description_file')!r}")
+        # Flag description_file >4,096 B containing {{var}} placeholders (v1.5.1 stub limit).
+        df = st.get("description_file")
+        if isinstance(df, str) and df:
+            df_path = (pack_dir / "formulas" / df).resolve()
+            if df_path.is_file():
+                df_raw = df_path.read_text(encoding="utf-8", errors="ignore")
+                if len(df_raw.encode("utf-8")) > 4096 and re.search(r"\{\{\w+\}\}", df_raw):
+                    unverified.append(f"{fname}:{sid}: description_file {df} >4096 B contains {{{{var}}}}")
         # Check paths in check or check.check
         chk = st.get("check")
         if isinstance(chk, dict):
+            # Validate gc.failure_class when explicitly set on check/step metadata.
+            fc = meta.get("gc.failure_class")
+            if fc is not None and fc not in ("hard", "transient"):
+                fails.append(f"{fname}:{sid}: invalid gc.failure_class={fc!r} (expected 'hard' or 'transient')")
             paths = []
             if isinstance(chk.get("path"), str):
                 paths.append(chk["path"])
@@ -146,6 +172,9 @@ for fp in formulas:
     except Exception as e:
         fails.append(f"{fp.name}: TOML parse error: {e}")
         continue
+    unknown_keys = sorted(set(data.keys()) - KNOWN_TOP_LEVEL_KEYS)
+    if unknown_keys:
+        fails.append(f"{fp.name}: unknown v1.5.1 top-level key(s): {', '.join(unknown_keys)}")
     # Expansion substitution rewrites {name} only; {{name}} renders as {value}.
     if data.get("type") == "expansion":
         for ref in sorted(set(re.findall(r'^description_file = "([^"]+)"', raw, re.M))):

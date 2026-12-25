@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-exec env PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CITY_DIR" "$APPLY" "$JSON_MODE" <<'PY'
+exec env PYTHONDONTWRITEBYTECODE=1 python3 - "$CITY_DIR" "$APPLY" "$JSON_MODE" <<'PY'
 import fcntl
 import hashlib
 import json

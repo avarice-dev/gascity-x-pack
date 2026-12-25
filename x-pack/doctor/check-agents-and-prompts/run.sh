@@ -5,7 +5,7 @@ CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
 export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CITY_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 python3 - "$CITY_DIR" <<'PY' || rc=$?
 import json
 import os
 import re
@@ -52,16 +52,37 @@ pack_agent_names = {
     if p.is_dir() and not p.name.startswith((".", "_"))
 } if local_agents_dir.is_dir() else set()
 
+# Build custom_claude_providers set from city.toml [providers.*] inheriting builtin:claude (F14).
+custom_claude_providers = {"claude"}
+providers_cfg = cfg.get("Providers") or {}
+if isinstance(providers_cfg, dict):
+    for pname, pcfg in providers_cfg.items():
+        if not isinstance(pcfg, dict):
+            continue
+        cur = pname
+        seen = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            if cur == "claude":
+                custom_claude_providers.add(pname)
+                break
+            base = (providers_cfg.get(cur) or {}).get("Base") or ""
+            if base == "builtin:claude":
+                custom_claude_providers.add(pname)
+                break
+            cur = base.removeprefix("builtin:") if base.startswith("builtin:") else ""
+
+workspace_provider = (cfg.get("Workspace") or {}).get("Provider") or ""
 checked_agents = 0
 for a in agents:
     name = a.get("Name") or ""
-    prov = a.get("Provider") or ""
+    prov = a.get("Provider") or workspace_provider
     tpl = a.get("PromptTemplate") or ""
     hooks = a.get("InstallAgentHooks") or []
     opt = a.get("OptionDefaults") or {}
 
     # Scope naming/hook/model contract checks to this pack's agents only
-    if not prov or "internal/bootstrap/packs/core" in tpl:
+    if "internal/bootstrap/packs/core" in tpl:
         continue
     tpl_in_pack = False
     if tpl:
@@ -76,16 +97,17 @@ for a in agents:
     if not name_re.match(name):
         fails.append(f"agent {name!r} violates ^[a-z][a-z0-9_-]{{0,17}}$")
 
-    expected_hook = hook_map.get(prov)
-    if expected_hook and expected_hook not in hooks:
+    is_claude = prov in custom_claude_providers
+    expected_hook = hook_map.get("claude") if is_claude else hook_map.get(prov)
+    if expected_hook and hooks and expected_hook not in hooks:
         fails.append(f"agent {name!r} (provider={prov}) missing install_agent_hooks={expected_hook!r}")
 
-    if prov == "claude":
+    if is_claude:
         model = opt.get("model") or ""
         if model and not claude_model_re.match(model):
-            fails.append(f"agent {name!r} (claude) model {model!r} is not a valid claude-* model")
-    else:
-        fails.append(f"agent {name!r} uses unsupported provider {prov!r} (expected 'claude')")
+            fails.append(f"agent {name!r} ({prov}) model {model!r} is not a valid claude-* model")
+    elif prov:
+        fails.append(f"agent {name!r} uses unsupported provider {prov!r} (expected claude or custom claude provider)")
 
     effort = opt.get("effort") or ""
     if effort and effort not in valid_efforts:

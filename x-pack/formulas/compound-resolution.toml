@@ -1,12 +1,12 @@
 description = """
 Compound Engineering final resolution expansion.
 
-Collects artifacts, verifies unresolved review state, and records a single
-finalize result routed to agents from this pack.
+Collects artifacts, verifies deterministic zero-blocking review ledger and
+local receipt state via `run-operator`, and writes the final report.
+Zero PR-resolver routing, zero human approval gates.
 """
 formula = "compound-resolution"
 type = "expansion"
-version = 1
 
 [requires]
 formula_compiler = ">=2.0.0"
@@ -16,9 +16,9 @@ description = "Import binding prefix, including the trailing dot."
 default = "x."
 
 [vars.review_mode]
-description = "Review authority propagated from compound-build: report, agent, or interactive."
+description = "Review authority propagated from compound-build: agent or report."
 default = "agent"
-enum = ["report", "agent", "interactive"]
+enum = ["agent", "report"]
 
 [[template]]
 id = "{target}.inventory-artifacts"
@@ -36,10 +36,10 @@ description_file = "../assets/workflows/compound-resolution/{target}.verify-reso
 
 [[template]]
 id = "{target}.review-resolution"
-title = "Verify Compound Engineering review resolution"
+title = "Verify deterministic review ledger and receipt"
 needs = ["{target}.inventory-artifacts"]
 condition = "{{review_mode}} != report"
-metadata = { "gc.run_target" = "{binding_prefix}ce-pr-resolver" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
 description_file = "../assets/workflows/compound-resolution/{target}.review-resolution.md"
 
 [[template]]

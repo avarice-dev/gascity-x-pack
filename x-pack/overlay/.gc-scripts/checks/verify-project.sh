@@ -15,7 +15,7 @@ CHECK_NAME="verify-project"
 # shellcheck source=lib-check-helpers.sh
 source "$SCRIPT_DIR/lib-check-helpers.sh"
 
-MODE="item"
+MODE=""
 REPO_PATH=""
 ARTIFACT_ROOT=""
 COMPONENTS=""
@@ -38,11 +38,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case "$MODE" in
-  item|integration|repro-red|fix-green) ;;
-  *) fail_infra "invalid --mode '$MODE' (expected item|integration|repro-red|fix-green)" ;;
-esac
-
 command -v jq >/dev/null 2>&1 || fail_infra "jq is required on PATH"
 GC_OPS="$SCRIPT_DIR/../gc_ops.py"
 [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
@@ -56,6 +51,8 @@ if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
   GC_ERR="$(mktemp)"
   trap 'rm -f "$GC_ERR"' EXIT INT TERM HUP
   BEAD_JSON="$(fetch_bead_json "$GC_BEAD_ID" "$GC_ERR")"
+  [ -n "$MODE" ] || MODE="$(metadata_value "$BEAD_JSON" "gc.verify.mode")"
+  [ -n "$COMPONENTS" ] || COMPONENTS="$(metadata_value "$BEAD_JSON" "gc.verify.components")"
   ROOT_ID="$(metadata_value "$BEAD_JSON" "gc.root_bead_id")"
   ROOT_JSON="$BEAD_JSON"
   if [ -n "$ROOT_ID" ] && [ "$ROOT_ID" != "$GC_BEAD_ID" ]; then
@@ -75,6 +72,12 @@ if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
   REPRO_FILE="$(metadata_value "$ROOT_JSON" "gc.bugfix.repro_file")"
   REPRO_SHA256="$(metadata_value "$ROOT_JSON" "gc.bugfix.repro_sha256")"
 fi
+
+[ -n "$MODE" ] || MODE="item"
+case "$MODE" in
+  item|integration|repro-red|fix-green) ;;
+  *) fail_infra "invalid --mode / gc.verify.mode '$MODE' (expected item|integration|repro-red|fix-green)" ;;
+esac
 
 if [ -z "$REPO_PATH" ]; then
   REPO_PATH="$(resolve_rig_root "$SCRIPT_DIR")"

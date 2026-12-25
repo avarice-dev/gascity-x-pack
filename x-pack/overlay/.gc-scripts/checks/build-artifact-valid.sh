@@ -26,7 +26,7 @@ fail() {
 }
 
 BEAD_ID="${GC_BEAD_ID:-}"
-require_check_env gc uv jq
+require_check_env gc python3 jq
 
 GC_ERR="$(mktemp)"
 # EXIT alone does not fire on an untrapped signal, and check gates run under a

@@ -5,8 +5,9 @@
 #
 # Usage:
 #   transition.sh --action mint-convoy|close-anchor|integrate|setup-review|teardown
-#                 [--mode build|docs-sweep] [--repo PATH] [--artifact-root PATH]
-#                 [--tier tiny|standard|deep] [--wait-root]
+#                 [--mode auto|generic|<preset>] [--namespace STR] [--plan PATH]
+#                 [--items-key KEY] [--pre-checks CSV] [--repo PATH]
+#                 [--artifact-root PATH] [--tier tiny|standard|deep] [--wait-root]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -17,6 +18,10 @@ source "$SCRIPT_DIR/lib-check-helpers.sh"
 
 ACTION=""
 MINT_MODE=""
+NAMESPACE=""
+PLAN_ARG=""
+ITEMS_KEY=""
+PRE_CHECKS=""
 REPO_PATH=""
 ARTIFACT_ROOT=""
 TIER=""
@@ -28,6 +33,14 @@ while [ "$#" -gt 0 ]; do
     --action=*) ACTION="${1#--action=}"; shift ;;
     --mode) MINT_MODE="${2:-}"; shift 2 ;;
     --mode=*) MINT_MODE="${1#--mode=}"; shift ;;
+    --namespace) NAMESPACE="${2:-}"; shift 2 ;;
+    --namespace=*) NAMESPACE="${1#--namespace=}"; shift ;;
+    --plan) PLAN_ARG="${2:-}"; shift 2 ;;
+    --plan=*) PLAN_ARG="${1#--plan=}"; shift ;;
+    --items-key) ITEMS_KEY="${2:-}"; shift 2 ;;
+    --items-key=*) ITEMS_KEY="${1#--items-key=}"; shift ;;
+    --pre-checks) PRE_CHECKS="${2:-}"; shift 2 ;;
+    --pre-checks=*) PRE_CHECKS="${1#--pre-checks=}"; shift ;;
     --repo) REPO_PATH="${2:-}"; shift 2 ;;
     --repo=*) REPO_PATH="${1#--repo=}"; shift ;;
     --artifact-root) ARTIFACT_ROOT="${2:-}"; shift 2 ;;
@@ -36,17 +49,12 @@ while [ "$#" -gt 0 ]; do
     --tier=*) TIER="${1#--tier=}"; shift ;;
     --wait-root) WAIT_ROOT=1; shift ;;
     -h|--help)
-      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|teardown [--mode build|docs-sweep] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--wait-root]"
+      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|teardown [--mode auto|generic|<preset>] [--namespace STR] [--plan PATH] [--items-key KEY] [--pre-checks CSV] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--wait-root]"
       exit 0
       ;;
     *) fail_infra "unknown argument: $1" ;;
   esac
 done
-
-case "$ACTION" in
-  mint-convoy|close-anchor|integrate|setup-review|teardown) ;;
-  *) fail_infra "invalid or missing --action '$ACTION'" ;;
-esac
 
 require_check_env gc jq
 GC_OPS="$SCRIPT_DIR/../gc_ops.py"
@@ -54,6 +62,23 @@ GC_ERR="$(mktemp)"
 trap 'rm -f "$GC_ERR"' EXIT INT TERM HUP
 
 BEAD_JSON="$(fetch_bead_json "$GC_BEAD_ID" "$GC_ERR")"
+
+# Fall back to step bead metadata when CLI flags are omitted (gc v1.5.1 [steps.check.check] has no args/env).
+[ -n "$ACTION" ] || ACTION="$(metadata_value "$BEAD_JSON" "gc.transition.action")"
+[ -n "$MINT_MODE" ] || MINT_MODE="$(metadata_value "$BEAD_JSON" "gc.transition.mode")"
+[ -n "$NAMESPACE" ] || NAMESPACE="$(metadata_value "$BEAD_JSON" "gc.transition.namespace")"
+[ -n "$PLAN_ARG" ] || PLAN_ARG="$(metadata_value "$BEAD_JSON" "gc.transition.plan")"
+[ -n "$ITEMS_KEY" ] || ITEMS_KEY="$(metadata_value "$BEAD_JSON" "gc.transition.items_key")"
+[ -n "$PRE_CHECKS" ] || PRE_CHECKS="$(metadata_value "$BEAD_JSON" "gc.transition.pre_checks")"
+if [ "$WAIT_ROOT" -eq 0 ]; then
+  _meta_wr="$(metadata_value "$BEAD_JSON" "gc.transition.wait_root")"
+  [ "$_meta_wr" = "true" ] && WAIT_ROOT=1
+fi
+
+case "$ACTION" in
+  mint-convoy|close-anchor|integrate|setup-review|teardown) ;;
+  *) fail_infra "invalid or missing --action / gc.transition.action '$ACTION'" ;;
+esac
 ROOT_ID="$(metadata_value "$BEAD_JSON" "gc.root_bead_id")"
 [ -n "$ROOT_ID" ] || ROOT_ID="$GC_BEAD_ID"
 ROOT_JSON="$BEAD_JSON"
@@ -68,37 +93,90 @@ if [ -z "$REPO_PATH" ]; then
 fi
 
 if [ -z "$ARTIFACT_ROOT" ]; then
-  ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.build.artifact_root")"
+  ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.artifact_root")"
+  if [ -z "$ARTIFACT_ROOT" ] && [ -n "$NAMESPACE" ]; then
+    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.artifact_root")"
+  fi
+  [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.build.artifact_root")"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.var.artifact_root")"
+fi
+
+# Optional ordered pre-checks under $SCRIPT_DIR (gc v1.5.1 allows one check per step).
+if [ -n "$PRE_CHECKS" ]; then
+  IFS=',' read -r -a _pre_list <<< "$PRE_CHECKS"
+  for _raw in "${_pre_list[@]}"; do
+    _chk="$(printf '%s' "$_raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    [ -n "$_chk" ] || continue
+    case "$_chk" in
+      */*|*..*)
+        fail_infra "invalid pre_check filename '$_chk' (must be a basename under checks/)"
+        ;;
+      transition.sh)
+        fail_infra "refusing recursive transition.sh in gc.transition.pre_checks"
+        ;;
+    esac
+    _chk_path="$SCRIPT_DIR/$_chk"
+    [ -f "$_chk_path" ] || fail_infra "pre_check script not found: $_chk_path"
+    echo "transition: running pre-check $_chk"
+    _rc=0
+    if [ -x "$_chk_path" ]; then
+      "$_chk_path" || _rc=$?
+    else
+      bash "$_chk_path" || _rc=$?
+    fi
+    if [ "$_rc" -ne 0 ]; then
+      echo "transition: pre-check $_chk failed (exit $_rc); aborting $ACTION" >&2
+      exit "$_rc"
+    fi
+  done
 fi
 
 case "$ACTION" in
   mint-convoy)
     [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
-    DOCS_PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.plan_path")"
-    BUILD_DECOMP_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
-    BUILD_PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.plan_path")"
     if [ -z "$MINT_MODE" ]; then
-      if [ -n "$DOCS_PLAN_PATH" ]; then
-        MINT_MODE="docs-sweep"
-      else
-        MINT_MODE="build"
-      fi
+      MINT_MODE="auto"
     fi
-    case "$MINT_MODE" in
-      build|docs-sweep) ;;
-      *) fail_infra "invalid --mode '$MINT_MODE' (expected build|docs-sweep)" ;;
-    esac
-    if [ "$MINT_MODE" = "docs-sweep" ]; then
-      PLAN_PATH="$DOCS_PLAN_PATH"
-    else
-      PLAN_PATH="${BUILD_DECOMP_PATH:-$BUILD_PLAN_PATH}"
+
+    # Formula-agnostic plan path discovery: explicit --plan first, then generic,
+    # namespace-scoped, and legacy preset keys.
+    PLAN_PATH="$PLAN_ARG"
+    if [ -z "$PLAN_PATH" ]; then
+      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
+    fi
+    if [ -z "$PLAN_PATH" ]; then
+      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
+    fi
+    if [ -z "$PLAN_PATH" ]; then
+      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
+    fi
+    if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
+      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
+      [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
+    fi
+    if [ -z "$PLAN_PATH" ]; then
+      DOCS_PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.plan_path")"
+      BUILD_DECOMP_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
+      BUILD_PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.plan_path")"
+      case "$MINT_MODE" in
+        docs-sweep)
+          PLAN_PATH="${DOCS_PLAN_PATH:-$BUILD_DECOMP_PATH}"
+          ;;
+        build)
+          PLAN_PATH="${BUILD_DECOMP_PATH:-$BUILD_PLAN_PATH}"
+          ;;
+        *)
+          PLAN_PATH="${BUILD_DECOMP_PATH:-${DOCS_PLAN_PATH:-$BUILD_PLAN_PATH}}"
+          ;;
+      esac
     fi
     [ -n "$PLAN_PATH" ] || fail_artifact "missing plan/decomposition path on root $ROOT_ID for mint-convoy (mode=$MINT_MODE)"
     PLAN_PATH="$(resolve_artifact_path "$PLAN_PATH" "$REPO_PATH")"
 
     MC_ARGS=(mint-convoy --root "$ROOT_ID" --plan "$PLAN_PATH" --mode "$MINT_MODE" --format json)
+    [ -n "$NAMESPACE" ] && MC_ARGS+=(--namespace "$NAMESPACE")
+    [ -n "$ITEMS_KEY" ] && MC_ARGS+=(--items-key "$ITEMS_KEY")
     [ -n "$ARTIFACT_ROOT" ] && MC_ARGS+=(--artifact-root "$ARTIFACT_ROOT")
     MC_OUT=""
     MC_RC=0

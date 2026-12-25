@@ -1,64 +1,18 @@
-Synthesize the Compound Engineering code-review lanes.
+Synthesize all Compound Engineering code-review JSON lanes in `<code_review_iter_dir>/`.
 
-Merge correctness, testing, maintainability, standards, CE always-on agent
-outputs, selected conditional reviewer outputs, skipped conditional no-op
-artifacts, deployment-verification notes, and gap-analysis findings into one
-implementation-review report. Count skipped conditional artifacts as coverage
-records, not reviewer failures. Deduplicate overlaps, suppress non-actionable
-noise, classify required fixes, and write the approval verdict used by
-`.gc-scripts/checks/implementation-review-approved.sh`. Required fixes must be
-specific enough for the single apply step to resolve them directly.
+1. Read `gc.build.code_review_context_path`, `gc.build.code_review_iter_dir`, and `gc.build.integration_sha` from workflow root.
+2. Run deterministic schema mechanics and ledger reduction BEFORE writing the verdict:
+   ```bash
+   S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"
+   python3 "$S/gc_ops.py" findings-mechanics --input-dir "$ITER_DIR" &&
+   python3 "$S/gc_ops.py" review-ledger --input-dir "$ITER_DIR" \
+     --ledger "$ARTIFACT_ROOT/code-review/findings-ledger.json" \
+     --output "$ITER_DIR/ledger-summary.json" \
+     --attempt "${GC_ITERATION:-1}" --max-attempts 4 \
+     --reviewed-sha "$INT_SHA" --mode code
+   ```
+3. Count lanes skipped by `select-lanes` as coverage records, not failures. Reject violations of active `REQUIREMENTS.md` (`blocking`); suppress critiques contradicting Rank 1. Enforce `P0 >= 50` / `P1 >= 75` blocking gates, R29/R30 on attempt `>= 2`, tie-breaker, and Step 6b soft-bucket demotion.
+4. Write `gc.build.code_review_report_path` (`<iter_dir>/review-report.md`) valid for `gc.build.review.v1`: YAML front matter with mapping objects (`schema`, `workflow`, `methodology`, `producer`, `status: approved|changes_required|blocked`, `trace`), matching `ID | Status` table (allowed statuses: `covered|blocked|deferred|not_applicable|out_of_scope|superseded`), and `## Verdict`, `## Findings`, `## Verification`.
+5. Close with `gc.outcome=pass`, `code_review.review_verdict=approve|iterate`, and `code_review.review_report_path=<report path>`. Do not set `code_review.verdict` or `code_review.report_path`; `apply-review-findings` owns the final loop verdict checked by `.gc-scripts/checks/review-approved.sh`.
 
-Read the review context from `gc.build.code_review_context_path` and all lane
-artifacts from `{artifact_root}/code-review/`. Write the synthesized report to
-`gc.build.code_review_report_path`, which should be
-`{artifact_root}/code-review/review-report.md`.
-
-The synthesized report must be valid for `gc.build.review.v1`: start with YAML
-front matter containing `schema: gc.build.review.v1`, `workflow`,
-`methodology`, `producer`, `status`, and `trace`; include a Markdown coverage
-table; and include `## Verdict`, `## Findings`, and `## Verification`
-sections. Use `status: changes_required` when required fixes remain, and use
-schema-allowed coverage statuses only (`covered`, `blocked`, `deferred`,
-`not_applicable`, `out_of_scope`, `superseded`). Do not use `violated`,
-`resolved`, `approved`, or `changes_required` as coverage row statuses. Include
-`rationale: <why this id is not covered>` on every non-`covered` coverage row.
-
-Use this front matter shape exactly. Do not use dotted YAML keys such as
-`workflow.id`, and do not make `trace` a list:
-
-```yaml
----
-schema: gc.build.review.v1
-workflow:
-  id: <workflow-root-id>
-  formula: compound-build
-methodology:
-  pack: x-pack
-  name: compound-code-review
-producer:
-  formula: compound-code-review
-  stage: synthesize-code-review
-  attempt: 1
-status: changes_required
-trace:
-  upstream:
-    - path: <relative input artifact path>
-      hash: sha256:<input artifact digest>
-      ids: [<finding-or-lane-id>]
-  coverage:
-    - id: <finding-or-lane-id>
-      status: covered
----
-```
-
-The Markdown coverage table must have `ID` and `Status` columns, and its rows
-must exactly match `trace.coverage`.
-
-Close with `gc.outcome=pass`,
-`code_review.review_verdict=approve|iterate`, and
-`code_review.review_report_path=<synthesized report path>`. Do not set
-`code_review.verdict` or `code_review.report_path`; the apply-review-findings
-lane owns the final loop verdict consumed by the approval check.
-
-Do not invoke provider-native subagents. Synthesis happens in this Gas City lane.
+Do not invoke provider-native subagents.

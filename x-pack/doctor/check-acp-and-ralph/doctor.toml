@@ -1,0 +1,2 @@
+description = "Verify ACP transport settings, progress_stall_timeout, sleep_after_idle, python3 conditionPATH compatibility, and stray hold:mayor labels"
+run = "run.sh"

@@ -1,21 +1,18 @@
 Use the assigned Compound Engineering planning skill materialized for this agent.
 
-Create a plan artifact from the requirements output. Preserve Compound Engineering traceability identifiers and include the stage handoff details needed by the `compound-build` plan, plan-review, and decompose stages.
+**Precedence hierarchy (Rank 1–5):**
+1. Canonical `REQUIREMENTS.md` (immutable — query via `python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/gc_ops.py" query --repo "$LAUNCHER_ROOT" --compact --paths "<planned-paths>"`).
+2. Verbatim user request (`gc.build.user_request_path`).
+3. Requirements artifact (`gc.build.requirements_path`).
+4. Repo instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`).
+5. Opinion.
 
-Read the requirements artifact from workflow root metadata
-`gc.build.requirements_path` and write the plan artifact to
-`gc.build.plan_path`. After writing the artifact, update the workflow root bead
-with:
+If a planned change conflicts with Rank 1, do **NOT** edit `REQUIREMENTS.md`, send mail, or poll a human gate: write `plans/requirements-proposals/<slug>.yaml` and fail closed (`gc.outcome=fail`, `gc.failure_class=hard`).
 
-- `gc.build.plan_path=<plan artifact path>`
-- `gc.build.plan_status=approved|draft|failed`
-- `gc.build.plan_summary=<one-sentence summary>`
+**Quality gate discovery (C6):** Run `python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/gc_ops.py" discover-gates --repo "$LAUNCHER_ROOT"` and incorporate discovered `format`/`lint`/`typecheck`/`test`/`coverage` commands (`uv run` for Python repos) into the plan's Verification section. **NEVER** skip quality gates by claiming a repo uses C/C++/Zig/assembly/etc. Explicitly list any `UNCOVERED` category.
 
-Close this step only after the workflow root metadata and this step metadata
-record the same plan outcome.
+**Traceability boundary (H1):** Write lean `gc.build.plan.v1` Markdown (`Summary`, `Requirements`, `Proposed Implementation`, `Scope Boundaries`, `Verification`) to `gc.build.plan_path`. Keep `REQ-*`, `TASK-*`, `plans/`, bead, and workflow IDs strictly inside `{artifact_root}/` — never in tracked code, comments, tests, or commit messages.
 
-Do not invoke provider-native subagents or upstream plugin runtime commands. If
-upstream methodology would require document-review or research subagents, record
-the needed graph lanes as required follow-up.
+Update workflow root metadata: `gc.build.plan_path`, `gc.build.plan_status=approved|draft|failed`, `gc.build.plan_summary`. Never ask questions in `autonomous`/`headless` mode. Do not invoke provider-native subagents.
 
-Artifact validation: this stage is gated by `.gc-scripts/checks/build-artifact-valid.sh`, which validates the artifact recorded at `gc.build.plan_path` (fallback `gc.var.plan_path`) against schema `gc.build.plan.v1`. On repair attempts (`gc.attempt` greater than 1), read the validator errors from `gc.attempt_log` on the validation loop control bead (the dependent of this step bead) and repair the artifact in place instead of rewriting it. Two bounded repair attempts follow the first failure; exhausting them closes this stage with `gc.outcome=fail` and machine-readable validation errors that block downstream stages. Check `gc.var.interaction_mode` on the workflow root: never ask interactive questions in `autonomous` or `headless` mode — record explicit assumptions and unresolved ambiguity inside the plan artifact (or block via `block-work` only on genuinely essential missing input).
+Gated by `.gc-scripts/checks/build-artifact-valid.sh` (`gc.build.plan.v1`). On `gc.attempt > 1`, read `gc.attempt_log` and repair in place.

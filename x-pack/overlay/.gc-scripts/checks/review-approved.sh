@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Unified fail-closed #376 verdict reducer for Ralph review loops.
-# Replaces design-review-approved.sh, implementation-review-approved.sh, and
-# research-review-approved.sh.
+# Supports design, implementation, research, and generic review kinds.
 #
 # Usage:
-#   review-approved.sh --kind design|implementation|research
+#   review-approved.sh --kind design|implementation|research|generic
+#                      [--verdict-key KEY] [--status-key KEY]
+#                      [--expected-status VAL] [--verdict-path-key KEY]
+#                      [--require-head-match]
 #
 # Exit codes:
 #   0  - Approved (all kind-specific invariants satisfied)
@@ -13,10 +15,16 @@
 set -euo pipefail
 
 KIND="${REVIEW_KIND:-}"
+CUSTOM_VERDICT_KEY=""
+STATUS_KEY=""
+EXPECTED_STATUS="approved"
+VERDICT_PATH_KEY=""
+REQUIRE_HEAD_MATCH=0
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --kind)
-      [ "$#" -ge 2 ] || { echo "review-approved: --kind requires design|implementation|research" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "review-approved: --kind requires design|implementation|research|generic" >&2; exit 2; }
       KIND="$2"
       shift 2
       ;;
@@ -24,8 +32,48 @@ while [ "$#" -gt 0 ]; do
       KIND="${1#--kind=}"
       shift
       ;;
+    --verdict-key)
+      [ "$#" -ge 2 ] || { echo "review-approved: --verdict-key requires a key" >&2; exit 2; }
+      CUSTOM_VERDICT_KEY="$2"
+      shift 2
+      ;;
+    --verdict-key=*)
+      CUSTOM_VERDICT_KEY="${1#--verdict-key=}"
+      shift
+      ;;
+    --status-key)
+      [ "$#" -ge 2 ] || { echo "review-approved: --status-key requires a key" >&2; exit 2; }
+      STATUS_KEY="$2"
+      shift 2
+      ;;
+    --status-key=*)
+      STATUS_KEY="${1#--status-key=}"
+      shift
+      ;;
+    --expected-status)
+      [ "$#" -ge 2 ] || { echo "review-approved: --expected-status requires a value" >&2; exit 2; }
+      EXPECTED_STATUS="$2"
+      shift 2
+      ;;
+    --expected-status=*)
+      EXPECTED_STATUS="${1#--expected-status=}"
+      shift
+      ;;
+    --verdict-path-key)
+      [ "$#" -ge 2 ] || { echo "review-approved: --verdict-path-key requires a key" >&2; exit 2; }
+      VERDICT_PATH_KEY="$2"
+      shift 2
+      ;;
+    --verdict-path-key=*)
+      VERDICT_PATH_KEY="${1#--verdict-path-key=}"
+      shift
+      ;;
+    --require-head-match)
+      REQUIRE_HEAD_MATCH=1
+      shift
+      ;;
     -h|--help)
-      echo "Usage: review-approved.sh --kind design|implementation|research"
+      echo "Usage: review-approved.sh --kind design|implementation|research|generic [--verdict-key KEY] [--status-key KEY] [--expected-status VAL] [--verdict-path-key KEY] [--require-head-match]"
       exit 0
       ;;
     *)
@@ -35,17 +83,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case "$KIND" in
-  design|implementation|research) ;;
-  *)
-    echo "review-approved: invalid or missing --kind '$KIND' (expected design|implementation|research)" >&2
-    exit 2
-    ;;
-esac
-
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck disable=SC2034
-CHECK_NAME="${KIND}-review-approved"
 # shellcheck source=lib-check-helpers.sh
 source "$SCRIPT_DIR/lib-check-helpers.sh"
 
@@ -54,6 +92,33 @@ BEAD_ID="$GC_BEAD_ID"
 
 GC_ERR="$(mktemp)"
 trap 'rm -f "$GC_ERR"' EXIT INT TERM HUP
+
+BEAD_JSON="$(fetch_bead_json "$BEAD_ID" "$GC_ERR")"
+
+# Fall back to step bead metadata when CLI flags are omitted (gc v1.5.1 [steps.check.check] has no args/env).
+[ -n "$KIND" ] || KIND="$(metadata_value "$BEAD_JSON" "gc.review.kind")"
+[ -n "$CUSTOM_VERDICT_KEY" ] || CUSTOM_VERDICT_KEY="$(metadata_value "$BEAD_JSON" "gc.review.verdict_key")"
+[ -n "$STATUS_KEY" ] || STATUS_KEY="$(metadata_value "$BEAD_JSON" "gc.review.status_key")"
+if [ "$EXPECTED_STATUS" = "approved" ]; then
+  _meta_exp="$(metadata_value "$BEAD_JSON" "gc.review.expected_status")"
+  [ -n "$_meta_exp" ] && EXPECTED_STATUS="$_meta_exp"
+fi
+[ -n "$VERDICT_PATH_KEY" ] || VERDICT_PATH_KEY="$(metadata_value "$BEAD_JSON" "gc.review.verdict_path_key")"
+if [ "$REQUIRE_HEAD_MATCH" -eq 0 ]; then
+  _meta_rhm="$(metadata_value "$BEAD_JSON" "gc.review.require_head_match")"
+  [ "$_meta_rhm" = "true" ] && REQUIRE_HEAD_MATCH=1
+fi
+
+case "$KIND" in
+  design|implementation|research|generic) ;;
+  *)
+    echo "review-approved: invalid or missing --kind / gc.review.kind '$KIND' (expected design|implementation|research|generic)" >&2
+    exit 2
+    ;;
+esac
+
+# shellcheck disable=SC2034
+CHECK_NAME="${KIND}-review-approved"
 
 # One shared approval vocabulary matched case-insensitively everywhere.
 APPROVAL_VERDICTS=(approve approved pass "done")
@@ -72,7 +137,6 @@ is_approved() {
   return 1
 }
 
-BEAD_JSON="$(fetch_bead_json "$BEAD_ID" "$GC_ERR")"
 ATTEMPT="${GC_ITERATION:-}"
 if [ -z "$ATTEMPT" ]; then
   ATTEMPT="$(metadata_value "$BEAD_JSON" "gc.attempt")"
@@ -124,6 +188,11 @@ case "$KIND" in
     [ -n "$OUTPUT_MODE" ] && VALIDATOR_ARGS+=(--output-mode "$OUTPUT_MODE")
     [ -n "$SLUG" ] && VALIDATOR_ARGS+=(--slug "$SLUG")
     run_check_validator "$VALIDATOR" "${VALIDATOR_ARGS[@]}"
+    ;;
+  generic)
+    VERDICT_KEY="${CUSTOM_VERDICT_KEY:-review.verdict}"
+    LANE_REGEX=""
+    DEFAULT_CG_LIST='[]'
     ;;
 esac
 
@@ -329,6 +398,48 @@ case "$KIND" in
       fi
     fi
     echo "Research deep review approved"
+    exit 0
+    ;;
+
+  generic)
+    if [ -n "$STATUS_KEY" ]; then
+      ACTUAL_STATUS="$(metadata_value "$ROOT_JSON" "$STATUS_KEY")"
+      ACTUAL_STATUS_LC="$(printf '%s' "$ACTUAL_STATUS" | tr '[:upper:]' '[:lower:]')"
+      EXPECTED_STATUS_LC="$(printf '%s' "$EXPECTED_STATUS" | tr '[:upper:]' '[:lower:]')"
+      if [ "$ACTUAL_STATUS_LC" != "$EXPECTED_STATUS_LC" ]; then
+        fail_artifact "${VERDICT_KEY}=$VERDICT but $STATUS_KEY='${ACTUAL_STATUS:-<missing>}' (expected '$EXPECTED_STATUS', attempt=${ATTEMPT:-unset})"
+      fi
+    fi
+    if [ -n "$VERDICT_PATH_KEY" ]; then
+      VPATH="$(metadata_value "$ROOT_JSON" "$VERDICT_PATH_KEY")"
+      if [ -z "$VPATH" ] || [ ! -f "$VPATH" ] || [ ! -s "$VPATH" ]; then
+        fail_artifact "verdict file from $VERDICT_PATH_KEY is missing or empty (got: ${VPATH:-<missing>})"
+      fi
+      GC_OPS="$SCRIPT_DIR/../gc_ops.py"
+      if [ -f "$GC_OPS" ] && command -v python3 >/dev/null 2>&1; then
+        run_py "$GC_OPS" validate-verdict --path "$VPATH" --mode generic >/dev/null 2>&1 || \
+          fail_artifact "verdict file failed validation: $VPATH"
+      fi
+    fi
+    if [ "$REQUIRE_HEAD_MATCH" -eq 1 ]; then
+      INT_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
+      [ -n "$INT_SHA" ] || INT_SHA="$(metadata_value "$ROOT_JSON" "gc.review.target_sha")"
+      REVIEWED_SHA="$(metadata_value "$ROOT_JSON" "gc.build.code_review_sha")"
+      [ -n "$REVIEWED_SHA" ] || REVIEWED_SHA="$(metadata_value "$ROOT_JSON" "gc.review.reviewed_sha")"
+      if [ -z "$INT_SHA" ] || [ "$REVIEWED_SHA" != "$INT_SHA" ]; then
+        fail_artifact "reviewed SHA ${REVIEWED_SHA:-<missing>} does not match target SHA ${INT_SHA:-<missing>} (attempt=${ATTEMPT:-unset})"
+      fi
+      INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
+      [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
+      if [ -n "$INT_WT" ] && [ -d "$INT_WT" ] && command -v git >/dev/null 2>&1; then
+        if LIVE_HEAD="$(git -C "$INT_WT" rev-parse HEAD 2>/dev/null)"; then
+          if [ "$LIVE_HEAD" != "$INT_SHA" ]; then
+            fail_artifact "live HEAD ($LIVE_HEAD) in $INT_WT does not match target SHA ($INT_SHA)"
+          fi
+        fi
+      fi
+    fi
+    echo "Generic review approved ($VERDICT_KEY=$VERDICT)"
     exit 0
     ;;
 esac

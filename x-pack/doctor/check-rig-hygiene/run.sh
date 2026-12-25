@@ -5,7 +5,7 @@ CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
 export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" uv run --no-project python - "$CITY_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" <<'PY' || rc=$?
 import os
 import re
 import subprocess
@@ -101,6 +101,41 @@ for rname, rpath in rigs:
             if line.strip().startswith("GT_ROOT="):
                 fails.append(f"rig {rname}: legacy GT_ROOT present in .beads/.env")
                 break
+    # Fail on nested <RIGS_DIR>/rigs/ or recursive .gc/worktrees/*/.gc/worktrees/
+    if (rpath.parent / "rigs").is_dir() and rpath.parent.name == "rigs":
+        fails.append(f"rig {rname}: nested rigs directory detected at {rpath.parent / 'rigs'}")
+    gc_wt = rpath / ".gc" / "worktrees"
+    if gc_wt.is_dir():
+        for child in gc_wt.iterdir():
+            if child.is_dir() and (child / ".gc" / "worktrees").is_dir():
+                fails.append(f"rig {rname}: recursive worktree directory {child / '.gc' / 'worktrees'}")
+    # Surface unmerged workflow branches (derived dynamically from pack formulas + gc/*)
+    if (rpath / ".git").exists():
+        wf_prefixes = {"gc/"}
+        fdir = pack_dir / "formulas"
+        if fdir.is_dir():
+            for fp in fdir.glob("*.toml"):
+                wf_prefixes.add(fp.stem.removesuffix(".formula") + "/")
+        br_proc = subprocess.run(
+            ["git", "-C", str(rpath), "branch", "--no-merged", "HEAD", "--format=%(refname:short)"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if br_proc.returncode == 0:
+            unmerged = [
+                b.strip() for b in br_proc.stdout.splitlines()
+                if any(b.strip().startswith(pfx) for pfx in wf_prefixes)
+            ]
+            if unmerged:
+                warns.append(f"rig {rname}: unmerged workflow branch(es): {', '.join(unmerged[:5])}")
+    # Integrate gc_ops.py audit --summary (read-only)
+    gc_ops = pack_dir / "overlay" / ".gc-scripts" / "gc_ops.py"
+    if gc_ops.is_file():
+        ap = subprocess.run(
+            ["python3", str(gc_ops), "audit", "--summary", "--repo", str(rpath)],
+            capture_output=True, text=True, timeout=20,
+        )
+        if ap.returncode != 0 and ap.stderr.strip():
+            warns.append(f"rig {rname}: gc_ops audit warning: {ap.stderr.strip().splitlines()[0]}")
 
 # 3. Dolt SQL checks (closed-bead worktrees -> WARN; open workflow routed_to this pack's pools -> FAIL)
 def dolt_sql(db: str, query: str):

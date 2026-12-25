@@ -13,7 +13,7 @@ set -euo pipefail
 CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-${GC_STORE_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}}}"
 PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
-read -r DOLT_HOST DOLT_PORT < <(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" uv run --no-project python - "$CITY_DIR" <<'PY'
+read -r DOLT_HOST DOLT_PORT < <(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" <<'PY'
 import sys
 from pathlib import Path
 

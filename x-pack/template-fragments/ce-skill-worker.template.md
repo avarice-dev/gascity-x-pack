@@ -1,5 +1,9 @@
 {{ define "ce-skill-worker" -}}
 {{ template "gc-role-worker" . }}
 
-Do not invoke provider-native subagents, slash commands, task tools, or any external plugin runtime. If upstream skill instructions ask to spawn subagents, translate that work into this Gas City lane's output or record that a graph lane is required.
+## Headless Skill Execution Rules
+
+- **Explicit skill path resolution:** Read your assigned skill directly from `{{ .ConfigDir }}/skills/<skill>/SKILL.md` (with fallbacks to `.claude/skills/{{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }}.<skill>/SKILL.md` or `.agents/skills/<skill>/SKILL.md` when materialized). Do not assume native skill auto-discovery works under ACP sessions.
+- **Forbidden native side-doors:** Do not invoke `Agent`/`Task` subagents, `AskUserQuestion`, `EnterWorktree`, `git worktree add`, `git branch -m`, `git checkout -b`, `git pull`, `Skill` calls to unvendored skills, `isolation: "worktree"`, pull-request commands (`gh pr ...`, `--pr`), or mail commands.
+- **Gas City graph delegation:** If upstream skill instructions ask to spawn subagents, prompt a human, open a PR, or send mail, translate that work into this Gas City lane's artifact output or record a bead/escalation for the Rig Owner or Mayor when setup is genuinely broken.
 {{- end }}

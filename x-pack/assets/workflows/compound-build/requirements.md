@@ -1,20 +1,19 @@
-Use the assigned Compound Engineering brainstorm skill materialized for this agent.
+Use the assigned Compound Engineering brainstorm skill materialized for this agent (`{{.ConfigDir}}/skills/...` or `.claude/skills/`/`.agents/skills/`).
 
-**Workflow adapter precedence:** Apply the brainstorm skill's analytical methodology (scope assessment, alternatives, non-goals, success criteria), but this workflow step's output schema (`gc.build.requirements.v1`), file path (`gc.build.requirements_path`), and `interaction_mode` override the skill's interactive dialogue defaults. In `headless` or `autonomous` mode, never ask questions; record unresolved assumptions explicitly inside the artifact.
+**Precedence hierarchy (Rank 1–5):**
+1. Canonical `docs/REQUIREMENTS.md` (or explicit `root-legacy` `REQUIREMENTS.md`) — immutable ground truth.
+2. Verbatim user request (`gc.build.user_request_path`).
+3. Approved plan / decomposition artifacts inside `{artifact_root}/`.
+4. Repo instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`).
+5. Reviewer/agent opinion.
 
-Run the brainstorm discipline against the build target and optional context path. Produce a requirements artifact in the build artifact root that preserves Compound Engineering requirement and assumption identifiers while satisfying the `gc.build.requirements.v1` contract.
+Inject active requirements before drafting:
+`python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/gc_ops.py" query --repo "$LAUNCHER_ROOT" --compact`
 
-Read the requirements path from workflow root metadata
-`gc.build.requirements_path`. After writing the artifact, update the workflow
-root bead with:
+If the request conflicts with Rank 1 (`REQUIREMENTS.md`), do **NOT** edit `REQUIREMENTS.md`, send mail, or create a human gate. Write a proposal file under `plans/requirements-proposals/<slug>.yaml` describing the proposed amendment, then fail closed via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome fail --meta gc.failure_class=hard "Rank-1 REQUIREMENTS.md conflict; proposal written"`.
 
-- `gc.build.requirements_path=<requirements artifact path>`
-- `gc.build.requirements_status=approved|draft|failed`
-- `gc.build.requirements_summary=<one-sentence summary>`
+**Workflow adapter & traceability boundary (H1):** Write lean `gc.build.requirements.v1` Markdown (`Summary`, `Requirements`, `Scope Boundaries` — no agile `W6H`/`User Stories`/`OQ-*` explosion) to `gc.build.requirements_path`. Keep `REQ-*`, `US-*`, `OQ-*`, `TS-*`, bead, and workflow IDs strictly inside `{artifact_root}/` — never in tracked source, tests, docs, or commit messages. Only canonical `REQUIREMENTS.md` IDs (`SYS-*`, `NG-*`, `<COMP>-*`) belong in tracked files when load-bearing.
 
-Close this step only after the workflow root metadata and this step metadata
-record the same requirements outcome.
+Update workflow root metadata: `gc.build.requirements_path`, `gc.build.requirements_status=approved|draft|failed`, `gc.build.requirements_summary`. Never ask questions in `autonomous`/`headless` mode; record assumptions explicitly. Do not invoke provider-native subagents.
 
-Do not invoke provider-native subagents or upstream plugin runtime commands.
-
-Artifact validation: this stage is gated by `.gc-scripts/checks/build-artifact-valid.sh`, which validates the artifact recorded at `gc.build.requirements_path` (fallback `gc.var.requirements_path`) against schema `gc.build.requirements.v1`. On repair attempts (`gc.attempt` greater than 1), read the validator errors from `gc.attempt_log` on the validation loop control bead (the dependent of this step bead) and repair the artifact in place instead of rewriting it. Two bounded repair attempts follow the first failure; exhausting them closes this stage with `gc.outcome=fail` and machine-readable validation errors that block downstream stages. Never ask questions in headless mode; record unresolved ambiguity inside the artifact.
+Gated by `.gc-scripts/checks/build-artifact-valid.sh` (`gc.build.requirements.v1`). On `gc.attempt > 1`, read `gc.attempt_log` and repair in place.

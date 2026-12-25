@@ -1,0 +1,94 @@
+description = """
+Reproducer-first 3-step Red -> Green language-agnostic Ralph bugfix workflow.
+
+Steps:
+1. `reproduce`: write minimal failing reproducer, pin `gc.bugfix.{repro_cmd,repro_file,repro_sha256}`, verified Red via `verify-project.sh` (`gc.verify.mode = "repro-red"`).
+2. `fix`: fix root cause with `repro_file` untouched, verified Green (reproducer + repo-discovered quality gates) via `verify-project.sh` (`gc.verify.mode = "fix-green"`).
+3. `review-and-receipt`: verify diff correctness and reproducer integrity, pass `repo-guard-check.sh`, write local `receipt.json`/`receipt.md`, and optionally land per `publish_mode`.
+
+Launch inputs:
+- bug_report: {{bug_report}}
+- repro_cmd: {{repro_cmd}}
+- artifact_root: {{artifact_root}}
+- base_ref: {{base_ref}}
+- publish_mode: {{publish_mode}}
+"""
+formula = "compound-bugfix"
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[catalog]
+name = "compound-bugfix"
+description = "Reproducer-first Red -> Green language-agnostic bugfix Ralph workflow with review and receipt."
+
+[vars]
+
+[vars.binding_prefix]
+description = "Import binding prefix, including the trailing dot."
+default = "x."
+
+[vars.bug_report]
+description = "Concise bug report or path to failing symptom description."
+required = true
+
+[vars.repro_cmd]
+description = "Optional shell command that reproduces the bug (auto-authored in reproduce step if blank)."
+default = ""
+
+[vars.artifact_root]
+description = "Working artifact directory (defaults to <rig-root>/plans/bugfix-<root-bead-id>)."
+default = ""
+
+[vars.base_ref]
+description = "Branch, tag, or commit to branch the bugfix worktree from."
+default = ""
+
+[vars.publish_mode]
+description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+default = "ff_local"
+enum = ["branch", "ff_local", "push"]
+
+[[steps]]
+id = "reproduce"
+title = "Reproduce bug and confirm Red failure"
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "repro-red" }
+description_file = "../assets/workflows/compound-bugfix/reproduce.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/verify-project.sh"
+timeout = "10m"
+
+[[steps]]
+id = "fix"
+title = "Fix root cause with frozen reproducer and confirm Green gates"
+needs = ["reproduce"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green" }
+description_file = "../assets/workflows/compound-bugfix/fix.md"
+
+[steps.check]
+max_attempts = 4
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/verify-project.sh"
+timeout = "10m"
+
+[[steps]]
+id = "review-and-receipt"
+title = "Review bugfix diff, enforce hygiene, and write receipt"
+needs = ["fix"]
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work" }
+description_file = "../assets/workflows/compound-bugfix/review-and-receipt.md"
+
+[steps.check]
+max_attempts = 2
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/repo-guard-check.sh"
+timeout = "5m"

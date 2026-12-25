@@ -5,7 +5,7 @@ CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-$(cd "$(dirname "$0")/../../.." && pwd)}}"
 export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CITY_DIR" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 python3 - "$CITY_DIR" <<'PY' || rc=$?
 import json
 import os
 import re
@@ -201,11 +201,15 @@ def inspect_scopes(compiled, status):
     roots = scope_roots(compiled)
     projections = {}
     for agent in compiled["Agents"]:
-        if runtime not in ("", "herdr", "tmux", "subprocess") or agent["Session"] == "acp":
+        if runtime not in ("", "herdr", "tmux", "subprocess"):
             continue
         provider = agent["Provider"] or compiled["Workspace"]["Provider"]
         sink = vendor_sinks.get(provider_family(provider, compiled["Providers"]))
         scope = agent["Dir"] if agent["Scope"] != "city" and agent["Dir"] in roots else ""
+        if agent["Session"] == "acp":
+            if sink and not (roots[scope] / sink).is_dir():
+                warns.append(f"{roots[scope]}: ACP-only scope lacks materialized {sink} (v1.5.1 skips skill materialization for session='acp')")
+            continue
         if sink:
             projections.setdefault((scope, sink), []).append(agent)
 
@@ -272,6 +276,12 @@ def inspect_gc_scripts(compiled, status):
                 warns.append(f"{root}: .gc-scripts/{rel} pending gc materialization on next session start (expected {mp})")
             elif os.access(sp, os.X_OK) and not os.access(mp, os.X_OK):
                 fails.append(f"{root}: .gc-scripts/{rel} not executable in materialized copy ({mp})")
+        # Warn on unowned extra scripts materialized in .gc-scripts/ not present in pack overlay.
+        src_rels = {str(p.relative_to(src_gc)) for p in src_gc.rglob("*") if p.is_file()}
+        for mp in sorted(p for p in mat_gc.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+            mrel = str(mp.relative_to(mat_gc))
+            if mrel not in src_rels:
+                warns.append(f"{root}: unowned drift file .gc-scripts/{mrel}")
 
 
 rigs_checked = 0

@@ -5,16 +5,20 @@ description: Pragmatic host vs. rootless Docker execution policy for project too
 
 # Using Rootless Docker for Tools & Environments
 
-Agents in this Gas City workspace follow a **pragmatic split**: Python runs through **`uv`** (`uv run`), so dependencies are reproducible and self-contained, while compilers and non-Python toolchains stay isolated in **rootless Docker**.
+Agents in this Gas City workspace follow a **pragmatic split**:
+- **Gas City operational scripts, hooks, doctor checks, and orders** run pure **`python3` stdlib** directly (zero `uv`, zero `PyYAML`, because `v1.5.1` `conditionPATH()` strips `uv`).
+- **Rig/repository Python projects** run through **`uv`** (`uv run`), so project dependencies are reproducible and self-contained.
+- **Compilers and non-Python toolchains** stay isolated in **rootless Docker**.
 
 ## Execution Policy Split
 
 ### Allowed Directly on the Host
-- Orchestration and basic utilities: `git`, `gc`, `bd`, `docker`, `jq`, `herdr`, `uv`, standard POSIX shell utilities.
-- **Python via `uv run`:** `uv` manages the interpreter and environment itself, so do not hand-roll `.venv*`.
+- Orchestration and basic utilities: `git`, `gc`, `bd`, `docker`, `jq`, `uv`, standard POSIX shell utilities, and `herdr` *(when used for coordinator sessions)*.
+- **Gas City ops:** `python3` stdlib directly (never `uv run`).
+- **Rig/repo Python via `uv run`:** `uv` manages the interpreter and environment itself, so do not hand-roll `.venv*`.
   - *uv projects* (`pyproject.toml` with `uv.lock` or `[tool.uv]`): `uv run python …` (pass `--project <repo-root>` when the current directory isn't the repo).
   - *Other repos*, including ones whose `pyproject.toml` only configures linters or another package manager: follow the repo's `AGENTS.md`. Do not add `uv.lock` or `[tool.uv]` unasked.
-  - *Standalone scripts with inline (PEP 723) metadata:* `uv run --no-project --script <script>`.
+  - *Standalone rig scripts with inline (PEP 723) metadata:* `uv run --no-project --script <script>`.
 - **Still banned on the host:** `pip install`, `python3 -m venv`, `npm`/`pnpm`/`yarn`, `cargo`, `go install`, or installing compilers/system packages directly on the host.
 
 ### Mandatory Rootless Docker
@@ -71,8 +75,12 @@ In rootless Docker, UID `0` (`root`) inside the container maps to your host user
 - Files written by container UID `0` into a bind-mounted workspace are owned by your host user — you usually do **not** need `--user $(id -u):$(id -g)` (in fact, passing your host UID inside a rootless container maps to a subordinate UID on the host and can cause permission errors).
 - If an image defaults to a non-root user (e.g. `node` UID 1000) and hits permission issues on a bind mount, pass `-u 0` so files map cleanly to your host user.
 
+### Shared Build Caches & C/C++/asm Parity
+- For Go containers, keep `GOCACHE` (build cache, per-toolchain) distinct from `GOMODCACHE` (downloaded modules, safe to share read-mostly).
+- For Rust/C/C++/asm toolchains (`gcc`, `clang`, `nasm`, `rustc`), mount a persistent `ccache` volume capped at 5 GB LRU (`CCACHE_MAXSIZE=5G`). If using `sccache`, avoid sharing one local server socket across concurrent containers (use a single server or local disk cache per project).
+
 ### Multi-step or Persistent Services (Compose / Sidecars)
-- Name projects uniquely per agent/bead (e.g., `docker compose -p "gc-${GC_AGENT:-agent}-${BEAD_ID:-task}" ...`) and label services with `gc.managed=true`.
+- Name projects uniquely per agent/bead (e.g., `docker compose -p "gc-${GC_AGENT:-agent}-${GC_BEAD_ID:-task}" ...`) and label services with `gc.managed=true`.
 - Always tear down with `docker compose -p "<project>" down -v --remove-orphans` before finishing or handing off.
 
 ## Required Cleanup Checklist

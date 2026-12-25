@@ -49,7 +49,7 @@ while [ $# -gt 0 ]; do
 done
 
 rc=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" uv run --no-project python - "$CITY_DIR" "$APPLY" "$RIG_FILTER" "$JSON_MODE" <<'PY' || rc=$?
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" "$APPLY" "$RIG_FILTER" "$JSON_MODE" <<'PY' || rc=$?
 import json
 import os
 import re
@@ -349,7 +349,7 @@ for sname, spath in scopes:
                     continue
                 update_cmd = ["update", bid]
                 if live_status:
-                    update_cmd.extend(["--if-status", live_status])
+                    update_cmd.append(f"--if-status={live_status}")
                 if live_status != "closed" and live_kind == "workflow" and not live_ert:
                     update_cmd.extend(["--set-metadata", f"gc.execution_routed_to={live_rt}"])
                 update_cmd.extend(["--set-metadata", "gc.routed_to="])
