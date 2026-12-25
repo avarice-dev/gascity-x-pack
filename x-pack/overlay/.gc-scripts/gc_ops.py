@@ -4802,9 +4802,35 @@ def _fetch_root_metadata(root_id: str, *, dry_run: bool) -> dict[str, Any]:
 
 
 def _extract_md_h3_section(body: str, heading_id: str) -> str:
-    pat = re.compile(rf"(?ms)^###\s+{re.escape(heading_id)}\b[^\n]*\n(.*?)(?=^###\s|\Z)")
-    m = pat.search(body)
-    return m.group(1).strip() if m else ""
+    start_pat = re.compile(rf"^###\s+{re.escape(heading_id)}\b[^\n]*$")
+    fence_pat = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+    boundary_pat = re.compile(r"^#{1,3}\s")
+    lines = body.splitlines()
+    start_idx: int | None = None
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for idx, line in enumerate(lines):
+        fm = fence_pat.match(line)
+        if fm:
+            marker = fm.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and line[fm.end():].strip() == "":
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        if start_idx is None:
+            if start_pat.match(line):
+                start_idx = idx + 1
+        elif boundary_pat.match(line):
+            return "\n".join(lines[start_idx:idx]).strip()
+    if start_idx is None:
+        return ""
+    return "\n".join(lines[start_idx:]).strip()
 
 
 def _parse_docs_sweep_units(fm: dict[str, Any], body: str) -> list[dict[str, Any]]:
@@ -4933,6 +4959,7 @@ def _parse_generic_units(
     protect_paths: set[str],
     require_h3_body: bool,
     require_edit_id: bool,
+    include_source: bool = False,
 ) -> list[dict[str, Any]]:
     raw_items: Any = None
     chosen_key = ""
@@ -5003,7 +5030,8 @@ def _parse_generic_units(
         section_body = _extract_md_h3_section(body, uid)
         if require_h3_body and not section_body:
             raise ValueError(f"markdown body is missing '### {uid}' section")
-        desc = str(item.get("description") or "").strip() or section_body or title
+        yaml_desc = str(item.get("description") or "").strip()
+        desc = yaml_desc or section_body or title
 
         deps_raw = item.get("depends_on")
         if deps_raw is None:
@@ -5013,15 +5041,350 @@ def _parse_generic_units(
         deps = [str(d).strip() for d in (deps_raw or []) if str(d).strip()] if isinstance(deps_raw, list) else []
 
         extra_meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        parsed.append({
+        unit: dict[str, Any] = {
             "id": uid,
             "title": title,
             "files": clean_files,
             "description": desc,
             "depends_on": deps,
             "metadata": {str(k): str(v) for k, v in extra_meta.items()},
-        })
+        }
+        if include_source:
+            unit["_yaml_description"] = yaml_desc
+            unit["_section_body"] = section_body
+            raw_pu = extra_meta.get("plan_unit")
+            if raw_pu is None or not str(raw_pu).strip():
+                raw_pu = item.get("plan_unit")
+            unit["_raw_plan_unit"] = "" if raw_pu is None else str(raw_pu).strip()
+        parsed.append(unit)
     return parsed
+
+
+_BUILD_PLACEHOLDER_VALUES = frozenset({"tbd", "todo", "none", "n/a", "na", "null", "unknown", "-", "pending"})
+_PLAN_UNIT_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+_PLAN_UNIT_HEADING_RE = re.compile(r"^#{2,4}\s+(U\d+(?:\.\d+)?|UNIT[-_]\d+)\b")
+_PLAN_UNIT_INLINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?plan[_\s]+unit(?:\*\*)?[ \t]*[:=][ \t]*\*{0,2}`?([A-Za-z0-9][A-Za-z0-9._-]*)`?"
+)
+_BUILD_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_BUILD_FIELD_PATTERNS: dict[str, str] = {
+    "objective": r"objective|goal|purpose",
+    "outcomes": (
+        r"observable\s+outcomes?|outcomes?|acceptance(?:\s+criteria|\s+examples?)?"
+        r"|expected\s+(?:behavio(?:u)?r|outcomes?|result|output)"
+        r"|behavio(?:u)?r(?:al)?(?:\s+changes?)?|deliverables?|test\s+scenarios?"
+    ),
+    "owned_paths": r"owned\s+paths?|files?",
+    "exclusions": r"exclusions?|negative\s+scope|out[\s-]+of[\s-]+scope|non[\s-]+goals?|do\s+not\s+(?:touch|modify|change)",
+    "verification": (
+        r"(?:focused\s+)?(?:verification|verify|verif(?:y|ication)\s+(?:command|check|steps?|plan)"
+        r"|checks?|focused\s+check|test\s+(?:command|plan|scenarios?|cases?|expectation)|tests?)"
+    ),
+    "non_behavioral": r"non[\s-]+behavio(?:u)?ral|no\s+behavio(?:u)?ral\s+change|docs[\s-]+only",
+}
+_BUILD_INLINE_NON_BEHAVIORAL_RE = re.compile(
+    r"(?i)\b(?:non[\s-]+behavio(?:u)?ral|no\s+behavio(?:u)?ral\s+change|docs[\s-]+only)\b"
+    r"[ \t]*(?:--|—|-|:|because|\()[ \t]*([^\n.;]+)"
+)
+_BUILD_REASONED_NONE_RE = re.compile(
+    r"(?is)^none\b[ \t]*(?:--|—|-|:|\(|because\b)[ \t]*(.+)$"
+)
+_BUILD_ANY_FIELD_START_RE = re.compile(
+    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:"
+    + "|".join(_BUILD_FIELD_PATTERNS.values())
+    + r")(?:\*\*)?[ \t]*:",
+    re.IGNORECASE,
+)
+
+
+def _normalize_build_text(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[`*_]+", "", text)).strip().lower()
+
+
+def _extract_md_field_values(text: str, label_regex: str) -> list[str]:
+    """Extract inline, multi-line, or subheading values for Markdown field labels."""
+    inline_re = re.compile(
+        rf"^(?:[ \t]*[-*][ \t]+|[ \t]*)(?:\*\*)?(?:{label_regex})(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(.*)$",
+        re.IGNORECASE,
+    )
+    heading_re = re.compile(
+        rf"^[ \t]*#{{4,6}}[ \t]+(?:\*\*)?(?:{label_regex})(?:\*\*)?[ \t]*$",
+        re.IGNORECASE,
+    )
+    # Also support prose sentences where multiple labeled fields appear on one line.
+    inline_mid_re = re.compile(
+        rf"(?:^|[.!?][ \t]+)(?:\*\*)?(?:{label_regex})(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*([^.!?\n]+)",
+        re.IGNORECASE,
+    )
+    lines = text.splitlines()
+    values: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        fm = _BUILD_FENCE_RE.match(line)
+        if fm:
+            marker = fm.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and line[fm.end():].strip() == "":
+                in_fence = False
+            i += 1
+            continue
+        if in_fence:
+            i += 1
+            continue
+
+        m_inline = inline_re.match(line)
+        m_head = heading_re.match(line)
+        if m_inline or m_head:
+            val_lines: list[str] = []
+            if m_inline:
+                inline_val = m_inline.group(1).strip()
+                if inline_val:
+                    val_lines.append(inline_val)
+            j = i + 1
+            if not val_lines:
+                sub_fence = False
+                sub_char = ""
+                sub_len = 0
+                while j < len(lines):
+                    nxt = lines[j]
+                    sfm = _BUILD_FENCE_RE.match(nxt)
+                    if sfm:
+                        smarker = sfm.group(1)
+                        if not sub_fence:
+                            sub_fence = True
+                            sub_char = smarker[0]
+                            sub_len = len(smarker)
+                        elif smarker[0] == sub_char and len(smarker) >= sub_len and nxt[sfm.end():].strip() == "":
+                            sub_fence = False
+                        val_lines.append(nxt)
+                        j += 1
+                        continue
+                    if not sub_fence:
+                        if not nxt.strip():
+                            if val_lines:
+                                break
+                            j += 1
+                            continue
+                        if re.match(r"^[ \t]*#{1,6}\s", nxt) or _BUILD_ANY_FIELD_START_RE.match(nxt):
+                            break
+                    val_lines.append(nxt.strip())
+                    j += 1
+            values.append(" ".join(val_lines).strip())
+            i = j
+            continue
+        m_mid = inline_mid_re.search(line)
+        if m_mid:
+            values.append(m_mid.group(1).strip())
+        i += 1
+    return values
+
+
+def _value_is_substantive(val: str, *, allow_reasoned_none: bool = False) -> bool:
+    cleaned = re.sub(r"[`*_]+", "", val).strip().strip(".,;:")
+    if not cleaned:
+        return False
+    low = cleaned.lower()
+    if low in _BUILD_PLACEHOLDER_VALUES:
+        return False
+    if low.startswith("none"):
+        if not allow_reasoned_none:
+            return False
+        m = _BUILD_REASONED_NONE_RE.match(cleaned)
+        if not m:
+            return False
+        reason = re.sub(r"[\s().,;:]+", " ", m.group(1)).strip()
+        return len(reason.replace(" ", "")) >= 8 and len(reason.split()) >= 2
+    return len(cleaned) >= 4
+
+
+def _resolve_approved_plan_path(
+    decomp_path: Path,
+    root_meta: Mapping[str, Any],
+) -> tuple[Path | None, bool]:
+    raw = str(root_meta.get("gc.build.plan_path") or "").strip()
+    if raw:
+        cand = Path(raw)
+        if cand.is_absolute():
+            return (cand, True) if cand.is_file() else (None, True)
+        bases: list[Path] = []
+        work_dir = str(root_meta.get("gc.work_dir") or "").strip()
+        if work_dir:
+            bases.append(Path(work_dir))
+        for env_key in ("GC_RIG_ROOT", "GC_DIR"):
+            env_val = os.environ.get(env_key, "").strip()
+            if env_val:
+                bases.append(Path(env_val))
+        bases.extend([decomp_path.parent, Path.cwd()])
+        for base in bases:
+            resolved = base / cand
+            if resolved.is_file():
+                return resolved, True
+        return None, True
+    return decomp_path, False
+
+
+def _extract_plan_unit_ids(plan_path: Path, *, is_external_plan: bool) -> set[str]:
+    text = plan_path.read_text(encoding="utf-8", errors="replace")
+    body = text
+    ids: set[str] = set()
+    if text.startswith(("---\n", "---\r\n")):
+        try:
+            fm, body = parse_frontmatter_strict(text)
+            if is_external_plan:
+                for key in ("units", "work_units"):
+                    raw = fm.get(key)
+                    if isinstance(raw, list):
+                        for entry in raw:
+                            if isinstance(entry, dict) and entry.get("id"):
+                                ids.add(str(entry["id"]).strip())
+        except YamlError:
+            body = text
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in body.splitlines():
+        fm = _BUILD_FENCE_RE.match(line)
+        if fm:
+            marker = fm.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and line[fm.end():].strip() == "":
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        m = _PLAN_UNIT_HEADING_RE.match(line)
+        if m:
+            ids.add(m.group(1))
+    return ids
+
+
+def _has_reasoned_non_behavioral(text: str) -> bool:
+    for val in _extract_md_field_values(text, _BUILD_FIELD_PATTERNS["non_behavioral"]):
+        if _value_is_substantive(val):
+            return True
+    for m in _BUILD_INLINE_NON_BEHAVIORAL_RE.finditer(text):
+        reason = re.sub(r"[`*_]+", "", m.group(1)).strip()
+        if len(reason.replace(" ", "")) >= 8 and len(reason.split()) >= 2:
+            return True
+    return False
+
+
+def _validate_build_units(
+    units: list[dict[str, Any]],
+    *,
+    decomp_path: Path,
+    root_meta: Mapping[str, Any],
+) -> list[str]:
+    """Validate all build work items atomically before creating any convoy or child bead."""
+    plan_file, is_external = _resolve_approved_plan_path(decomp_path, root_meta)
+    defined_plan_units: set[str] = set()
+    if plan_file is not None:
+        defined_plan_units = _extract_plan_unit_ids(plan_file, is_external_plan=is_external)
+
+    errors: list[str] = []
+    for unit in units:
+        uid = unit["id"]
+        title = unit["title"]
+        desc = unit["description"]
+        yaml_desc = str(unit.get("_yaml_description") or "")
+        section_body = str(unit.get("_section_body") or "")
+        raw_plan_unit = str(unit.get("_raw_plan_unit") or "").strip()
+
+        if not raw_plan_unit:
+            m_pu = _PLAN_UNIT_INLINE_RE.search(desc)
+            if m_pu:
+                raw_plan_unit = m_pu.group(1).strip()
+
+        if not raw_plan_unit:
+            errors.append(f"{uid}: missing required metadata.plan_unit reference")
+        else:
+            pu_tokens = [tok.strip() for tok in raw_plan_unit.split(",") if tok.strip()]
+            bad_tokens = [
+                tok for tok in pu_tokens
+                if tok.lower() in _BUILD_PLACEHOLDER_VALUES or not _PLAN_UNIT_ID_RE.match(tok)
+            ]
+            if not pu_tokens or bad_tokens:
+                errors.append(f"{uid}: invalid metadata.plan_unit value {raw_plan_unit!r}")
+            else:
+                if defined_plan_units:
+                    missing_pu = [tok for tok in pu_tokens if tok not in defined_plan_units]
+                    if missing_pu:
+                        expected = ", ".join(sorted(defined_plan_units))
+                        plan_label = str(plan_file) if plan_file is not None else "plan"
+                        errors.append(
+                            f"{uid}: plan_unit {', '.join(repr(t) for t in missing_pu)} not found in approved plan "
+                            f"{plan_label} (defined units: {expected})"
+                        )
+                if not unit["metadata"].get("plan_unit"):
+                    unit["metadata"]["plan_unit"] = ", ".join(pu_tokens)
+
+        norm_yaml = _normalize_build_text(yaml_desc)
+        norm_sec = _normalize_build_text(section_body)
+        if yaml_desc and section_body and norm_sec not in norm_yaml:
+            missing_cats = [
+                cat
+                for cat in ("objective", "outcomes", "owned_paths", "exclusions", "verification")
+                if _extract_md_field_values(section_body, _BUILD_FIELD_PATTERNS[cat])
+                and not _extract_md_field_values(yaml_desc, _BUILD_FIELD_PATTERNS[cat])
+            ]
+            truncated = len(norm_sec) >= 60 and len(norm_yaml) < int(len(norm_sec) * 0.75)
+            if truncated or missing_cats:
+                detail = f" (missing: {', '.join(missing_cats)})" if missing_cats else ""
+                errors.append(
+                    f"{uid}: explicit YAML description ({len(yaml_desc)} chars) obscures detailed "
+                    f"'### {uid}' Markdown section ({len(section_body)} chars){detail}; "
+                    f"omit YAML description to use the Markdown section verbatim or include all details"
+                )
+
+        norm_desc = _normalize_build_text(desc)
+        norm_title = _normalize_build_text(title)
+        norm_uid = _normalize_build_text(uid)
+        remainder = norm_desc.removeprefix(norm_title).strip() if norm_title and norm_desc.startswith(norm_title) else norm_desc
+        is_title_only = (
+            not norm_desc
+            or norm_desc in (norm_title, norm_uid, f"{norm_uid} {norm_title}".strip())
+            or (norm_title and norm_desc.startswith(norm_title) and len(remainder) < 25)
+            or len(norm_desc) < 40
+            or len(norm_desc.split()) < 8
+        )
+        if is_title_only:
+            errors.append(
+                f"{uid}: rendered description is title-only or too terse ({len(norm_desc)} chars); "
+                f"include objective, observable outcomes, owned paths, exclusions, and focused verification"
+            )
+            continue
+
+        has_outcomes = any(
+            _value_is_substantive(val)
+            for val in _extract_md_field_values(desc, _BUILD_FIELD_PATTERNS["outcomes"])
+        ) or _has_reasoned_non_behavioral(desc)
+        if not has_outcomes:
+            errors.append(
+                f"{uid}: rendered description lacks observable outcomes/behavior "
+                f"(or a reasoned non-behavioral/docs-only statement)"
+            )
+
+        has_verification = any(
+            _value_is_substantive(val, allow_reasoned_none=True)
+            for val in _extract_md_field_values(desc, _BUILD_FIELD_PATTERNS["verification"])
+        )
+        if not has_verification:
+            errors.append(
+                f"{uid}: rendered description lacks substantive verification "
+                f"(provide a focused check or 'Test expectation: none -- <reason>')"
+            )
+
+    return errors
 
 
 def cmd_mint_convoy(args: argparse.Namespace) -> int:
@@ -5124,6 +5487,8 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     item_label = str(policy.get("item_label") or ("edit_unit" if ns == "docs_sweep" else "work_item"))
     convoy_title = str(policy.get("title") or f"{ns}: {root_id}")
 
+    low_mode = raw_mode.lower()
+    is_build_mode = low_mode == "build" or (low_mode == "auto" and ns == "build")
     if ns == "docs_sweep" and fm.get("schema") is not None and fm.get("schema") != "docs-sweep.plan.v1":
         emit_stderr_digest("mint-convoy", [f"schema must be 'docs-sweep.plan.v1', got {fm.get('schema')!r}"])
         return EXIT_FAIL
@@ -5138,6 +5503,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             protect_paths=protect_paths,
             require_h3_body=(ns == "docs_sweep"),
             require_edit_id=(ns == "docs_sweep"),
+            include_source=is_build_mode,
         )
     except (ValueError, TypeError) as exc:
         emit_stderr_digest("mint-convoy", [str(exc)])
@@ -5154,6 +5520,12 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         out = {"convoy_id": "", "namespace": ns, "count": 0, "short_circuit": short_circuit_empty}
         print(json.dumps(out, sort_keys=True) if args.format == "json" else f"short_circuit={str(short_circuit_empty).lower()} count=0")
         return EXIT_OK
+
+    if is_build_mode:
+        build_errors = _validate_build_units(units, decomp_path=plan_path, root_meta=root_meta)
+        if build_errors:
+            emit_stderr_digest("mint-convoy", build_errors)
+            return EXIT_FAIL
 
     if args.dry_run:
         out = {

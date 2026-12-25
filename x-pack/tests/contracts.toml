@@ -403,9 +403,9 @@ optional = ["gc-scripts/checks/review-approved.sh", "gc-scripts/checks/transitio
 [keys."gc.build.plan_path"]
 scope = "root"
 producers = ["compound-build/plan", "compound-plan-review/setup-compound-plan-review"]
-consumers = ["compound-plan-review/expansion-target", "gc-scripts/checks/transition.sh"]
+consumers = ["compound-plan-review/expansion-target", "gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py"]
 mentions = ["formulas/compound-build.toml", "formulas/compound-plan-review.toml"]
-optional = ["gc-scripts/checks/transition.sh"]
+optional = ["gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py"]
 
 [keys."gc.build.plan_review_apply_summary_path"]
 scope = "root"

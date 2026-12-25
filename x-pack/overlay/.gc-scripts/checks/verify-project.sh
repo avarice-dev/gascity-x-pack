@@ -255,6 +255,45 @@ CMDS="$(printf '%s' "$GATES_JSON" | jq -r '
     else empty end
 ')"
 
+git_tracked_diff_sha() {
+  local repo="$1"
+  {
+    git -C "$repo" --no-pager diff --binary --no-ext-diff --no-textconv 2>/dev/null || exit 1
+    printf '\n--GC-INDEX--\n'
+    git -C "$repo" --no-pager diff --cached --binary --no-ext-diff --no-textconv 2>/dev/null || exit 1
+  } | sha256sum | awk '{print $1}'
+}
+
+assert_repo_unmutated() {
+  local gate_cat="$1" gate_cmd="$2"
+  local head_after status_after diff_sha_after summary
+  head_after="$(git -C "$REPO_PATH" rev-parse --verify HEAD 2>/dev/null || true)"
+  if [ "$head_after" != "$HEAD_BEFORE" ]; then
+    fail_artifact "verification gate [$MODE/$gate_cat] moved HEAD (${HEAD_BEFORE:-<unborn>} -> ${head_after:-<unborn>}) while running: $gate_cmd"
+  fi
+  status_after="$(git -C "$REPO_PATH" status --porcelain=v1 --untracked-files=no 2>/dev/null)" || \
+    fail_infra "git status failed in $REPO_PATH"
+  diff_sha_after="$(git_tracked_diff_sha "$REPO_PATH")" || \
+    fail_infra "git diff failed in $REPO_PATH"
+  if [ "$status_after" != "$STATUS_BEFORE" ] || [ "$diff_sha_after" != "$DIFF_SHA_BEFORE" ]; then
+    summary="$(printf '%s' "$status_after" | tr '\n' ' ' | head -c 240)"
+    fail_artifact "verification gate [$MODE/$gate_cat] mutated tracked files while running: $gate_cmd${summary:+ (status: $summary)}"
+  fi
+}
+
+IN_GIT=0
+HEAD_BEFORE=""
+STATUS_BEFORE=""
+DIFF_SHA_BEFORE=""
+if command -v git >/dev/null 2>&1 && git -C "$REPO_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  IN_GIT=1
+  HEAD_BEFORE="$(git -C "$REPO_PATH" rev-parse --verify HEAD 2>/dev/null || true)"
+  STATUS_BEFORE="$(git -C "$REPO_PATH" status --porcelain=v1 --untracked-files=no 2>/dev/null)" || \
+    fail_infra "git status failed in $REPO_PATH"
+  DIFF_SHA_BEFORE="$(git_tracked_diff_sha "$REPO_PATH")" || \
+    fail_infra "git diff failed in $REPO_PATH"
+fi
+
 RAN=0
 while IFS='|' read -r cat cmd; do
   [ -n "$cmd" ] || continue
@@ -264,7 +303,11 @@ while IFS='|' read -r cat cmd; do
   OUT="$(cd "$REPO_PATH" && sh -c "$cmd" 2>&1)" || RC=$?
   if is_infra_exit_code "$RC"; then
     fail_infra "verify-${cat} failed with tool/timeout/signal infra error (exit $RC): $(printf '%s' "$OUT" | head -c 400)"
-  elif [ "$RC" -ne 0 ]; then
+  fi
+  if [ "$IN_GIT" -eq 1 ]; then
+    assert_repo_unmutated "$cat" "$cmd"
+  fi
+  if [ "$RC" -ne 0 ]; then
     record_failure_and_exit "verify-${cat}" "$OUT"
   fi
   clear_failure_streak "verify-${cat}"
