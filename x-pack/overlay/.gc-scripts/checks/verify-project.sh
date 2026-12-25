@@ -131,6 +131,11 @@ clear_failure_streak() {
   rm -f "${state_dir}/verify-streak-${SAFE_LOGICAL}-${label}.state" 2>/dev/null || true
 }
 
+is_infra_exit_code() {
+  local rc="$1"
+  [ "$rc" -eq 124 ] || [ "$rc" -eq 125 ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -ge 128 ]
+}
+
 validate_repo_rel_file() {
   local rel="$1" real_repo real_file
   [ -n "$rel" ] || fail_artifact "repro_file is required"
@@ -139,9 +144,13 @@ validate_repo_rel_file() {
       fail_artifact "repro_file must be a repo-relative path without '..': $rel"
       ;;
   esac
+  command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
   [ -f "$REPO_PATH/$rel" ] || fail_artifact "repro_file does not exist in $REPO_PATH: $rel"
-  real_repo="$(cd "$REPO_PATH" && pwd -P)"
-  real_file="$(cd "$(dirname "$REPO_PATH/$rel")" && pwd -P)/$(basename "$REPO_PATH/$rel")"
+  real_repo="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$REPO_PATH")" || \
+    fail_infra "failed to resolve repository root: $REPO_PATH"
+  real_file="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$REPO_PATH/$rel")" || \
+    fail_infra "failed to resolve repro_file path: $rel"
+  [ -f "$real_file" ] || fail_artifact "repro_file does not exist in $REPO_PATH: $rel"
   case "$real_file" in
     "$real_repo"/*) ;;
     *) fail_artifact "repro_file resolves outside repository root: $rel" ;;
@@ -168,7 +177,7 @@ if [ "$MODE" = "repro-red" ]; then
   if [ "$RC" -eq 0 ]; then
     fail_artifact "repro-red expected reproducer to FAIL, but it passed (exit 0)"
   fi
-  if [ "$RC" -eq 124 ] || [ "$RC" -eq 125 ] || [ "$RC" -eq 126 ] || [ "$RC" -eq 127 ] || [ "$RC" -ge 128 ]; then
+  if is_infra_exit_code "$RC"; then
     fail_artifact "repro-red command failed with infra/runner-setup/signal error (exit $RC): $(printf '%s' "$OUT" | head -c 300)"
   fi
   if [ -n "${ROOT_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
@@ -201,7 +210,9 @@ if [ "$MODE" = "fix-green" ]; then
   fi
   RC=0
   OUT="$(cd "$REPO_PATH" && sh -c "$REPRO_CMD" 2>&1)" || RC=$?
-  if [ "$RC" -ne 0 ]; then
+  if is_infra_exit_code "$RC"; then
+    fail_infra "repro-fix-green failed with infra/runner-setup/signal error (exit $RC): $(printf '%s' "$OUT" | head -c 400)"
+  elif [ "$RC" -ne 0 ]; then
     record_failure_and_exit "repro-fix-green" "$OUT"
   fi
   clear_failure_streak "repro-fix-green"
@@ -251,8 +262,8 @@ while IFS='|' read -r cat cmd; do
   echo "verify-project [$MODE/$cat]: running $cmd"
   RC=0
   OUT="$(cd "$REPO_PATH" && sh -c "$cmd" 2>&1)" || RC=$?
-  if [ "$RC" -eq 124 ] || [ "$RC" -eq 126 ] || [ "$RC" -eq 127 ]; then
-    fail_infra "verify-${cat} failed with tool/timeout infra error (exit $RC): $(printf '%s' "$OUT" | head -c 400)"
+  if is_infra_exit_code "$RC"; then
+    fail_infra "verify-${cat} failed with tool/timeout/signal infra error (exit $RC): $(printf '%s' "$OUT" | head -c 400)"
   elif [ "$RC" -ne 0 ]; then
     record_failure_and_exit "verify-${cat}" "$OUT"
   fi

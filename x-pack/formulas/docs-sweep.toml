@@ -165,12 +165,19 @@ timeout = "5m"
 id = "finalize"
 title = "Verify sweep branch, run diff-guard, and publish per publish_mode"
 needs = ["review-loop"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/docs-sweep/finalize.md"
+
+[[steps]]
+id = "body"
+title = "Docs sweep body scope"
+needs = ["finalize"]
+description = "Terminal scope latch for pre-teardown work so workflow-finalize waits on finalize and post-settlement teardown runs only after root settlement."
+metadata = { "gc.kind" = "scope", "gc.scope_name" = "docs-sweep", "gc.scope_role" = "body" }
 
 [[steps]]
 id = "teardown"
 title = "Post-settlement teardown and receipt"
-needs = ["finalize"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown", "gc.transition.wait_root" = "true" }
+needs = ["body"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown", "gc.transition.wait_root" = "true" }
 description_file = "../assets/workflows/docs-sweep/teardown.md"

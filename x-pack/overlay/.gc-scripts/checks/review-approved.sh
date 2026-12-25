@@ -316,11 +316,11 @@ if [ "$KIND" = "implementation" ]; then
     if [ -z "$REPORT_MODE_PATH" ] || [ ! -f "$REPORT_MODE_PATH" ] || [ ! -s "$REPORT_MODE_PATH" ]; then
       fail_artifact "report mode requires an existing non-empty review report file (got: ${REPORT_MODE_PATH:-<missing>}, attempt=${ATTEMPT:-unset})"
     fi
-    # Require reviewed SHA match when integration_sha is recorded.
+    # Require reviewed SHA match in report mode (both metadata and report file itself).
     INT_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
     REP_SHA="$(metadata_value "$ROOT_JSON" "gc.build.code_review_sha")"
-    if [ -n "$INT_SHA" ] && [ "$REP_SHA" != "$INT_SHA" ]; then
-      fail_artifact "report mode SHA mismatch: code_review_sha=${REP_SHA:-<missing>} != integration_sha=$INT_SHA"
+    if [ -z "$INT_SHA" ] || [ "$REP_SHA" != "$INT_SHA" ]; then
+      fail_artifact "report mode SHA mismatch: code_review_sha=${REP_SHA:-<missing>} != integration_sha=${INT_SHA:-<missing>}"
     fi
     # Run validate-verdict if gc_ops.py is present (fail infra if missing; preserve exit 75).
     GC_OPS="$SCRIPT_DIR/../gc_ops.py"
@@ -328,16 +328,13 @@ if [ "$KIND" = "implementation" ]; then
     command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
     case "$REPORT_MODE_PATH" in
       *.json|*.md)
-        V_ARGS=(validate-verdict --path "$REPORT_MODE_PATH" --mode code)
-        if [ -n "$INT_SHA" ] && grep -Eq '^(reviewed_sha|commit_sha|dossier_sha256):|"reviewed_sha"|"commit_sha"' "$REPORT_MODE_PATH" 2>/dev/null; then
-          V_ARGS+=(--expected-sha "$INT_SHA")
-        fi
+        V_ARGS=(validate-verdict --path "$REPORT_MODE_PATH" --mode code --expected-sha "$INT_SHA")
         _vrc=0
         run_py "$GC_OPS" "${V_ARGS[@]}" >/dev/null 2>&1 || _vrc=$?
         if [ "$_vrc" -eq "$EX_TEMPFAIL" ]; then
           fail_infra "validate-verdict infra error on $REPORT_MODE_PATH"
         elif [ "$_vrc" -ne 0 ]; then
-          fail_artifact "report mode verdict file failed validation: $REPORT_MODE_PATH"
+          fail_artifact "report mode verdict file failed validation or SHA mismatch: $REPORT_MODE_PATH (expected $INT_SHA)"
         fi
         ;;
       *)
@@ -438,22 +435,7 @@ case "$KIND" in
         fail_artifact "${VERDICT_KEY}=$VERDICT but $STATUS_KEY='${ACTUAL_STATUS:-<missing>}' (expected '$EXPECTED_STATUS', attempt=${ATTEMPT:-unset})"
       fi
     fi
-    if [ -n "$VERDICT_PATH_KEY" ]; then
-      VPATH="$(metadata_value "$ROOT_JSON" "$VERDICT_PATH_KEY")"
-      if [ -z "$VPATH" ] || [ ! -f "$VPATH" ] || [ ! -s "$VPATH" ]; then
-        fail_artifact "verdict file from $VERDICT_PATH_KEY is missing or empty (got: ${VPATH:-<missing>})"
-      fi
-      GC_OPS="$SCRIPT_DIR/../gc_ops.py"
-      [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
-      command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
-      _vrc=0
-      run_py "$GC_OPS" validate-verdict --path "$VPATH" --mode generic --require-approve >/dev/null 2>&1 || _vrc=$?
-      if [ "$_vrc" -eq "$EX_TEMPFAIL" ]; then
-        fail_infra "validate-verdict infra error on $VPATH"
-      elif [ "$_vrc" -ne 0 ]; then
-        fail_artifact "verdict file failed approval validation: $VPATH"
-      fi
-    fi
+    INT_SHA=""
     if [ "$REQUIRE_HEAD_MATCH" -eq 1 ]; then
       INT_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
       [ -n "$INT_SHA" ] || INT_SHA="$(metadata_value "$ROOT_JSON" "gc.review.target_sha")"
@@ -479,6 +461,26 @@ case "$KIND" in
         if [ -n "$DIRTY_WT" ]; then
           fail_artifact "target worktree $INT_WT is dirty"
         fi
+      fi
+    fi
+    if [ -n "$VERDICT_PATH_KEY" ]; then
+      VPATH="$(metadata_value "$ROOT_JSON" "$VERDICT_PATH_KEY")"
+      if [ -z "$VPATH" ] || [ ! -f "$VPATH" ] || [ ! -s "$VPATH" ]; then
+        fail_artifact "verdict file from $VERDICT_PATH_KEY is missing or empty (got: ${VPATH:-<missing>})"
+      fi
+      GC_OPS="$SCRIPT_DIR/../gc_ops.py"
+      [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
+      command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
+      V_ARGS=(validate-verdict --path "$VPATH" --mode generic --require-approve)
+      if [ "$REQUIRE_HEAD_MATCH" -eq 1 ]; then
+        V_ARGS+=(--expected-sha "$INT_SHA")
+      fi
+      _vrc=0
+      run_py "$GC_OPS" "${V_ARGS[@]}" >/dev/null 2>&1 || _vrc=$?
+      if [ "$_vrc" -eq "$EX_TEMPFAIL" ]; then
+        fail_infra "validate-verdict infra error on $VPATH"
+      elif [ "$_vrc" -ne 0 ]; then
+        fail_artifact "verdict file failed approval validation: $VPATH"
       fi
     fi
     echo "Generic review approved ($VERDICT_KEY=$VERDICT)"

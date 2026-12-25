@@ -286,21 +286,43 @@ EOF
     INT_CTX="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" --scope integration --fallback-repo "$REPO_PATH" --require-clean --require-committed --allow-empty-range)"
     INT_WT="$(printf '%s' "$INT_CTX" | jq -r '.repo_path // ""')"
     INT_SHA="$(printf '%s' "$INT_CTX" | jq -r '.live_head_sha // ""')"
+    [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(printf '%s' "$INT_CTX" | jq -r '.artifact_root // ""')"
     [ -n "$INT_SHA" ] || fail_artifact "could not resolve verified integration HEAD"
+    CANON_INT_WT="$(cd "$INT_WT" 2>/dev/null && pwd -P)" || fail_infra "cannot resolve integration worktree path: $INT_WT"
     # Require real verification evidence matching INT_SHA (verify-integration.json preferred,
-    # or verify-project.sh pre-check when artifact_root is unset).
-    VERIFY_EVIDENCE_OK=0
-    if [ -n "$ARTIFACT_ROOT" ] && [ -f "$ARTIFACT_ROOT/checks/verify-integration.json" ]; then
-      _v_head="$(jq -r '.head_sha // ""' "$ARTIFACT_ROOT/checks/verify-integration.json" 2>/dev/null || true)"
-      _v_status="$(jq -r '.status // ""' "$ARTIFACT_ROOT/checks/verify-integration.json" 2>/dev/null || true)"
-      if [ "$_v_head" = "$INT_SHA" ] && { [ "$_v_status" = "passed" ] || [ "$_v_status" = "no-gates-configured" ]; }; then
-        VERIFY_EVIDENCE_OK=1
+    # or verify-project.sh pre-check with gc.verify.mode=integration when artifact_root is unset).
+    if [ -n "$ARTIFACT_ROOT" ]; then
+      VERIFY_JSON="$ARTIFACT_ROOT/checks/verify-integration.json"
+      [ -f "$VERIFY_JSON" ] || fail_artifact "refusing to stamp integration_verified=true without passing verify-integration.json for $INT_SHA"
+      jq -e 'type == "object"' >/dev/null 2>&1 < "$VERIFY_JSON" || \
+        fail_artifact "verify-integration.json is malformed or not a JSON object: $VERIFY_JSON"
+      _v_schema="$(jq -r 'if (.schema | type) == "string" then .schema else "" end' "$VERIFY_JSON")"
+      _v_mode="$(jq -r 'if (.mode | type) == "string" then .mode else "" end' "$VERIFY_JSON")"
+      _v_head="$(jq -r 'if (.head_sha | type) == "string" then .head_sha else "" end' "$VERIFY_JSON")"
+      _v_status="$(jq -r 'if (.status | type) == "string" then .status else "" end' "$VERIFY_JSON")"
+      _v_repo="$(jq -r 'if (.repo | type) == "string" then .repo else "" end' "$VERIFY_JSON")"
+      if [ "$_v_schema" != "gc.verify_result.v1" ]; then
+        fail_artifact "verify-integration.json invalid schema '${_v_schema:-<missing>}' (expected gc.verify_result.v1)"
       fi
-    elif [ "$PRE_HAS_VERIFY" -eq 1 ] && [ -z "$ARTIFACT_ROOT" ]; then
-      VERIFY_EVIDENCE_OK=1
-    fi
-    if [ "$VERIFY_EVIDENCE_OK" -ne 1 ]; then
-      fail_artifact "refusing to stamp integration_verified=true without passing verify-integration.json for $INT_SHA"
+      if [ "$_v_mode" != "integration" ]; then
+        fail_artifact "verify-integration.json invalid mode '${_v_mode:-<missing>}' (expected integration)"
+      fi
+      if [ "$_v_status" != "passed" ] && [ "$_v_status" != "no-gates-configured" ]; then
+        fail_artifact "verify-integration.json status '${_v_status:-<missing>}' is not passing"
+      fi
+      if [ "$_v_head" != "$INT_SHA" ]; then
+        fail_artifact "verify-integration.json head_sha '${_v_head:-<missing>}' != integration HEAD $INT_SHA"
+      fi
+      [ -n "$_v_repo" ] || fail_artifact "verify-integration.json missing repo field"
+      _v_canon_repo="$(cd "$_v_repo" 2>/dev/null && pwd -P || true)"
+      if [ -z "$_v_canon_repo" ] || [ "$_v_canon_repo" != "$CANON_INT_WT" ]; then
+        fail_artifact "verify-integration.json repo '$_v_repo' does not match integration worktree '$CANON_INT_WT'"
+      fi
+    else
+      VERIFY_MODE_META="$(metadata_value "$BEAD_JSON" "gc.verify.mode")"
+      if [ "$PRE_HAS_VERIFY" -ne 1 ] || [ "$VERIFY_MODE_META" != "integration" ]; then
+        fail_artifact "refusing to stamp integration_verified=true with empty artifact_root without verify-project.sh pre-check (gc.verify.mode=integration) for $INT_SHA"
+      fi
     fi
     # Confirm HEAD did not drift during pre-checks and tree remains clean.
     FINAL_HEAD="$(git -C "$INT_WT" rev-parse --verify HEAD 2>/dev/null)" || fail_infra "git rev-parse HEAD failed in $INT_WT"

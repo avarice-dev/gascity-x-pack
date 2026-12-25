@@ -35,4 +35,4 @@ Assemble all implementation commits in dependency order into a dedicated integra
    ```
 7. Close via `"$S/finish-work" --outcome pass "Integrated onto $BRANCH at $INTEGRATION_SHA with combined gates passing"`.
 
-Note: `[steps.check]` runs `repo-guard-check.sh` (`gc.guard.mode = "diff-guard"`, `max_attempts = 1`) to hard-halt on any unapproved `REQUIREMENTS.md` mutation.
+Note: `[steps.check]` runs `.gc-scripts/checks/transition.sh` (`transition.sh --action integrate`, `max_attempts = 2`) with pre-checks `worktree-commit-hygiene.sh`, `verify-project.sh`, and `repo-guard-check.sh` (`gc.guard.mode = "gate"`, bundle `integration`) to hard-halt on any unapproved `REQUIREMENTS.md` mutation or hygiene/verification failure.

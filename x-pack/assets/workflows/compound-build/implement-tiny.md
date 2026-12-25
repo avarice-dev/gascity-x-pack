@@ -35,4 +35,4 @@ Implement the scoped `tier=tiny` change directly inside an isolated worktree, ve
    ```
 7. Close via `"$S/finish-work" --outcome pass "Implemented tier=tiny change on $BRANCH at $INTEGRATION_SHA with combined gates passing"`.
 
-Note: `[steps.check]` runs `repo-guard-check.sh` (`gc.guard.mode = "diff-guard"`, `max_attempts = 1`).
+Note: `[steps.check]` runs `.gc-scripts/checks/transition.sh` (`transition.sh --action integrate`, `max_attempts = 2`) with pre-checks `worktree-commit-hygiene.sh`, `verify-project.sh`, and `repo-guard-check.sh` (`gc.guard.mode = "gate"`, bundle `integration`).

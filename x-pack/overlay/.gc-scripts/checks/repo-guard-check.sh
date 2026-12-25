@@ -127,6 +127,13 @@ fi
 
 if [ -n "${GC_BEAD_ID:-}" ] || [ -n "$BASE_SHA" ] || [ -n "$HEAD_SHA" ]; then
   CTX_JSON="$(resolve_context_json "$GC_OPS" "${CTX_ARGS[@]}")"
+  if [ "$MODE" = "diff-guard" ] && [ "$PREFLIGHT" -eq 0 ] && [ -z "$DIFF_RANGE" ] && [ -z "$BASE_SHA" ] && [ -z "$HEAD_SHA" ]; then
+    _ctx_base="$(printf '%s' "$CTX_JSON" | jq -r '.base_sha // ""')"
+    _ctx_claimed_head="$(printf '%s' "$CTX_JSON" | jq -r '.claimed_head_sha // ""')"
+    if [ -n "$_ctx_base" ] || [ -n "$_ctx_claimed_head" ]; then
+      CTX_JSON="$(resolve_context_json "$GC_OPS" "${CTX_ARGS[@]}" --require-committed --allow-empty-range)"
+    fi
+  fi
   REPO_PATH="$(printf '%s' "$CTX_JSON" | jq -r '.repo_path // ""')"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(printf '%s' "$CTX_JSON" | jq -r '.artifact_root // ""')"
   if [ "$PREFLIGHT" -eq 1 ] && [ -z "$DIFF_RANGE" ]; then

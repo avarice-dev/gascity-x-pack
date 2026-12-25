@@ -24,7 +24,7 @@ _PARENT_DIR = str(Path(__file__).resolve().parent.parent)
 if _PARENT_DIR not in sys.path:
     sys.path.insert(0, _PARENT_DIR)
 
-from gc_ops import YamlError, parse_yaml_strict  # noqa: E402
+from gc_ops import YamlError, parse_yaml_strict
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 CITATION_RE = re.compile(
@@ -434,11 +434,11 @@ def validate_dossier(
             if not isinstance(dp, dict):
                 errors.append(f"decision_points[{idx}] must be a mapping")
                 continue
-                errors.extend(
-                    f"decision_points[{idx}].{key} must be a non-empty string"
-                    for key in ("id", "title", "recommendation")
-                    if not is_nonempty_str(dp.get(key))
-                )
+            errors.extend(
+                f"decision_points[{idx}].{key} must be a non-empty string"
+                for key in ("id", "title", "recommendation")
+                if not is_nonempty_str(dp.get(key))
+            )
             opts = dp.get("options")
             if not isinstance(opts, list) or len(opts) < 2:
                 errors.append(f"decision_points[{idx}].options must be a list with >= 2 options")

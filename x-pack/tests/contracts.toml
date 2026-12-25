@@ -376,7 +376,7 @@ consumers = []
 
 [keys."gc.build.integration_verified"]
 scope = "root"
-producers = ["compound-build/implement-tiny", "compound-build/integrate-implementation", "gc-scripts/checks/transition.sh"]
+producers = ["compound-build/implement-tiny", "compound-build/integrate-implementation", "compound-code-review/apply-review-findings", "gc-scripts/checks/transition.sh"]
 consumers = ["compound-build/publish", "compound-build/summarize-implementation", "compound-code-review/setup-compound-code-review", "compound-resolution/review-resolution", "gc-scripts/checks/review-approved.sh"]
 optional = ["gc-scripts/checks/review-approved.sh"]
 
@@ -887,6 +887,9 @@ optional = ["gc-scripts/gc_ops.py"]
 [keys."gc.model"]
 builtin = true
 
+[keys."gc.on_fail"]
+builtin = true
+
 [keys."gc.outcome"]
 builtin = true
 enum = ["pass", "fail", "skipped"]
@@ -1138,6 +1141,9 @@ builtin = true
 [keys."gc.run_target"]
 builtin = true
 
+[keys."gc.scope_name"]
+builtin = true
+
 [keys."gc.scope_ref"]
 builtin = true
 
@@ -1279,8 +1285,8 @@ optional = ["gc-scripts/checks/verify-project.sh"]
 [keys."gc.verify.mode"]
 scope = "step"
 producers = ["compound-bugfix/fix", "compound-bugfix/reproduce", "formulas/compound-bugfix.toml", "formulas/compound-build.toml", "formulas/compound-code-review.toml", "formulas/compound-work-item.toml", "formulas/compound-work.toml"]
-consumers = ["gc-scripts/checks/verify-project.sh", "gc-scripts/gc_ops.py"]
-optional = ["gc-scripts/checks/verify-project.sh", "gc-scripts/gc_ops.py"]
+consumers = ["gc-scripts/checks/transition.sh", "gc-scripts/checks/verify-project.sh", "gc-scripts/gc_ops.py"]
+optional = ["gc-scripts/checks/transition.sh", "gc-scripts/checks/verify-project.sh", "gc-scripts/gc_ops.py"]
 
 [keys."gc.work_dir"]
 builtin = true
@@ -1365,7 +1371,7 @@ writes = ["gc.build.publish_action", "gc.build.publish_artifact_path", "gc.build
 [step_contracts."compound-code-review/apply-review-findings"]
 mutates_git = false
 reads = ["gc.build.code_review_report_path", "gc.build.code_review_sha", "gc.build.integration_branch", "gc.build.integration_worktree", "gc.build.review_fix_summary_path"]
-writes = ["code_review.output_path", "code_review.report_path", "code_review.verdict", "gc.build.code_review_iter_dir", "gc.build.code_review_status", "gc.build.integration_sha", "gc.build.integration_verified_sha", "gc.build.prev_code_review_sha", "gc.transition.action"]
+writes = ["code_review.output_path", "code_review.report_path", "code_review.verdict", "gc.build.code_review_iter_dir", "gc.build.code_review_status", "gc.build.integration_sha", "gc.build.integration_verified", "gc.build.integration_verified_sha", "gc.build.prev_code_review_sha", "gc.transition.action"]
 
 [step_contracts."compound-code-review/expansion-target"]
 mutates_git = false
@@ -1482,7 +1488,7 @@ consumers = ["gc-scripts/gc_ops.py"]
 optional = ["gc-scripts/gc_ops.py"]
 
 [keys."gc.docs_sweep.head_sha"]
-scope = "step"
+scope = "root"
 optional_input = true
 terminal = true
 producers = []
@@ -1516,4 +1522,4 @@ optional = ["gc-scripts/checks/transition.sh"]
 
 [keys."gc.verify_result.v1"]
 schema_id = true
-mentions = ["gc-scripts/checks/verify-project.sh"]
+mentions = ["gc-scripts/checks/transition.sh", "gc-scripts/checks/verify-project.sh"]

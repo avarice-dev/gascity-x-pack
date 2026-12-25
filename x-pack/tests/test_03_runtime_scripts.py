@@ -188,12 +188,15 @@ class ImplementationReviewGate(MockCase):
 
     def test_report_mode_needs_only_the_report(self):
         report_file = self.mock.root / "review-report.md"
-        report_file.write_text("---\nstatus: changes_required\n---\n# Code Review Report\n", encoding="utf-8")
+        report_file.write_text("---\nstatus: changes_required\nreviewed_sha: deadbeef\n---\n# Code Review Report\n", encoding="utf-8")
+        # Round 2 hardening: report mode requires non-empty matching integration_sha and code_review_sha.
         self.arrange(mode="report", verdict="", reviewed="", head="", report=str(report_file))
+        self.assertExit(self.gate(), 1, "SHA mismatch")
+        self.arrange(mode="report", verdict="", reviewed="deadbeef", head="deadbeef", report=str(report_file))
         self.assertExit(self.gate(), 0, "report mode satisfied")
-        self.arrange(mode="report", verdict="", report=str(self.mock.root / "missing.md"))
+        self.arrange(mode="report", verdict="", reviewed="deadbeef", head="deadbeef", report=str(self.mock.root / "missing.md"))
         self.assertExit(self.gate(), 1)
-        self.arrange(mode="report", verdict="", report="")
+        self.arrange(mode="report", verdict="", reviewed="deadbeef", head="deadbeef", report="")
         self.assertExit(self.gate(), 1)
 
     def test_approval_of_the_integration_head_passes(self):
@@ -2392,7 +2395,7 @@ class FailClosedAuditRegressions(MockCase):
 
         # 8. report mode with non-empty integration_sha succeeds when code_review_sha matches.
         rep = self.mock.root / "code-report.md"
-        rep.write_text("---\nstatus: changes_required\n---\n# Report\n", encoding="utf-8")
+        rep.write_text("---\nstatus: changes_required\nreviewed_sha: deadbeef\n---\n# Report\n", encoding="utf-8")
         self.mock.set_beads(
             bead("rp-check", metadata={"gc.root_bead_id": "rp-root", "gc.attempt": "1", "gc.step_id": "loop"}),
             bead("rp-root", metadata={

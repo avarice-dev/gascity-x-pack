@@ -326,7 +326,9 @@ batch_skip_beads() {
 
     _batch_skip_release_holds() {
       local hid attempt released
-      for hid in "${held_ids[@]+"${held_ids[@]}"}"; do
+      local to_release=("${held_ids[@]+"${held_ids[@]}"}")
+      held_ids=()
+      for hid in "${to_release[@]+"${to_release[@]}"}"; do
         released=0
         for attempt in 1 2 3; do
           if "$gc_bin" bd update "$hid" --remove-label "hold:mayor" >/dev/null 2>&1; then
@@ -342,9 +344,9 @@ batch_skip_beads() {
       done
     }
     trap '_batch_skip_release_holds' EXIT
-    trap '_batch_skip_release_holds; exit 130' INT
-    trap '_batch_skip_release_holds; exit 143' TERM
-    trap '_batch_skip_release_holds; exit 129' HUP
+    trap 'trap - EXIT; _batch_skip_release_holds; exit 130' INT
+    trap 'trap - EXIT; _batch_skip_release_holds; exit 143' TERM
+    trap 'trap - EXIT; _batch_skip_release_holds; exit 129' HUP
 
     local extra_meta=()
     if [ -n "${BATCH_SKIP_META_ARGS:-}" ]; then
@@ -353,7 +355,7 @@ batch_skip_beads() {
       done <<< "$BATCH_SKIP_META_ARGS"
     fi
 
-    local rc=0
+    local rc=0 hold_state=""
     for id in "$@"; do
       [ -n "$id" ] || continue
       has_hold=0
@@ -362,10 +364,24 @@ batch_skip_beads() {
         rc=1
         continue
       fi
-      if printf '%s' "$show_out" | jq -e '
-        (if type == "array" then .[0] else . end)
-        | (.labels // []) | index("hold:mayor") != null
-      ' >/dev/null 2>&1; then
+      if ! hold_state="$(printf '%s' "$show_out" | jq -esr '
+        if length == 1 then .[0] else error("expected single JSON value") end
+        | if type == "array" then
+            if length == 1 then .[0] else error("expected single bead object") end
+          else . end
+        | if type != "object" then error("expected bead object") else . end
+        | if ((.id // null) | type) != "string" or (.id == "") then error("missing bead id") else . end
+        | (.labels // [])
+        | if type != "array" then error("expected labels array") else . end
+        | if all(.[]; type == "string") then
+            if (index("hold:mayor") != null) then "true" else "false" end
+          else error("expected string labels") end
+      ' 2>/dev/null)"; then
+        echo "${CHECK_NAME}: batch_skip_beads: malformed bd show JSON for $id" >&2
+        rc=1
+        continue
+      fi
+      if [ "$hold_state" = "true" ]; then
         has_hold=1
       fi
       if [ "$has_hold" -eq 0 ]; then
@@ -392,8 +408,7 @@ batch_skip_beads() {
     done
 
     _batch_skip_release_holds
-    held_ids=()
-    trap - EXIT INT TERM
+    trap - EXIT INT TERM HUP
     if [ "$release_failed" -ne 0 ]; then
       exit 1
     fi
