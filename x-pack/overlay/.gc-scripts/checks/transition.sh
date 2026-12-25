@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Idempotent piggyback transition runner called from [steps.check].
-# Consolidates mint-convoy, close-anchor, integrate, setup-review, and teardown
-# transitions into a single POSIX/bash entrypoint.
+# Consolidates mint-convoy, close-anchor, integrate, setup-review,
+# skip-on-verdict, and teardown transitions into a single POSIX/bash entrypoint.
 #
 # Usage:
-#   transition.sh --action mint-convoy|close-anchor|integrate|setup-review|teardown
+#   transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown
 #                 [--mode auto|generic|<preset>] [--namespace STR] [--plan PATH]
 #                 [--items-key KEY] [--pre-checks CSV] [--repo PATH]
 #                 [--artifact-root PATH] [--tier tiny|standard|deep] [--wait-root]
+#                 [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -26,6 +27,9 @@ REPO_PATH=""
 ARTIFACT_ROOT=""
 TIER=""
 WAIT_ROOT=0
+VERDICT_KEY=""
+SKIP_VALUES=""
+SKIP_STEP_REF=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -47,9 +51,15 @@ while [ "$#" -gt 0 ]; do
     --artifact-root=*) ARTIFACT_ROOT="${1#--artifact-root=}"; shift ;;
     --tier) TIER="${2:-}"; shift 2 ;;
     --tier=*) TIER="${1#--tier=}"; shift ;;
+    --verdict-key) VERDICT_KEY="${2:-}"; shift 2 ;;
+    --verdict-key=*) VERDICT_KEY="${1#--verdict-key=}"; shift ;;
+    --skip-values) SKIP_VALUES="${2:-}"; shift 2 ;;
+    --skip-values=*) SKIP_VALUES="${1#--skip-values=}"; shift ;;
+    --skip-step-ref) SKIP_STEP_REF="${2:-}"; shift 2 ;;
+    --skip-step-ref=*) SKIP_STEP_REF="${1#--skip-step-ref=}"; shift ;;
     --wait-root) WAIT_ROOT=1; shift ;;
     -h|--help)
-      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|teardown [--mode auto|generic|<preset>] [--namespace STR] [--plan PATH] [--items-key KEY] [--pre-checks CSV] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--wait-root]"
+      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown [--mode auto|generic|<preset>] [--namespace STR] [--plan PATH] [--items-key KEY] [--pre-checks CSV] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV] [--wait-root]"
       exit 0
       ;;
     *) fail_infra "unknown argument: $1" ;;
@@ -75,13 +85,16 @@ BEAD_JSON="$(fetch_bead_json "$GC_BEAD_ID" "$GC_ERR")"
 [ -n "$PLAN_ARG" ] || PLAN_ARG="$(metadata_value "$BEAD_JSON" "gc.transition.plan")"
 [ -n "$ITEMS_KEY" ] || ITEMS_KEY="$(metadata_value "$BEAD_JSON" "gc.transition.items_key")"
 [ -n "$PRE_CHECKS" ] || PRE_CHECKS="$(metadata_value "$BEAD_JSON" "gc.transition.pre_checks")"
+[ -n "$VERDICT_KEY" ] || VERDICT_KEY="$(metadata_value "$BEAD_JSON" "gc.transition.verdict_key")"
+[ -n "$SKIP_VALUES" ] || SKIP_VALUES="$(metadata_value "$BEAD_JSON" "gc.transition.skip_values")"
+[ -n "$SKIP_STEP_REF" ] || SKIP_STEP_REF="$(metadata_value "$BEAD_JSON" "gc.transition.skip_step_ref")"
 if [ "$WAIT_ROOT" -eq 0 ]; then
   _meta_wr="$(metadata_value "$BEAD_JSON" "gc.transition.wait_root")"
   [ "$_meta_wr" = "true" ] && WAIT_ROOT=1
 fi
 
 case "$ACTION" in
-  mint-convoy|close-anchor|integrate|setup-review|teardown) ;;
+  mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown) ;;
   *) fail_infra "invalid or missing --action / gc.transition.action '$ACTION'" ;;
 esac
 ROOT_ID="$(metadata_value "$BEAD_JSON" "gc.root_bead_id")"
@@ -343,6 +356,68 @@ EOF
       fi
     fi
     echo "transition (setup-review): iter-$ATTEMPT ready (skipped=${SKIPPED_CSV:-none})"
+    exit 0
+    ;;
+
+  skip-on-verdict)
+    [ -n "$VERDICT_KEY" ] || fail_infra "skip-on-verdict requires --verdict-key / gc.transition.verdict_key"
+    [ -n "$SKIP_STEP_REF" ] || fail_infra "skip-on-verdict requires --skip-step-ref / gc.transition.skip_step_ref"
+    [ -n "$SKIP_VALUES" ] || SKIP_VALUES="approved,pass,approve,clean"
+
+    VERDICT_VAL="$(metadata_value "$BEAD_JSON" "$VERDICT_KEY")"
+    [ -n "$VERDICT_VAL" ] || VERDICT_VAL="$(metadata_value "$ROOT_JSON" "$VERDICT_KEY")"
+    VERDICT_VAL="$(printf '%s' "$VERDICT_VAL" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+
+    MATCHED=0
+    IFS=',' read -r -a _skip_vals <<< "$SKIP_VALUES"
+    for _raw_val in "${_skip_vals[@]}"; do
+      _cand="$(printf '%s' "$_raw_val" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+      [ -n "$_cand" ] || continue
+      if [ -n "$VERDICT_VAL" ] && [ "$VERDICT_VAL" = "$_cand" ]; then
+        MATCHED=1
+        break
+      fi
+    done
+
+    if [ "$MATCHED" -ne 1 ]; then
+      echo "transition (skip-on-verdict): $VERDICT_KEY='${VERDICT_VAL:-<unset>}' did not match skip_values='$SKIP_VALUES'; continuing"
+      exit 0
+    fi
+
+    ATTEMPT="${GC_ITERATION:-$(metadata_value "$BEAD_JSON" "gc.attempt")}"
+    [ -n "$ATTEMPT" ] || ATTEMPT="1"
+
+    REFS_JSON="$(printf '%s' "$SKIP_STEP_REF" \
+      | jq -Rsc 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))')"
+    GMOL_JSON="$(gmol_ready "$ROOT_ID")" || fail_infra "gmol_ready failed for skip-on-verdict under $ROOT_ID"
+    SKIP_IDS=()
+    while IFS= read -r sid; do
+      [ -n "$sid" ] && SKIP_IDS+=("$sid")
+    done <<EOF
+$(printf '%s\n' "$GMOL_JSON" | jq -r \
+  --arg self "$GC_BEAD_ID" \
+  --arg root "$ROOT_ID" \
+  --arg attempt "$ATTEMPT" \
+  --argjson refs "$REFS_JSON" '
+  .[]
+  | select(.id != $self and .id != $root)
+  | select((.metadata["gc.root_bead_id"] // $root) == $root)
+  | select((.status // "") == "open" or (.status // "") == "in_progress")
+  | select((if (.metadata["gc.attempt"] // "") == "" then "1" else .metadata["gc.attempt"] end) == $attempt)
+  | (.metadata["gc.step_ref"] // "") as $sr
+  | (.metadata["gc.step_id"] // "") as $si
+  | select(any($refs[];
+      . as $ref
+      | ($sr == $ref) or ($sr | endswith("." + $ref)) or ($sr | startswith($ref + "."))
+      or ($si == $ref) or ($si | endswith("." + $ref)) or ($si | startswith($ref + "."))
+    ))
+  | .id
+')
+EOF
+    if [ "${#SKIP_IDS[@]}" -gt 0 ]; then
+      batch_skip_beads "Skipped by transition.sh skip-on-verdict ($VERDICT_KEY=$VERDICT_VAL, attempt=$ATTEMPT)" "${SKIP_IDS[@]}"
+    fi
+    echo "transition (skip-on-verdict): $VERDICT_KEY=$VERDICT_VAL matched; skipped ${#SKIP_IDS[@]} step(s) (attempt=$ATTEMPT, refs=$SKIP_STEP_REF)"
     exit 0
     ;;
 

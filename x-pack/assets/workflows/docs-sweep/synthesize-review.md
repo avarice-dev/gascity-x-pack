@@ -17,6 +17,6 @@ Load `repo-docs` (`SKILL.md`, `references/simplification.md`) from `{{.ConfigDir
      "gc.docs_sweep.review_synthesis_path=$ARTIFACT_ROOT/review-synthesis.md" \
      "gc.docs_sweep.review_verdict=<pass|needs-fixes>"
    ```
-6. Close via `"$S/finish-work" --outcome pass "Review synthesis complete (verdict=<pass|needs-fixes>)"`.
+6. Close via `"$S/finish-work" --outcome pass --meta "gc.docs_sweep.review_verdict=<pass|needs-fixes>" "Review synthesis complete (verdict=<pass|needs-fixes>)"`.
 
-Gated by `.gc-scripts/checks/docs-sweep-check.sh` (`stage: synthesize-review`).
+Gated by `.gc-scripts/checks/transition.sh` (pre-check: `docs-sweep-check.sh`, `stage: synthesize-review`, then `skip-on-verdict` for `fix-findings`).

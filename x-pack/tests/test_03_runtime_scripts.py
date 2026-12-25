@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -277,6 +278,29 @@ class DesignAndResearchReviewGates(MockCase):
             }),
         )
         self.assertExit(self.check("review-approved.sh"), 0, "Generic review approved")
+
+    def test_generic_review_verdict_root_fallback(self):
+        self.mock.set_beads(
+            bead("dr-check", metadata={
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.review.kind": "generic", "gc.review.verdict_key": "gc.docs_sweep.review_verdict",
+            }),
+            bead("dr-root", metadata={"gc.docs_sweep.review_verdict": " PASS "}),
+            bead("dr-synth", status="closed", metadata={
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.outcome": "pass",
+            }),
+        )
+        self.assertExit(self.check("review-approved.sh"), 0, "Generic review approved")
+
+        self.mock.set_beads(
+            bead("dr-check", metadata={
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.review.kind": "generic", "gc.review.verdict_key": "gc.docs_sweep.review_verdict",
+            }),
+            bead("dr-root", metadata={"gc.docs_sweep.review_verdict": "needs-fixes"}),
+        )
+        self.assertExit(self.check("review-approved.sh"), 1, "needs another iteration")
 
 
 # --- research and docs-sweep artifact checks ---------------------------------
@@ -758,6 +782,30 @@ class CloseGuard(WorkerCase):
             with self.subTest(command=command):
                 self.assertExit(self.attempt(command), 0)
 
+    def test_formula_step_requires_outcome_and_wrappers_blocked(self):
+        self.mock.set_beads(
+            bead("dr-step-no-out", assignee=self.mock.session_id, metadata={
+                "gc.root_bead_id": "dr-root", "gc.step_ref": "loop.implement",
+            }),
+            bead("dr-step-with-out", assignee=self.mock.session_id, metadata={
+                "gc.root_bead_id": "dr-root", "gc.step_ref": "loop.implement", "gc.outcome": "pass",
+            }),
+            bead("dr-standalone", assignee=self.mock.session_id, metadata={}),
+            bead("dr-root", metadata={"gc.kind": "workflow"}),
+        )
+        self.assertExit(self.attempt('bd close dr-step-no-out --reason "done"'), 2, "finish-work")
+        self.assertExit(self.attempt('bd close dr-step-with-out --reason "done"'), 0)
+        self.assertExit(self.attempt('bd close dr-standalone --reason "done"'), 0)
+        self.assertExit(self.attempt('bd close dr-standalone -fr "done"'), 0)
+        for wrapped in (
+            'sh -c "bd close dr-step-no-out --reason done"',
+            'eval "bd close dr-step-no-out --reason done"',
+            'echo dr-step-no-out | xargs bd close --reason done',
+            '$GC bd close dr-step-no-out --reason done',
+        ):
+            with self.subTest(wrapped=wrapped):
+                self.assertExit(self.attempt(wrapped), 2, "BLOCKED")
+
 
 class SkipReviewGate(WorkerCase):
     def arrange(self, paired_labels=()):
@@ -777,6 +825,7 @@ class SkipReviewGate(WorkerCase):
         return self.script(
             "skip-conditional-review-gate.sh", "--reason", "no auth surface changed",
             GC_TEMPLATE="demo-rig/demo.ce-cr-selector",
+            GC_RIG_ROOT=str(self.mock.root),
         )
 
     def test_hold_then_gate_then_lane(self):
@@ -1580,6 +1629,18 @@ class GcOpsUnitTests(unittest.TestCase):
                     "confidence": 75,
                     "evidence": ["def f(): pass"],
                     "pre_existing": False,
+                }, {
+                    "title": "Owner uses human enum",
+                    "severity": "P2",
+                    "file": "app.py",
+                    "line": 20,
+                    "why_it_matters": "Needs human action",
+                    "autofix_class": "manual",
+                    "owner": "human",
+                    "requires_verification": True,
+                    "confidence": 75,
+                    "evidence": ["def g(): pass"],
+                    "pre_existing": False,
                 }],
                 "residual_risks": [],
                 "testing_gaps": [],
@@ -1588,7 +1649,7 @@ class GcOpsUnitTests(unittest.TestCase):
             self.assertEqual(fm_code.returncode, 0, fm_code.stdout + fm_code.stderr)
             payload = json.loads(fm_code.stdout)
             self.assertEqual(payload["files_checked"], 1)
-            self.assertEqual(payload["total_findings"], 1)
+            self.assertEqual(payload["total_findings"], 2)
 
             # Strict code mode rejects plan-review findings lacking file/line/owner/etc.
             plan_dir = repo.path / "plan-iter"
@@ -1733,6 +1794,287 @@ class GuardHookTests(unittest.TestCase):
                 timeout=5,
             )
             self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+
+
+class TransitionSkipAndSetupReviewTests(MockCase):
+    def test_real_compound_code_review_toml_skips_unselected_lanes(self):
+        repo = self.repo()
+        base = repo.head()
+        repo.commit({"main.go": "package main\nfunc main() {}\n", "README.md": "# docs\n"}, "small go and md")
+        head = repo.head()
+        art = self.mock.root / "artifacts"
+        formula = tomllib.loads((PACK_DIR / "formulas" / "compound-code-review.toml").read_text())
+        children = []
+        for tmpl in formula.get("template", []):
+            children.extend(tmpl.get("children", []))
+
+        lane_beads = []
+        for idx, child in enumerate(children):
+            meta = dict(child.get("metadata") or {})
+            if "ce.review_key" not in meta:
+                continue
+            step_ref = child["id"].replace("{target}", "review")
+            run_target = meta.get("gc.run_target", "").replace("{binding_prefix}", "demo.")
+            lane_beads.append(bead(
+                f"dr-lane-{idx}",
+                status="open",
+                metadata={
+                    "gc.root_bead_id": "dr-root",
+                    "gc.step_ref": step_ref,
+                    "gc.run_target": run_target,
+                    "ce.review_key": meta["ce.review_key"],
+                    # Intentionally omit gc.attempt to match real iteration-1 beads.
+                },
+            ))
+
+        self.assertGreaterEqual(len(lane_beads), 10)
+        self.mock.set_beads(
+            bead("dr-check", metadata={
+                "gc.root_bead_id": "dr-root",
+                "gc.transition.action": "setup-review",
+            }),
+            bead("dr-root", metadata={
+                "gc.work_dir": str(repo.path),
+                "gc.build.artifact_root": str(art),
+                "gc.build.base_sha": base,
+                "gc.build.integration_sha": head,
+                "gc.var.tier": "standard",
+            }),
+            *lane_beads,
+        )
+        proc = self.check("transition.sh", "dr-check", "--action", "setup-review", GC_RIG_ROOT=str(repo.path))
+        self.assertExit(proc, 0, "transition (setup-review)")
+
+        by_key = {b["metadata"]["ce.review_key"]: self.mock.bead(b["id"]) for b in lane_beads}
+        self.assertNotEqual(by_key["correctness"]["status"], "closed")
+        self.assertNotEqual(by_key["gap-analysis"]["status"], "closed")
+        skipped_lanes = [k for k, b in by_key.items() if b["status"] == "closed"]
+        self.assertTrue(skipped_lanes, "expected unselected lanes to be skipped")
+        for key in skipped_lanes:
+            self.assertEqual(by_key[key]["metadata"].get("code_review.gate_decision"), "skipped", key)
+
+    def test_skip_on_verdict_matches_step_ref_and_step_id_and_noop_on_mismatch(self):
+        def arrange(verdict_val: str):
+            self.mock.set_beads(
+                bead("dr-check", metadata={
+                    "gc.root_bead_id": "dr-root",
+                    "gc.transition.action": "skip-on-verdict",
+                    "gc.transition.verdict_key": "gc.var.tier",
+                    "gc.transition.skip_values": "tiny",
+                    "gc.transition.skip_step_ref": "plan-review,apply-review-findings",
+                }),
+                bead("dr-root", metadata={"gc.var.tier": verdict_val}),
+                bead("dr-exact", status="open", metadata={
+                    "gc.root_bead_id": "dr-root",
+                    "gc.step_ref": "loop.apply-review-findings",
+                }),
+                bead("dr-container", status="open", metadata={
+                    "gc.root_bead_id": "dr-root",
+                    "gc.step_id": "plan-review",
+                }),
+                bead("dr-child", status="in_progress", metadata={
+                    "gc.root_bead_id": "dr-root",
+                    "gc.step_id": "plan-review.iteration.1",
+                }),
+                bead("dr-keep", status="open", metadata={
+                    "gc.root_bead_id": "dr-root",
+                    "gc.step_ref": "implement-tiny",
+                    "gc.step_id": "implement-tiny",
+                }),
+            )
+
+        arrange("standard")
+        proc = self.check("transition.sh", "dr-check", GC_RIG_ROOT=str(self.mock.root))
+        self.assertExit(proc, 0, "did not match")
+        for bid in ("dr-exact", "dr-container", "dr-child", "dr-keep"):
+            self.assertNotEqual(self.mock.bead(bid)["status"], "closed", bid)
+
+        arrange("tiny")
+        proc = self.check("transition.sh", "dr-check", GC_RIG_ROOT=str(self.mock.root))
+        self.assertExit(proc, 0, "matched")
+        for bid in ("dr-exact", "dr-container", "dr-child"):
+            self.assertEqual(self.mock.bead(bid)["status"], "closed", bid)
+        self.assertEqual(self.mock.bead("dr-keep")["status"], "open")
+
+
+class GcOpsHookAndProposalTests(unittest.TestCase):
+    GC_OPS = OVERLAY_SCRIPTS / "gc_ops.py"
+
+    def run_scrubbed(self, *args: str, stdin: str = "", cwd: Path | None = None) -> subprocess.CompletedProcess:
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.run(
+            ["python3", str(self.GC_OPS), *args],
+            input=stdin, capture_output=True, text=True, env=env, cwd=cwd, timeout=30,
+        )
+
+    def hook_pre(self, cmd: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
+        return self.run_scrubbed("hook-pre", stdin=payload, cwd=cwd)
+
+    def test_hook_pre_git_commit_and_requirements_guards(self):
+        with TempGitRepo() as repo:
+            repo.commit({"docs/REQUIREMENTS.md": "# Req\n"}, "init")
+            msg_file = repo.path / "bad_msg.txt"
+            msg_file.write_text("per user request\n")
+
+            blocked = (
+                f'git -C "{repo.path}" commit -m "per user request"',
+                'git commit -am "per user request"',
+                'git commit -m="per user request"',
+                f'git commit -F "{msg_file}"',
+                "cp /tmp/b.md docs/REQUIREMENTS.md",
+                "git checkout -- docs/REQUIREMENTS.md",
+                "python3 -c \"open('docs/REQUIREMENTS.md','w').write('x')\"",
+            )
+            for cmd in blocked:
+                with self.subTest(blocked=cmd):
+                    p = self.hook_pre(cmd, cwd=repo.path)
+                    self.assertEqual(p.returncode, 2, f"{cmd}: {p.stdout} {p.stderr}")
+
+            allowed = (
+                "grep foo src/a.py > out.txt && cat docs/REQUIREMENTS.md",
+                "cp docs/REQUIREMENTS.md /tmp/b.md",
+                "python3 .gc-scripts/gc_ops.py apply-proposal plans/requirements-proposals/p.yaml",
+            )
+            for cmd in allowed:
+                with self.subTest(allowed=cmd):
+                    p = self.hook_pre(cmd, cwd=repo.path)
+                    self.assertEqual(p.returncode, 0, f"{cmd}: {p.stdout} {p.stderr}")
+
+    def test_apply_proposal_bootstrap_crud_dry_run_and_guards(self):
+        with TempGitRepo() as repo:
+            prop = repo.path / "plans" / "requirements-proposals" / "init.yaml"
+            prop.parent.mkdir(parents=True, exist_ok=True)
+            prop.write_text(
+                "schema: requirements.proposal.v1\n"
+                "id: PROP-001\n"
+                "status: proposed\n"
+                "components:\n"
+                "  core:\n"
+                "    paths:\n"
+                "      - src/\n"
+                "add:\n"
+                "  - id: CORE-001\n"
+                "    component: core\n"
+                "    text: Keep builds deterministic\n"
+                "    verify: make test\n"
+                "  - id: CORE-002\n"
+                "    component: core\n"
+                "    text: Validate inputs\n"
+                "    verify: make check\n"
+            )
+            dry = self.run_scrubbed("apply-proposal", str(prop), "--repo", str(repo.path), "--dry-run")
+            self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+            self.assertFalse((repo.path / "docs" / "REQUIREMENTS.md").exists())
+
+            base = repo.head()
+            ap1 = self.run_scrubbed("apply-proposal", str(prop), "--repo", str(repo.path), "--by", "tester", "--ref", "REF-1")
+            self.assertEqual(ap1.returncode, 0, ap1.stdout + ap1.stderr)
+            self.assertTrue((repo.path / "docs" / "REQUIREMENTS.md").is_file())
+
+            prop2 = repo.path / "plans" / "requirements-proposals" / "edit.yaml"
+            prop2.write_text(
+                "schema: requirements.proposal.v1\n"
+                "id: PROP-002\n"
+                "status: proposed\n"
+                "update:\n"
+                "  - id: CORE-001\n"
+                "    text: Keep builds strictly deterministic\n"
+                "remove:\n"
+                "  - CORE-002\n"
+            )
+            ap2 = self.run_scrubbed("apply-proposal", str(prop2), "--repo", str(repo.path), "--by", "tester", "--ref", "REF-2")
+            self.assertEqual(ap2.returncode, 0, ap2.stdout + ap2.stderr)
+            req_text = (repo.path / "docs" / "REQUIREMENTS.md").read_text(encoding="utf-8")
+            self.assertIn("strictly deterministic", req_text)
+            self.assertNotIn("CORE-002", req_text)
+
+            repo.git("add", "-A")
+            repo.git("commit", "-q", "-m", "apply requirements proposals")
+            dg = self.run_scrubbed("diff-guard", "--repo", str(repo.path), "--diff", f"{base}..HEAD")
+            self.assertEqual(dg.returncode, 0, dg.stdout + dg.stderr)
+            val = self.run_scrubbed("validate", "--repo", str(repo.path))
+            self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
+
+
+class ScGx9PortabilityAndFallbackTests(unittest.TestCase):
+    def test_resolve_rig_root_from_checks_scripts_and_pack_source(self):
+        tmp = helpers.tmpdir("rigroot")
+        self.addCleanup(shutil.rmtree, tmp)
+        rig = tmp / "my-rig"
+        (rig / ".git").mkdir(parents=True)
+        checks = rig / ".gc-scripts" / "checks"
+        checks.mkdir(parents=True)
+        shutil.copy2(CHECKS / "lib-check-helpers.sh", checks / "lib-check-helpers.sh")
+        shutil.copy2(CHECKS / "lib-check-helpers.sh", rig / ".gc-scripts" / "lib-check-helpers.sh")
+
+        for arg, expected in ((checks, str(rig)), (rig / ".gc-scripts", str(rig))):
+            with self.subTest(script_dir=str(arg)):
+                proc = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", 'source "$1"; resolve_rig_root "$2"',
+                     "bash", str(checks / "lib-check-helpers.sh"), str(arg)],
+                    env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), expected)
+
+        bad = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", 'source "$1"; resolve_rig_root "$2"',
+             "bash", str(CHECKS / "lib-check-helpers.sh"), str(CHECKS)],
+            env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("pack source path", bad.stderr)
+
+    def test_docker_cleanup_rootless_socket_fallback(self):
+        tmp = helpers.tmpdir("dcleanup")
+        self.addCleanup(shutil.rmtree, tmp)
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock_path = tmp / "docker.sock"
+        sock.bind(str(sock_path))
+        fake_bin = tmp / "bin"
+        fake_bin.mkdir()
+        docker = fake_bin / "docker"
+        docker.write_text('#!/bin/sh\necho "DOCKER_HOST=${DOCKER_HOST:-unset}" >&2\nexit 1\n')
+        docker.chmod(0o755)
+        proc = subprocess.run(
+            ["bash", str(PACK_DIR / "assets" / "scripts" / "docker-cleanup.sh")],
+            env={"PATH": f"{fake_bin}:/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": str(tmp)},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(f"unix://{sock_path}", proc.stdout + proc.stderr)
+
+    def test_dolt_compact_errors_explicitly_without_city_toml(self):
+        tmp = helpers.tmpdir("doltcompact")
+        self.addCleanup(shutil.rmtree, tmp)
+        # Copy into an isolated tree so walking ../.. ../../../.. cannot hit a parent city.toml.
+        isolated_script = tmp / "a" / "b" / "c" / "d" / "assets" / "scripts" / "dolt-compact.sh"
+        isolated_script.parent.mkdir(parents=True)
+        shutil.copy2(PACK_DIR / "assets" / "scripts" / "dolt-compact.sh", isolated_script)
+        isolated_cwd = tmp / "cwd"
+        isolated_cwd.mkdir()
+        proc = subprocess.run(
+            ["bash", str(isolated_script)],
+            cwd=isolated_cwd, env={"PATH": "/usr/local/bin:/usr/bin:/bin"}, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("city.toml", proc.stderr)
+
+    def test_settings_json_hook_fallback_prefixes(self):
+        raw = (PACK_DIR / "overlay" / "per-provider" / "claude" / ".claude" / "settings.json").read_text()
+        data = json.loads(raw)
+        expected_prefix = "${GC_RIG_ROOT:-${GC_DIR:-${GC_BEADS_SCOPE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}}/.gc-scripts/"
+        found = 0
+        for event_entries in data["hooks"].values():
+            for entry in event_entries:
+                for hook in entry.get("hooks", []):
+                    cmd = hook.get("command", "")
+                    if ".gc-scripts/" in cmd:
+                        self.assertIn(expected_prefix, cmd)
+                        found += 1
+        self.assertEqual(found, 5)
 
 
 if __name__ == "__main__":

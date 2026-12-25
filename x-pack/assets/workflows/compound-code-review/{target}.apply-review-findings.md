@@ -4,7 +4,7 @@ Apply required Compound Engineering code-review findings inside `gc.build.integr
 2. **HARD RULES:**
    - **NEVER** edit `docs/REQUIREMENTS.md` or root `REQUIREMENTS.md` to clear a finding. On a Rank-1 conflict, write `plans/requirements-proposals/<slug>.yaml` and fail closed (`gc.failure_class=hard`; no mail, no human gate).
    - **Traceability boundary (H1):** Keep `REQ-*`, `TASK-*`, `plans/`, bead, and workflow IDs strictly inside `{artifact_root}/` — never in tracked code, comments, tests, or commit messages.
-   - **Final-attempt guard:** When `gc.attempt == 4` and open blocking findings remain, do **NOT** make blind unreviewed code edits! Escalate to Rig Owner / Mayor via bead state (`gc.failure_reason`) and close with `code_review.verdict=iterate`.
+   - **Final-attempt guard:** When `gc.attempt == 4` and open blocking findings remain, do **NOT** make blind unreviewed code edits! Escalate to Rig Owner / Mayor via bead state (`gc.failure_reason`) and close with `--meta "gc.failure_class=hard"` alongside `code_review.verdict=iterate`.
    - Zero interactive human-approval gates (`review_mode` is `agent` or `report`).
 3. If the synthesized report approves with 0 required fixes:
    - Write a no-op apply summary, set `gc.build.code_review_status=approved`, and close with `code_review.verdict=done`.

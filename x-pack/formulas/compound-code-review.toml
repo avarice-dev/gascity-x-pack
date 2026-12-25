@@ -192,8 +192,16 @@ needs = [
   "{target}.deployment-verification",
   "{target}.gap-analysis-review",
 ]
-metadata = { "gc.run_target" = "{binding_prefix}ce-cr-synth" }
+metadata = { "gc.run_target" = "{binding_prefix}ce-cr-synth", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.build.code_review_status", "gc.transition.skip_values" = "approved", "gc.transition.skip_step_ref" = "apply-review-findings" }
 description_file = "../assets/workflows/compound-code-review/{target}.synthesize-code-review.md"
+
+[template.children.check]
+max_attempts = 2
+
+[template.children.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "5m"
 
 [[template.children]]
 id = "{target}.apply-review-findings"

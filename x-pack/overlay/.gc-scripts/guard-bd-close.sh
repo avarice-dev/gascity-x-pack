@@ -26,7 +26,7 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || tr
 
 # Fast-path: exit immediately with zero python3 spawn unless command may invoke bd close.
 case "$CMD" in
-  *bd*close*|*gc*bd*close*) ;;
+  *bd*close*) ;;
   *) allow_exit ;;
 esac
 
@@ -150,9 +150,10 @@ if cur:
     segments.append(cur)
 
 # The pack's own spellings of the gc executable.
-GC_BIN_RE = re.compile(r"^\$(GC_BIN|\{GC_BIN(:?[-=?][^}]*)?\})$")
+GC_BIN_RE = re.compile(r"^\$(GC|GC_BIN|\{(GC|GC_BIN)(:?[-=?][^}]*)?\})$")
 # Words that may precede the command itself.
 PREFIX_WORDS = {"env", "command", "exec", "nohup", "time", "if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+SHELL_NAMES = {"sh", "bash", "dash", "zsh", "ksh"}
 
 GC_VAL_FLAGS = {"--city", "--city-name", "--city-url", "--context", "--rig", "--json-schema"}
 BD_VAL_FLAGS = {
@@ -165,14 +166,150 @@ BD_BOOL_FLAGS = {
     "-q", "--quiet", "-v", "--verbose", "--readonly", "--sandbox",
     "--global", "--ignore-schema-skew",
 }
+NICE_VAL_FLAGS = {"-n", "--adjustment"}
+XARGS_VAL_FLAGS = {
+    "-I", "-i", "-L", "-l", "-n", "-P", "-d", "-s", "-a", "-E", "-e",
+    "--replace", "--max-args", "--max-lines", "--max-procs", "--delimiter",
+    "--max-chars", "--arg-file", "--eof",
+}
+SUDO_VAL_FLAGS = {"-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-U", "--user", "--group"}
+ENV_VAL_FLAGS = {"-u", "-C", "--unset", "--chdir"}
 
-for seg in segments:
+
+def _segments_from_text(text):
+    try:
+        toks = tokenize(text)
+    except ValueError:
+        toks = []
+        for line in text.split("\n"):
+            toks += [(False, t.strip("\"'")) for t in line.split()] + [(True, "\n")]
+    out, cur, skip_next = [], [], False
+    for is_op, value in toks:
+        if not is_op:
+            if skip_next:
+                skip_next = False
+            else:
+                cur.append(value)
+        elif "<" in value or ">" in value:
+            if cur and cur[-1].isdigit():
+                cur.pop()
+            skip_next = True
+        else:
+            skip_next = False
+            if cur:
+                out.append(cur)
+                cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
+work = [(s, False) for s in segments]
+max_steps = max(200, len(segments) * 20)
+steps = 0
+while work and steps < max_steps:
+    steps += 1
+    seg, via_xargs = work.pop(0)
     i = 0
+    unwrapped = False
     # Skip env assignments (KEY=VAL), shell keywords, and command wrappers
     while i < len(seg):
         tok = seg[i]
+        base = tok.rsplit("/", 1)[-1]
         if "=" in tok and not tok.startswith("-") and tok.split("=", 1)[0].replace("_", "").isalnum():
             i += 1
+        elif tok == "env":
+            i += 1
+            while i < len(seg) and seg[i].startswith("-"):
+                f = seg[i]
+                if f in ("-S", "--split-string") and i + 1 < len(seg):
+                    nested = _segments_from_text(seg[i + 1])
+                    tail = seg[i + 2 :]
+                    if nested:
+                        if tail:
+                            nested[-1] = nested[-1] + tail
+                        work = [(n, via_xargs) for n in nested] + work
+                    unwrapped = True
+                    break
+                if f.startswith("--split-string="):
+                    nested = _segments_from_text(f.split("=", 1)[1])
+                    tail = seg[i + 1 :]
+                    if nested:
+                        if tail:
+                            nested[-1] = nested[-1] + tail
+                        work = [(n, via_xargs) for n in nested] + work
+                    unwrapped = True
+                    break
+                if f.startswith("-S") and len(f) > 2:
+                    nested = _segments_from_text(f[2:])
+                    tail = seg[i + 1 :]
+                    if nested:
+                        if tail:
+                            nested[-1] = nested[-1] + tail
+                        work = [(n, via_xargs) for n in nested] + work
+                    unwrapped = True
+                    break
+                if f in ENV_VAL_FLAGS and i + 1 < len(seg):
+                    i += 2
+                else:
+                    i += 1
+            if unwrapped:
+                break
+        elif tok == "nice":
+            i += 1
+            while i < len(seg) and seg[i].startswith("-"):
+                f = seg[i]
+                if f in NICE_VAL_FLAGS and i + 1 < len(seg):
+                    i += 2
+                else:
+                    i += 1
+        elif tok == "sudo":
+            i += 1
+            while i < len(seg) and seg[i].startswith("-"):
+                f = seg[i]
+                if f in SUDO_VAL_FLAGS and i + 1 < len(seg):
+                    i += 2
+                else:
+                    i += 1
+        elif tok == "xargs":
+            via_xargs = True
+            i += 1
+            while i < len(seg) and seg[i].startswith("-"):
+                f = seg[i]
+                if f == "--":
+                    i += 1
+                    break
+                if f in XARGS_VAL_FLAGS and i + 1 < len(seg):
+                    i += 2
+                else:
+                    i += 1
+        elif tok == "eval":
+            i += 1
+            if i < len(seg):
+                nested = _segments_from_text(" ".join(seg[i:]))
+                work = [(n, via_xargs) for n in nested] + work
+            unwrapped = True
+            break
+        elif base in SHELL_NAMES:
+            j = i + 1
+            found_c = False
+            while j < len(seg) and seg[j].startswith(("-", "+")):
+                f = seg[j]
+                if f == "--":
+                    break
+                if f in ("-o", "+o") and j + 1 < len(seg):
+                    j += 2
+                    continue
+                if f.startswith("-") and not f.startswith("--") and "c" in f[1:]:
+                    if j + 1 < len(seg):
+                        work = [(n, via_xargs) for n in _segments_from_text(seg[j + 1])] + work
+                    found_c = True
+                    break
+                j += 1
+            if found_c:
+                unwrapped = True
+                break
+            break
         elif tok in PREFIX_WORDS:
             i += 1
             while i < len(seg) and seg[i].startswith("-"):
@@ -184,7 +321,7 @@ for seg in segments:
             i += 1  # duration
         else:
             break
-    if i >= len(seg):
+    if unwrapped or i >= len(seg):
         continue
 
     rig = ""
@@ -262,6 +399,29 @@ for seg in segments:
             if tok in BD_VAL_FLAGS:
                 i += 2
                 continue
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                short = tok[1:]
+                consumed_next = False
+                for idx_c, ch in enumerate(short):
+                    if ch == "r":
+                        rest = short[idx_c + 1 :]
+                        if rest.startswith("="):
+                            if rest[1:].strip():
+                                has_reason = True
+                        elif rest:
+                            if rest.strip():
+                                has_reason = True
+                        elif i + 1 < len(seg):
+                            if seg[i + 1].strip():
+                                has_reason = True
+                            consumed_next = True
+                        break
+                    if ch == "C":
+                        if not short[idx_c + 1 :] and i + 1 < len(seg):
+                            consumed_next = True
+                        break
+                i += 2 if consumed_next else 1
+                continue
             if tok in BD_BOOL_FLAGS or tok.startswith("-"):
                 i += 1
                 continue
@@ -270,6 +430,9 @@ for seg in segments:
 
     if not has_reason:
         print("MISSING_REASON")
+        sys.exit(0)
+    if via_xargs:
+        print("UNINSPECTABLE_TARGET")
         sys.exit(0)
     for t in targets:
         print(f"TARGET|{rig or '-'}|{t}")
@@ -286,6 +449,9 @@ while IFS='|' read -r kind rig target; do
   [ -n "$kind" ] || continue
   if [ "$kind" = "MISSING_REASON" ]; then
     deny_exit 'BLOCKED: bd close requires --reason "<summary>". Prefer running: "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass|fail|skipped "<summary (>= 15 chars)>"'
+  fi
+  if [ "$kind" = "UNINSPECTABLE_TARGET" ]; then
+    deny_exit 'BLOCKED: xargs bd close passes uninspectable bead IDs on stdin. Pass literal bead IDs directly or run: "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass|fail|skipped "<summary>"'
   fi
   if [ "$kind" = "TARGET" ] && [ -n "$target" ]; then
     INSPECTION_ERROR="BLOCKED: could not inspect bead '$target'. Use the literal bead ID (not a shell variable), and verify store availability before retrying."
@@ -304,13 +470,22 @@ while IFS='|' read -r kind rig target; do
       | select(.assignee | optional_string)
       | select(.metadata | type == "null" or type == "object")
       | select(.metadata["gc.kind"] | optional_string)
+      | select(.metadata["gc.root_bead_id"] | optional_string)
+      | select(.metadata["gc.step_ref"] | optional_string)
+      | select(.metadata["gc.outcome"] | optional_string)
     ' 2>/dev/null) || deny_exit "$INSPECTION_ERROR"
     KIND=$(printf '%s' "$INFO" | jq -r '.metadata["gc.kind"] // ""')
     TYPE=$(printf '%s' "$INFO" | jq -r '(.issue_type // .type // "") | ascii_downcase')
     OWNER=$(printf '%s' "$INFO" | jq -r '.assignee // ""')
+    ROOT_BEAD_ID=$(printf '%s' "$INFO" | jq -r '(.metadata["gc.root_bead_id"] // "") | gsub("^\\s+|\\s+$"; "")')
+    STEP_REF=$(printf '%s' "$INFO" | jq -r '(.metadata["gc.step_ref"] // "") | gsub("^\\s+|\\s+$"; "")')
+    OUTCOME=$(printf '%s' "$INFO" | jq -r '(.metadata["gc.outcome"] // "") | gsub("^\\s+|\\s+$"; "")')
 
     if [ "$KIND" = "workflow" ] || [ "$TYPE" = "epic" ] || [ "$TYPE" = "molecule" ]; then
       deny_exit "BLOCKED: $target is a container/workflow root ($TYPE/$KIND). Never close it directly; close your assigned step bead via \"\${GC_RIG_ROOT:-\${GC_DIR:-.}}/.gc-scripts/finish-work\"."
+    fi
+    if [ "$TYPE" != "convoy" ] && { [ -n "$ROOT_BEAD_ID" ] || [ -n "$STEP_REF" ]; } && [ -z "$OUTCOME" ]; then
+      deny_exit "BLOCKED: $target is a formula step bead without gc.outcome. Use \"\${GC_RIG_ROOT:-\${GC_DIR:-.}}/.gc-scripts/finish-work\" --outcome pass|fail|skipped \"<summary>\" instead of raw bd close."
     fi
     if [ -n "$OWNER" ]; then
       MATCH=0

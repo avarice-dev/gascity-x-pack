@@ -157,7 +157,7 @@ while IFS= read -r rig; do
         SESSION_STATE="$(printf '%s' "$SESSION_ROW" | jq -r '(.state // "") | ascii_downcase')"
         SESSION_WAIT="$(printf '%s' "$SESSION_ROW" | jq -r '.wait // empty')"
         HAS_OPEN_WAIT=0
-        if [ -n "$OPEN_WAIT_SESSIONS" ] && printf '%s\n' "$OPEN_WAIT_SESSIONS" | grep -Fxq "$SESSION_ID"; then
+        if [ -n "$OPEN_WAIT_SESSIONS" ] && grep -Fxq "$SESSION_ID" <<< "$OPEN_WAIT_SESSIONS"; then
             HAS_OPEN_WAIT=1
         fi
 

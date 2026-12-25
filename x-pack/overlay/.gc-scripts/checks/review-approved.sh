@@ -337,6 +337,14 @@ if [ "$KIND" = "implementation" ]; then
   fi
 fi
 
+if [ -z "$VERDICT" ] && [ "$KIND" = "generic" ]; then
+  ROOT_VERDICT="$(metadata_value "$ROOT_JSON" "$VERDICT_KEY")"
+  if [ -n "$ROOT_VERDICT" ]; then
+    VERDICT="$(printf '%s' "$ROOT_VERDICT" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+    echo "${CHECK_NAME}: [attempt=${ATTEMPT:-unset} source=root] fell back to $VERDICT_KEY='$VERDICT' on root $ROOT_ID" >&2
+  fi
+fi
+
 if [ -z "$VERDICT" ]; then
   echo "${CHECK_NAME}: needs another iteration (missing verdict, attempt=${ATTEMPT:-unset}, candidates=${CANDIDATE_COUNT:-0})" >&2
   exit 1

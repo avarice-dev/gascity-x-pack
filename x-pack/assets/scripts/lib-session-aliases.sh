@@ -4,7 +4,7 @@
 
 pack_session_lookup() {
     local pack_dir
-    pack_dir="${GC_PACK_DIR:-${PACK_DIR:-$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
+    pack_dir="${GC_PACK_DIR:-${PACK_DIR:-$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
     GC_BIN="$GC_BIN" PYTHONDONTWRITEBYTECODE=1 \
         python3 "$pack_dir/assets/pack_binding.py" "$1" "$CITY" "$pack_dir"
 }

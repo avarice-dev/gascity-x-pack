@@ -10,8 +10,25 @@ set -euo pipefail
 # local address; this wrapper supplies both from city.toml so the full
 # threshold-gated flatten and shared-history-guarded bare GC run unchanged.
 
-CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-${GC_STORE_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}}}"
-PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)}"
+_script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+CITY_DIR="${GC_CITY_PATH:-${GC_CITY:-${GC_STORE_ROOT:-}}}"
+if [ -z "$CITY_DIR" ]; then
+  for _rel in "../.." "../../.." "../../../.."; do
+    _cand="$(CDPATH='' cd -- "$_script_dir/$_rel" 2>/dev/null && pwd)" || continue
+    if [ -f "$_cand/city.toml" ]; then
+      CITY_DIR="$_cand"
+      break
+    fi
+  done
+  if [ -z "$CITY_DIR" ] && [ -f "$PWD/city.toml" ]; then
+    CITY_DIR="$PWD"
+  fi
+fi
+if [ -z "$CITY_DIR" ] || [ ! -f "$CITY_DIR/city.toml" ]; then
+  echo "dolt-compact: could not locate city.toml (set GC_CITY_PATH/GC_CITY/GC_STORE_ROOT or run from a city directory)" >&2
+  exit 1
+fi
+PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$_script_dir/../.." && pwd)}"
 
 read -r DOLT_HOST DOLT_PORT < <(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" <<'PY'
 import sys

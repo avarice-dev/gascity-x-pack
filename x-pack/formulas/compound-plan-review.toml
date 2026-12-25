@@ -63,8 +63,16 @@ needs = [
   "{target}.feasibility-review",
   "{target}.scope-review",
 ]
-metadata = { "gc.run_target" = "{binding_prefix}ce-pr-synth" }
+metadata = { "gc.run_target" = "{binding_prefix}ce-pr-synth", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.build.plan_review_status", "gc.transition.skip_values" = "approved", "gc.transition.skip_step_ref" = "apply-plan-findings" }
 description_file = "../assets/workflows/compound-plan-review/{target}.synthesize-plan-review.md"
+
+[template.children.check]
+max_attempts = 2
+
+[template.children.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "5m"
 
 [[template.children]]
 id = "{target}.apply-plan-findings"

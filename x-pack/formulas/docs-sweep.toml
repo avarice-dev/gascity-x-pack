@@ -135,7 +135,7 @@ timeout = "5m"
 id = "synthesize-review"
 title = "Synthesize review findings and filter false positives"
 needs = ["fact-check", "loss-and-style-check"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.review_synthesis_path", "gc.docs_sweep.review_stage" = "synthesize-review" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.review_synthesis_path", "gc.docs_sweep.review_stage" = "synthesize-review", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.docs_sweep.review_verdict", "gc.transition.skip_values" = "pass", "gc.transition.skip_step_ref" = "fix-findings", "gc.transition.pre_checks" = "docs-sweep-check.sh" }
 description_file = "../assets/workflows/docs-sweep/synthesize-review.md"
 
 [steps.children.check]
@@ -143,7 +143,7 @@ max_attempts = 3
 
 [steps.children.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/docs-sweep-check.sh"
+path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"
 
 [[steps.children]]

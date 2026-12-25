@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-bd-close.sh\""
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-${GC_BEADS_SCOPE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}}/.gc-scripts/guard-bd-close.sh\""
           }
         ]
       },
@@ -58,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-hook.sh\" pre"
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-${GC_BEADS_SCOPE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}}/.gc-scripts/guard-hook.sh\" pre"
           }
         ]
       }
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/reset-stop-counter.sh\""
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-${GC_BEADS_SCOPE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}}/.gc-scripts/reset-stop-counter.sh\""
           }
         ]
       },
@@ -78,7 +78,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-hook.sh\" post"
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-${GC_BEADS_SCOPE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}}/.gc-scripts/guard-hook.sh\" post"
           }
         ]
       }
@@ -89,7 +89,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-unclosed-bead.sh\""
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-${GC_BEADS_SCOPE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}}/.gc-scripts/guard-unclosed-bead.sh\""
           }
         ]
       }

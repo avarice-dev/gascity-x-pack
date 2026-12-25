@@ -100,7 +100,7 @@ enum = ["false", "true"]
 [[steps]]
 id = "prepare"
 title = "Prepare build context and baseline"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.guard.mode" = "diff-guard" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.guard.mode" = "diff-guard", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.var.tier", "gc.transition.skip_values" = "tiny", "gc.transition.skip_step_ref" = "plan-review,prepare-shared-worktree,implement,implement-same-session", "gc.transition.pre_checks" = "repo-guard-check.sh" }
 description_file = "../assets/workflows/compound-build/prepare.md"
 
 [steps.check]
@@ -108,7 +108,7 @@ max_attempts = 2
 
 [steps.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/repo-guard-check.sh"
+path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"
 
 [[steps]]
@@ -170,6 +170,22 @@ path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"
 
 [[steps]]
+id = "implement-tiny"
+title = "Implement tiny change directly in isolated worktree"
+needs = ["prepare"]
+condition = "{{tier}} == tiny"
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.guard.mode" = "diff-guard" }
+description_file = "../assets/workflows/compound-build/implement-tiny.md"
+
+[steps.check]
+max_attempts = 1
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/repo-guard-check.sh"
+timeout = "10m"
+
+[[steps]]
 id = "prepare-shared-worktree"
 title = "Prepare shared worktree for same-session drain"
 needs = ["decompose"]
@@ -209,6 +225,7 @@ single_lane = true
 id = "integrate-implementation"
 title = "Integrate implementation commits and run combined verification"
 needs = ["implement", "implement-same-session"]
+condition = "{{tier}} != tiny"
 metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.guard.mode" = "diff-guard" }
 description_file = "../assets/workflows/compound-build/integrate-implementation.md"
 
@@ -223,7 +240,7 @@ timeout = "10m"
 [[steps]]
 id = "summarize-implementation"
 title = "Write canonical implementation summary"
-needs = ["integrate-implementation"]
+needs = ["implement-tiny", "integrate-implementation"]
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.build.artifact_schema" = "gc.build.implementation-summary.v1", "gc.build.artifact_path_keys" = "gc.build.implementation_summary_path" }
 description_file = "../assets/workflows/compound-build/summarize-implementation.md"
 

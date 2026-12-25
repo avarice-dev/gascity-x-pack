@@ -79,7 +79,26 @@ resolve_rig_root() {
     fi
   done
   if [ -n "$script_dir" ]; then
-    candidate="$(CDPATH='' cd -- "$script_dir/../../.." 2>/dev/null && pwd)" || candidate=""
+    local base_dir="" rel_up=""
+    # Avoid returning a pack source directory when invoked from overlay/.gc-scripts[/checks].
+    case "$script_dir" in
+      */overlay/.gc-scripts|*/overlay/.gc-scripts/*)
+        fail_infra "cannot infer rig root from pack source path ($script_dir); set GC_RIG_ROOT/GC_BEADS_SCOPE_ROOT/GC_STORE_PATH/GC_DIR"
+        ;;
+    esac
+    base_dir="$(basename -- "$script_dir")"
+    case "$base_dir" in
+      checks)
+        rel_up="../.."
+        ;;
+      .gc-scripts)
+        rel_up=".."
+        ;;
+      *)
+        rel_up="../../.."
+        ;;
+    esac
+    candidate="$(CDPATH='' cd -- "$script_dir/$rel_up" 2>/dev/null && pwd)" || candidate=""
     if [ -n "$candidate" ] && { [ -d "$candidate/.gc" ] || [ -d "$candidate/.beads" ] || [ -d "$candidate/.git" ]; }; then
       printf '%s\n' "$candidate"
       return 0

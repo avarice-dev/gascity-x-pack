@@ -7,9 +7,13 @@ set -euo pipefail
 # Set GC_DOCKER_PRUNE_UNLABELED=1 to opt into pruning unlabeled stopped
 # containers, networks, dangling images, and build cache older than 24h.
 
-# Derive Docker endpoint from declared runtime config (never hardcode /run/user/).
-if [ -z "${DOCKER_HOST:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR}/docker.sock" ]; then
-  export DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/docker.sock"
+# Derive Docker endpoint from XDG_RUNTIME_DIR, falling back to this user's rootless socket.
+if [ -z "${DOCKER_HOST:-}" ]; then
+  _sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
+  if [ -S "$_sock" ]; then
+    export DOCKER_HOST="unix://${_sock}"
+  fi
+  unset _sock
 fi
 PRUNE_UNLABELED="${GC_DOCKER_PRUNE_UNLABELED:-0}"
 

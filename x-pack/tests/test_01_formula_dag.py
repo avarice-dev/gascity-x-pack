@@ -322,6 +322,21 @@ class FormulaGraphs(unittest.TestCase):
         for required in ("reproduce", "fix", "review-and-receipt"):
             self.assertIn(required, ids)
 
+    def test_compound_build_tier_tiny_dag_and_final_attempt_guard(self):
+        data = tomllib.loads((PACK_DIR / "formulas" / "compound-build.toml").read_text())
+        by_id = {s["id"]: s for s in data.get("steps", [])}
+        self.assertIn("implement-tiny", by_id)
+        self.assertEqual(by_id["implement-tiny"].get("condition"), "{{tier}} == tiny")
+        self.assertIn("implement-tiny", by_id["summarize-implementation"].get("needs", []))
+        prep_meta = by_id["prepare"].get("metadata") or {}
+        self.assertEqual(prep_meta.get("gc.transition.action"), "skip-on-verdict")
+        self.assertEqual(prep_meta.get("gc.transition.verdict_key"), "gc.var.tier")
+        self.assertEqual(prep_meta.get("gc.transition.skip_values"), "tiny")
+        apply_md = (
+            PACK_DIR / "assets" / "workflows" / "compound-code-review" / "{target}.apply-review-findings.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("gc.failure_class=hard", apply_md)
+
 
 class PrimedPrompts(unittest.TestCase):
     @classmethod

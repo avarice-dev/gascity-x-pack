@@ -14,13 +14,11 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import fnmatch
 import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -1470,6 +1468,315 @@ def cmd_approve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _replace_yaml_contract_block(text: str, new_yaml: str) -> str:
+    """Replace the single fenced yaml contract block while preserving surrounding prose."""
+    normalized = text.replace("\r\n", "\n")
+    m_sec = re.search(r"(?ms)^##\s+Canonical Contract\s*$(.*?)(?=^##\s|\Z)", normalized)
+    if m_sec:
+        sec_start = m_sec.start(1)
+        sec_text = m_sec.group(1)
+        matches = list(_FENCED_YAML_RE.finditer(sec_text))
+        if len(matches) != 1:
+            raise YamlError(f"expected exactly 1 fenced yaml contract block, found {len(matches)}")
+        m = matches[0]
+        abs_start = sec_start + m.start(1)
+        abs_end = sec_start + m.end(1)
+    else:
+        matches = list(_FENCED_YAML_RE.finditer(normalized))
+        if len(matches) != 1:
+            raise YamlError(f"expected exactly 1 fenced yaml contract block, found {len(matches)}")
+        m = matches[0]
+        abs_start = m.start(1)
+        abs_end = m.end(1)
+    return normalized[:abs_start] + new_yaml + normalized[abs_end:]
+
+
+def _replace_frontmatter_block(text: str, new_fm: dict[str, Any]) -> str:
+    normalized = text.replace("\r\n", "\n")
+    if not normalized.startswith("---\n"):
+        raise YamlError("missing opening YAML frontmatter delimiter '---'")
+    lines = normalized.split("\n")
+    end_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise YamlError("missing closing YAML frontmatter delimiter '---'")
+    body = "\n".join(lines[end_idx + 1 :])
+    return "---\n" + dump_yaml(new_fm) + "\n---\n" + body
+
+
+def _merge_requirement_entries(
+    existing: list[Any],
+    proposal: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str], list[str], list[str]]:
+    """Merge remove/requirements/add/update lists from proposal into existing entries."""
+    entries: list[dict[str, Any]] = [dict(e) for e in existing if isinstance(e, dict)]
+    index_by_id: dict[str, int] = {}
+    for idx, e in enumerate(entries):
+        rid = str(e.get("id", "")).strip()
+        if rid:
+            index_by_id[rid] = idx
+
+    removed_ids: list[str] = []
+    added_ids: list[str] = []
+    updated_ids: list[str] = []
+
+    raw_remove = proposal.get("remove")
+    if raw_remove is not None:
+        if not isinstance(raw_remove, list):
+            raise YamlError("proposal.remove must be a list")
+        remove_set: set[str] = set()
+        for item in raw_remove:
+            if isinstance(item, dict):
+                rid = str(item.get("id", "")).strip()
+            else:
+                rid = str(item).strip()
+            if rid:
+                remove_set.add(rid)
+        if remove_set:
+            kept: list[dict[str, Any]] = []
+            for e in entries:
+                rid = str(e.get("id", "")).strip()
+                if rid in remove_set:
+                    removed_ids.append(rid)
+                else:
+                    kept.append(e)
+            entries = kept
+            index_by_id = {
+                str(e.get("id", "")).strip(): idx
+                for idx, e in enumerate(entries)
+                if str(e.get("id", "")).strip()
+            }
+
+    for key in ("requirements", "add", "update"):
+        raw_items = proposal.get(key)
+        if raw_items is None:
+            continue
+        if not isinstance(raw_items, list):
+            raise YamlError(f"proposal.{key} must be a list")
+        for idx, item in enumerate(raw_items):
+            if not isinstance(item, dict):
+                raise YamlError(f"proposal.{key}[{idx}] must be a mapping")
+            rid = str(item.get("id", "")).strip()
+            if not rid:
+                raise YamlError(f"proposal.{key}[{idx}].id is required")
+            if rid in index_by_id:
+                pos = index_by_id[rid]
+                merged = dict(entries[pos])
+                merged.update(item)
+                entries[pos] = merged
+                if rid not in updated_ids:
+                    updated_ids.append(rid)
+            else:
+                entries.append(dict(item))
+                index_by_id[rid] = len(entries) - 1
+                if rid not in added_ids:
+                    added_ids.append(rid)
+
+    return entries, added_ids, updated_ids, removed_ids
+
+
+def cmd_apply_proposal(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    if not repo.is_dir():
+        emit_stderr_digest("apply-proposal", [f"repo not found: {repo}"])
+        return EXIT_TEMPFAIL
+
+    prop_arg = Path(args.proposal)
+    if prop_arg.is_absolute():
+        proposal_path = prop_arg
+    else:
+        cand = repo / prop_arg
+        proposal_path = cand if cand.exists() else prop_arg.resolve()
+    if not proposal_path.is_file():
+        emit_stderr_digest("apply-proposal", [f"proposal file not found: {proposal_path}"])
+        return EXIT_FAIL
+
+    try:
+        proposal = parse_yaml_strict(proposal_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, YamlError) as exc:
+        emit_stderr_digest("apply-proposal", [f"invalid proposal YAML {proposal_path}: {exc}"])
+        return EXIT_FAIL
+    if not isinstance(proposal, dict):
+        emit_stderr_digest("apply-proposal", ["proposal file must be a YAML mapping"])
+        return EXIT_FAIL
+
+    state = resolve_requirements_state(repo)
+    if state["status"] in ("conflict", "duplicate_identical", "symlink_escape", "schema_invalid"):
+        emit_stderr_digest("apply-proposal", state["errors"])
+        return EXIT_FAIL
+
+    bootstrapped = state["status"] == "missing"
+    if bootstrapped:
+        rel_target = CANONICAL_REQ_REL
+        target = repo / rel_target
+        fm: dict[str, Any] = {
+            "schema": "requirements.v1",
+            "enforce_mode": str(proposal.get("enforce_mode") or "bootstrap"),
+            "location_policy": "canonical",
+        }
+        if proposal.get("ratified_by"):
+            fm["ratified_by"] = str(proposal["ratified_by"]).strip()
+        contract: dict[str, Any] = {"requirements": [], "components": {}}
+        existing_text = ""
+        fm_changed = True
+    else:
+        rel_target = state["rel_path"]
+        target = Path(state["path"])
+        existing_text = target.read_text(encoding="utf-8", errors="replace")
+        try:
+            fm, contract = extract_requirements_contract(existing_text)
+        except YamlError as exc:
+            emit_stderr_digest("apply-proposal", [f"cannot parse existing {rel_target}: {exc}"])
+            return EXIT_FAIL
+        fm = dict(fm)
+        fm_changed = False
+        if proposal.get("enforce_mode") is not None:
+            fm["enforce_mode"] = str(proposal["enforce_mode"]).strip()
+            fm_changed = True
+        if proposal.get("ratified_by") is not None:
+            fm["ratified_by"] = str(proposal["ratified_by"]).strip()
+            fm_changed = True
+
+    try:
+        raw_reqs = contract.get("requirements")
+        if raw_reqs is None:
+            raw_reqs = []
+        if not isinstance(raw_reqs, list):
+            raise YamlError("existing contract.requirements must be a list")
+        merged_reqs, added_ids, updated_ids, removed_ids = _merge_requirement_entries(raw_reqs, proposal)
+        new_contract = dict(contract)
+        new_contract["requirements"] = merged_reqs
+
+        if "components" in proposal:
+            prop_comps = proposal.get("components")
+            if not isinstance(prop_comps, dict):
+                raise YamlError("proposal.components must be a mapping")
+            cur_comps = new_contract.get("components")
+            if cur_comps is None:
+                cur_comps = {}
+            if not isinstance(cur_comps, dict):
+                raise YamlError("existing contract.components must be a mapping")
+            merged_comps = dict(cur_comps)
+            for cname, cval in prop_comps.items():
+                if isinstance(cval, dict) and isinstance(merged_comps.get(cname), dict):
+                    mc = dict(merged_comps[cname])
+                    mc.update(cval)
+                    merged_comps[cname] = mc
+                else:
+                    merged_comps[cname] = cval
+            new_contract["components"] = merged_comps
+
+        extra_body = proposal.get("body") if proposal.get("body") is not None else proposal.get("markdown")
+        extra_md = ""
+        if extra_body is not None:
+            if not isinstance(extra_body, str):
+                raise YamlError("proposal.body/markdown must be a string")
+            extra_md = extra_body.strip()
+
+        new_yaml = dump_yaml(new_contract)
+        if bootstrapped:
+            title = str(proposal.get("title") or "Requirements").strip()
+            parts = [
+                "---",
+                dump_yaml(fm),
+                "---",
+                "",
+                f"# {title}",
+                "",
+                "## Canonical Contract",
+                "",
+                "```yaml",
+                new_yaml,
+                "```",
+            ]
+            if extra_md:
+                parts.extend(["", extra_md])
+            new_text = "\n".join(parts) + "\n"
+        else:
+            new_text = _replace_yaml_contract_block(existing_text, new_yaml)
+            if fm_changed:
+                new_text = _replace_frontmatter_block(new_text, fm)
+            if extra_md:
+                base = new_text.rstrip("\n")
+                new_text = f"{base}\n\n{extra_md}\n"
+            elif not new_text.endswith("\n"):
+                new_text += "\n"
+    except YamlError as exc:
+        emit_stderr_digest("apply-proposal", [str(exc)])
+        return EXIT_FAIL
+
+    # Validate candidate before any atomic write.
+    with tempfile.TemporaryDirectory(prefix="gc-req-validate-") as td:
+        cand_path = Path(td) / ".requirements-candidate.md"
+        cand_path.write_text(new_text, encoding="utf-8")
+        errors, info = validate_requirements_file(repo, cand_path, require_tracked=False)
+    if errors:
+        emit_stderr_digest("apply-proposal", errors)
+        return EXIT_FAIL
+
+    new_sha = sha256_text(new_text)
+    approver = (args.by or str(proposal.get("approved_by") or "") or str(proposal.get("ratified_by") or "") or "owner").strip()
+    approval_ref = (args.ref or str(proposal.get("approval_ref") or "") or "apply-proposal-cli").strip()
+
+    updated_proposal = dict(proposal)
+    updated_proposal["status"] = "approved"
+    updated_proposal["target_path"] = rel_target
+    updated_proposal["approved_sha256"] = new_sha
+    updated_proposal["approved_by"] = approver
+    updated_proposal["approval_ref"] = approval_ref
+
+    proposals_dir = (repo / PROPOSALS_DIR_REL).resolve()
+    prop_resolved = proposal_path.resolve()
+    approval_path = prop_resolved
+    extra_approval_path: Path | None = None
+    if prop_resolved.parent != proposals_dir or prop_resolved.suffix != ".yaml":
+        slug = re.sub(r"[^a-z0-9-]+", "-", proposal_path.stem.lower()).strip("-") or f"approve-{new_sha[:8]}"
+        extra_approval_path = repo / PROPOSALS_DIR_REL / f"{slug}.yaml"
+        approval_path = extra_approval_path
+
+    if not args.dry_run:
+        atomic_write_text(target, new_text)
+        atomic_write_text(proposal_path, dump_yaml(updated_proposal) + "\n")
+        if extra_approval_path is not None:
+            approval_doc = {
+                "schema": "requirements-approval.v1",
+                "status": "approved",
+                "target_path": rel_target,
+                "approved_sha256": new_sha,
+                "approved_by": approver,
+                "approval_ref": approval_ref,
+            }
+            atomic_write_text(extra_approval_path, dump_yaml(approval_doc) + "\n")
+
+    result = {
+        "ok": True,
+        "path": str(target),
+        "rel_path": rel_target,
+        "proposal_path": str(proposal_path),
+        "approval_path": str(approval_path),
+        "approved_sha256": new_sha,
+        "bootstrapped": bootstrapped,
+        "added": added_ids,
+        "updated": updated_ids,
+        "removed": removed_ids,
+        "ids": info["ids"],
+        "dry_run": bool(args.dry_run),
+    }
+    if args.format == "json":
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        action = "bootstrapped" if bootstrapped else "updated"
+        prefix = "dry-run: would have " if args.dry_run else ""
+        print(
+            f"{prefix}{action} {rel_target} (sha256={new_sha[:12]}, "
+            f"added={len(added_ids)}, updated={len(updated_ids)}, removed={len(removed_ids)}) -> {approval_path}"
+        )
+    return EXIT_OK
+
+
 def cmd_migrate(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     legacy = repo / LEGACY_REQ_REL
@@ -2066,15 +2373,6 @@ def cmd_gate(args: argparse.Namespace) -> int:
     findings: list[dict[str, Any]] = []
     try:
         if not args.skip_diff_guard and is_git_repo(repo):
-            dg_args = argparse.Namespace(
-                repo=str(repo),
-                diff=diff_range,
-                base_sha=None,
-                head_sha=None,
-                expected_sha=None,
-                approval=None,
-                format="json",
-            )
             touched = _req_touched_in_git(repo, diff_range)
             if touched:
                 approved_shas = _approval_shas_from_proposals(repo)
@@ -2401,39 +2699,527 @@ def _read_hook_payload(args: argparse.Namespace) -> dict[str, Any] | None:
 
 
 def _is_requirements_path(path_str: str) -> bool:
-    norm = path_str.replace("\\", "/").strip()
+    norm = path_str.replace("\\", "/").strip().lower()
     return (
-        norm == LEGACY_REQ_REL
-        or norm == CANONICAL_REQ_REL
-        or norm.endswith("/" + CANONICAL_REQ_REL)
-        or (norm.endswith("/" + LEGACY_REQ_REL) and not norm.endswith("/docs/" + LEGACY_REQ_REL))
+        norm == LEGACY_REQ_REL.lower()
+        or norm == CANONICAL_REQ_REL.lower()
+        or norm.endswith("/" + CANONICAL_REQ_REL.lower())
+        or (norm.endswith("/" + LEGACY_REQ_REL.lower()) and not norm.endswith("/docs/" + LEGACY_REQ_REL.lower()))
     )
 
 
-def _extract_git_commit_msg(cmd: str) -> str | None:
+def _split_shell_segments(cmd: str) -> list[list[tuple[bool, str]]]:
+    """Split a shell command into segments on &&, ||, ;, |, newlines, and parens, respecting quotes.
+
+    Returns a list of segments, each containing (is_op, value) tuples where is_op=True
+    indicates a redirection operator token (e.g. '>', '>>', '<', '<<', '&>').
+    """
+    segments: list[list[tuple[bool, str]]] = []
+    cur: list[tuple[bool, str]] = []
+    word: str | None = None
+    i, n = 0, len(cmd)
+
+    def flush_word() -> None:
+        nonlocal word
+        if word is not None:
+            cur.append((False, word))
+            word = None
+
+    def flush_seg() -> None:
+        nonlocal cur
+        flush_word()
+        if cur:
+            segments.append(cur)
+            cur = []
+
+    try:
+        while i < n:
+            c = cmd[i]
+            if c == "\\":
+                nxt = cmd[i + 1 : i + 2]
+                if nxt != "\n":
+                    word = (word or "") + nxt
+                i += 2
+            elif c == "'":
+                end = cmd.index("'", i + 1)
+                word = (word or "") + cmd[i + 1 : end]
+                i = end + 1
+            elif c == '"':
+                word = word or ""
+                i += 1
+                while i < n and cmd[i] != '"':
+                    if cmd[i] == "\\" and cmd[i + 1 : i + 2] in ("\\", '"', "$", "`", "\n"):
+                        i += 1
+                        if cmd[i] == "\n":
+                            i += 1
+                            continue
+                    word += cmd[i]
+                    i += 1
+                if i >= n:
+                    raise ValueError("unterminated quote")
+                i += 1
+            elif c in " \t\r":
+                flush_word()
+                i += 1
+            elif c == "#" and word is None:
+                while i < n and cmd[i] != "\n":
+                    i += 1
+            elif c == "\n":
+                flush_seg()
+                i += 1
+            elif c in ";&|()":
+                flush_seg()
+                j = i + 1
+                if c in ";&|" and j < n and cmd[j] == c:
+                    j += 1
+                i = j
+            elif c in "<>":
+                # Handle &>, &>> where '&' was already consumed as part of word
+                if word == "&" and c == ">":
+                    word = None
+                    j = i + 1
+                    if j < n and cmd[j] == ">":
+                        j += 1
+                    cur.append((True, "&" + cmd[i:j]))
+                    i = j
+                elif word is not None and word.isdigit():
+                    # File descriptor prefix like 2> or 1>>
+                    fd = word
+                    word = None
+                    j = i + 1
+                    while j < n and cmd[j] in "<>&-":
+                        j += 1
+                    cur.append((True, fd + cmd[i:j]))
+                    i = j
+                else:
+                    flush_word()
+                    j = i + 1
+                    while j < n and cmd[j] in "<>|&":
+                        j += 1
+                    cur.append((True, cmd[i:j]))
+                    i = j
+            else:
+                word = (word or "") + c
+                i += 1
+        flush_seg()
+    except ValueError:
+        # Unbalanced quotes: fall back to line-based splitting so nothing is hidden.
+        segments = []
+        for line in cmd.split("\n"):
+            if not line.strip():
+                continue
+            seg: list[tuple[bool, str]] = []
+            for tok in re.split(r"(\s+|&&|\|\||[;|]|>>|>)", line):
+                if not tok or tok.isspace():
+                    continue
+                if tok in ("&&", "||", ";", "|"):
+                    if seg:
+                        segments.append(seg)
+                        seg = []
+                elif tok in (">>", ">"):
+                    seg.append((True, tok))
+                else:
+                    seg.append((False, tok.strip("\"'")))
+            if seg:
+                segments.append(seg)
+    return segments
+
+
+def _segment_words_and_redirects(seg: list[tuple[bool, str]]) -> tuple[list[str], list[str]]:
+    """Separate plain argv words from output redirection targets."""
+    words: list[str] = []
+    redir_targets: list[str] = []
+    skip_next_redir = False
+    is_out_redir = False
+    for is_op, val in seg:
+        if is_op:
+            if ">" in val:
+                is_out_redir = True
+                skip_next_redir = True
+            elif "<" in val:
+                is_out_redir = False
+                skip_next_redir = True
+        elif skip_next_redir:
+            if is_out_redir:
+                redir_targets.append(val)
+            skip_next_redir = False
+            is_out_redir = False
+        else:
+            words.append(val)
+    return words, redir_targets
+
+
+_HOOK_WRAPPER_WORDS = {"env", "command", "exec", "nohup", "time", "sudo", "nice"}
+_GIT_GLOBAL_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"}
+_REQ_RO_COMMANDS = {
+    "cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "less", "more", "wc",
+    "sha256sum", "shasum", "md5sum", "stat", "ls", "file", "diff", "cmp", "nl",
+    "bat", "cut", "sort", "uniq", "printf", "echo", "test", "[", "[[",
+}
+_GIT_RO_SUBCOMMANDS = {
+    "diff", "show", "log", "status", "blame", "ls-files", "grep",
+    "rev-parse", "cat-file", "check-ignore", "describe", "shortlog",
+}
+_GC_OPS_SAFE_SUBCOMMANDS = {
+    "apply-proposal", "approve", "migrate",
+    "resolve", "validate", "query", "diff-guard", "audit", "discover-gates",
+    "doc-prescan", "stale-refs", "provenance", "comments", "doc-bloat", "gate",
+    "receipt", "verify-anchors", "repo-map", "classify-tier", "tier",
+}
+_INLINE_WRITE_RE = re.compile(
+    r"""(?:open\s*\([^)]*['"](?:w|a|x|wb|ab|r\+|w\+|a\+|rb\+|wb\+|ab\+)['"]|"""
+    r"""mode\s*=\s*['"][wax+]|"""
+    r"""\.write(?:_text|_bytes|lines)?\s*\(|"""
+    r"""\.unlink\s*\(|"""
+    r"""\.rename\s*\(|"""
+    r"""\.replace\s*\(|"""
+    r"""os\.(?:remove|unlink|rename|replace|truncate)\s*\(|"""
+    r"""shutil\.(?:copy|copy2|copyfile|move)\s*\(|"""
+    r"""fs\.(?:writeFile|appendFile|unlink|rm|rename|copyFile|truncate))""",
+    re.IGNORECASE,
+)
+
+
+def _strip_command_wrappers(words: list[str]) -> list[str]:
+    i = 0
+    while i < len(words):
+        tok = words[i]
+        if "=" in tok and not tok.startswith("-") and tok.split("=", 1)[0].replace("_", "").isalnum():
+            i += 1
+            continue
+        base = Path(tok).name
+        if base in _HOOK_WRAPPER_WORDS:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                f = words[i]
+                if base == "nice" and f in ("-n", "--adjustment") and i + 1 < len(words):
+                    i += 2
+                elif base == "env" and f in ("-u", "-C", "--unset", "--chdir") and i + 1 < len(words):
+                    i += 2
+                elif base == "sudo" and f in ("-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-U") and i + 1 < len(words):
+                    i += 2
+                else:
+                    i += 1
+            continue
+        if base == "timeout":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1
+            if i < len(words):
+                i += 1
+            continue
+        break
+    return words[i:]
+
+
+def _skip_git_globals(words: list[str], start: int, base_cwd: Path | None) -> tuple[int, Path | None]:
+    """Skip git global flags after 'git' and return (subcommand_idx, effective_cwd)."""
+    j = start
+    git_cwd = base_cwd
+    while j < len(words) and words[j].startswith("-"):
+        f = words[j]
+        if f == "--":
+            j += 1
+            break
+        if f in _GIT_GLOBAL_VAL_FLAGS and j + 1 < len(words):
+            if f == "-C":
+                cand = Path(words[j + 1])
+                git_cwd = cand if cand.is_absolute() else ((git_cwd or Path.cwd()) / cand)
+            j += 2
+            continue
+        if f.startswith("-C") and len(f) > 2:
+            val = f[2:].lstrip("=") if f.startswith("-C=") else f[2:]
+            if val:
+                cand = Path(val)
+                git_cwd = cand if cand.is_absolute() else ((git_cwd or Path.cwd()) / cand)
+            j += 1
+            continue
+        if f.startswith("-c") and len(f) > 2:
+            j += 1
+            continue
+        j += 1
+    return j, git_cwd
+
+
+def _extract_git_commit_msg(cmd: str, repo: Path | None = None) -> str | None:
     if "git" not in cmd or "commit" not in cmd:
         return None
-    try:
-        tokens = shlex.split(cmd)
-    except ValueError:
-        return None
-    for i, tok in enumerate(tokens):
-        if tok == "commit" and i > 0 and Path(tokens[i - 1]).name == "git":
-            msgs: list[str] = []
-            j = i + 1
-            while j < len(tokens):
-                t = tokens[j]
-                if t in ("&&", "||", ";", "|"):
+    msgs: list[str] = []
+    for seg in _split_shell_segments(cmd):
+        raw_words, _ = _segment_words_and_redirects(seg)
+        words = _strip_command_wrappers(raw_words)
+        if not words:
+            continue
+        head = Path(words[0]).name
+        if head in ("sh", "bash", "dash", "zsh", "ksh"):
+            j = 1
+            while j < len(words) and words[j].startswith(("-", "+")):
+                f = words[j]
+                if f == "--":
                     break
-                if t in ("-m", "--message") and j + 1 < len(tokens):
-                    msgs.append(tokens[j + 1])
+                if f in ("-o", "+o") and j + 1 < len(words):
                     j += 2
                     continue
-                if t.startswith("--message="):
-                    msgs.append(t.split("=", 1)[1])
+                if f.startswith("-") and not f.startswith("--") and "c" in f[1:] and j + 1 < len(words):
+                    nested = _extract_git_commit_msg(words[j + 1], repo)
+                    if nested:
+                        msgs.append(nested)
+                    break
                 j += 1
-            return "\n\n".join(msgs) if msgs else None
-    return None
+            continue
+        if head != "git":
+            continue
+        sub_idx, git_cwd = _skip_git_globals(words, 1, repo)
+        if sub_idx >= len(words) or words[sub_idx] != "commit":
+            continue
+
+        def _read_msg_file(fpath: str, cwd: Path | None = git_cwd) -> str | None:
+            try:
+                p = Path(fpath)
+                if not p.is_absolute():
+                    p = (cwd or Path.cwd()) / p
+                if p.is_file():
+                    return p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+            return None
+
+        j = sub_idx + 1
+        end_of_opts = False
+        while j < len(words):
+            t = words[j]
+            if end_of_opts:
+                j += 1
+                continue
+            if t == "--":
+                end_of_opts = True
+                j += 1
+                continue
+            if t in ("-m", "--message") and j + 1 < len(words):
+                msgs.append(words[j + 1])
+                j += 2
+                continue
+            if t.startswith("--message="):
+                msgs.append(t.split("=", 1)[1])
+                j += 1
+                continue
+            if t in ("-F", "--file") and j + 1 < len(words):
+                content = _read_msg_file(words[j + 1])
+                if content is not None:
+                    msgs.append(content)
+                j += 2
+                continue
+            if t.startswith("--file="):
+                content = _read_msg_file(t.split("=", 1)[1])
+                if content is not None:
+                    msgs.append(content)
+                j += 1
+                continue
+            if t.startswith("-") and not t.startswith("--") and len(t) > 1:
+                short = t[1:]
+                consumed_next = False
+                for k, ch in enumerate(short):
+                    if ch == "m":
+                        rest = short[k + 1 :]
+                        if rest.startswith("="):
+                            msgs.append(rest[1:])
+                        elif rest:
+                            msgs.append(rest)
+                        elif j + 1 < len(words):
+                            msgs.append(words[j + 1])
+                            consumed_next = True
+                        break
+                    if ch == "F":
+                        rest = short[k + 1 :]
+                        fpath = ""
+                        if rest.startswith("="):
+                            fpath = rest[1:]
+                        elif rest:
+                            fpath = rest
+                        elif j + 1 < len(words):
+                            fpath = words[j + 1]
+                            consumed_next = True
+                        if fpath:
+                            content = _read_msg_file(fpath)
+                            if content is not None:
+                                msgs.append(content)
+                        break
+                    if ch in ("C", "c", "t"):
+                        if not short[k + 1 :] and j + 1 < len(words):
+                            consumed_next = True
+                        break
+                j += 2 if consumed_next else 1
+                continue
+            j += 1
+    return "\n\n".join(msgs) if msgs else None
+
+
+def _is_sanctioned_gc_ops_segment(words: list[str]) -> bool:
+    """Return True if segment runs python[3] .../gc_ops.py <safe-subcommand>."""
+    if not words:
+        return False
+    idx = 0
+    head = Path(words[0]).name.lower()
+    if head in ("python", "python3") or re.fullmatch(r"python3\.\d+", head):
+        idx = 1
+        while idx < len(words) and words[idx].startswith("-"):
+            f = words[idx]
+            if f in ("-c", "-m"):
+                return False
+            if f in ("-W", "-X") and idx + 1 < len(words):
+                idx += 2
+            else:
+                idx += 1
+        if idx >= len(words):
+            return False
+    if Path(words[idx]).name != "gc_ops.py":
+        return False
+    sub_idx = idx + 1
+    while sub_idx < len(words) and words[sub_idx].startswith("-"):
+        sub_idx += 1
+    return sub_idx < len(words) and words[sub_idx] in _GC_OPS_SAFE_SUBCOMMANDS
+
+
+def _bash_mutates_requirements(cmd: str) -> bool:
+    """Return True if any shell segment mutates REQUIREMENTS.md or docs/REQUIREMENTS.md."""
+    if "requirements.md" not in cmd.lower():
+        return False
+    for seg in _split_shell_segments(cmd):
+        seg_text = " ".join(val for _, val in seg)
+        if "requirements.md" not in seg_text.lower():
+            continue
+        raw_words, redir_targets = _segment_words_and_redirects(seg)
+        # 1. Check output redirection targets first (applies even to sanctioned commands).
+        if any(_is_requirements_path(t) for t in redir_targets):
+            return True
+        words = _strip_command_wrappers(raw_words)
+        if not words:
+            continue
+        # 2. Explicitly allow sanctioned gc_ops.py invocations.
+        if _is_sanctioned_gc_ops_segment(words):
+            continue
+        head = Path(words[0]).name.lower()
+        args_tail = words[1:]
+        # 3. Unwrap nested shell / eval invocations.
+        if head in ("sh", "bash", "dash", "zsh", "ksh"):
+            j = 0
+            while j < len(args_tail) and args_tail[j].startswith(("-", "+")):
+                f = args_tail[j]
+                if f == "--":
+                    break
+                if f in ("-o", "+o") and j + 1 < len(args_tail):
+                    j += 2
+                    continue
+                if f.startswith("-") and not f.startswith("--") and "c" in f[1:] and j + 1 < len(args_tail):
+                    if _bash_mutates_requirements(args_tail[j + 1]):
+                        return True
+                    break
+                j += 1
+            continue
+        if head == "eval":
+            if _bash_mutates_requirements(" ".join(args_tail)):
+                return True
+            continue
+        # 4. Read-only commands are always allowed (redirects already checked above).
+        if head in _REQ_RO_COMMANDS:
+            continue
+        # 5. git subcommands
+        if head == "git":
+            sub_idx, _ = _skip_git_globals(words, 1, None)
+            if sub_idx >= len(words):
+                continue
+            subcmd = words[sub_idx].lower()
+            if subcmd in _GIT_RO_SUBCOMMANDS:
+                continue
+            if subcmd in ("checkout", "restore", "reset", "rm", "mv", "clean"):
+                if any(_is_requirements_path(t) for t in words[sub_idx + 1 :]):
+                    return True
+            continue
+        # 6. tee / rm / truncate / etc.
+        if head in ("tee", "rm", "truncate", "unlink", "shred", "touch", "chmod", "chown", "ln", "patch", "ed", "ex", "vim", "vi", "nano"):
+            if any(_is_requirements_path(t) for t in args_tail if not t.startswith("-")):
+                return True
+            continue
+        # 7. sed -i / perl -i / ruby -i
+        if head == "sed":
+            has_inplace = any(
+                a == "--in-place" or a.startswith("--in-place=") or (a.startswith("-") and not a.startswith("--") and "i" in a[1:])
+                for a in args_tail
+                if a != "--"
+            )
+            if has_inplace and any(_is_requirements_path(t) for t in args_tail):
+                return True
+            continue
+        if head in ("perl", "ruby"):
+            has_inplace = any(a.startswith("-") and not a.startswith("--") and "i" in a[1:] for a in args_tail)
+            if has_inplace and any(_is_requirements_path(t) for t in args_tail):
+                return True
+            if "requirements.md" in seg_text.lower() and _INLINE_WRITE_RE.search(seg_text):
+                return True
+            continue
+        # 8. cp / mv / install: check target (and source for mv since mv removes source).
+        if head in ("cp", "mv", "install"):
+            operands: list[str] = []
+            target_dir = ""
+            end_opts = False
+            j = 0
+            while j < len(args_tail):
+                a = args_tail[j]
+                if not end_opts:
+                    if a == "--":
+                        end_opts = True
+                        j += 1
+                        continue
+                    if a in ("-t", "--target-directory") and j + 1 < len(args_tail):
+                        target_dir = args_tail[j + 1]
+                        j += 2
+                        continue
+                    if a.startswith("--target-directory="):
+                        target_dir = a.split("=", 1)[1]
+                        j += 1
+                        continue
+                    if a.startswith("-"):
+                        j += 1
+                        continue
+                operands.append(a)
+                j += 1
+            if head == "mv":
+                if any(_is_requirements_path(op) for op in operands):
+                    return True
+                if target_dir:
+                    norm_td = target_dir.replace("\\", "/").rstrip("/").lower()
+                    if any(Path(op).name.lower() == "requirements.md" for op in operands) and (
+                        norm_td in (".", "docs") or norm_td.endswith("/docs")
+                    ):
+                        return True
+            else:
+                if target_dir:
+                    norm_td = target_dir.replace("\\", "/").rstrip("/").lower()
+                    if any(Path(op).name.lower() == "requirements.md" for op in operands) and (
+                        norm_td in (".", "docs") or norm_td.endswith("/docs")
+                    ):
+                        return True
+                elif len(operands) >= 2:
+                    dest = operands[-1]
+                    if _is_requirements_path(dest):
+                        return True
+                    norm_dest = dest.replace("\\", "/").rstrip("/").lower()
+                    if norm_dest in (".", "docs") or norm_dest.endswith("/docs"):
+                        if any(Path(op).name.lower() == "requirements.md" for op in operands[:-1]):
+                            return True
+            continue
+        # 9. dd of=...
+        if head == "dd":
+            for a in args_tail:
+                if a.startswith("of=") and _is_requirements_path(a[3:]):
+                    return True
+            continue
+        # 10. python/node inline scripts writing to REQUIREMENTS.md
+        if head in ("python", "python3", "node", "deno", "bun") or re.fullmatch(r"python3\.\d+", head):
+            if any(a in ("-c", "-e", "--eval") for a in args_tail) and _INLINE_WRITE_RE.search(seg_text):
+                return True
+            continue
+    return False
 
 
 def cmd_hook_pre(args: argparse.Namespace) -> int:
@@ -2460,15 +3246,13 @@ def cmd_hook_pre(args: argparse.Namespace) -> int:
         cmd = str(tool_input.get("command") or "")
         if not cmd:
             return EXIT_OK
-        # Guard shell redirects/sed/tee/rm targeting REQUIREMENTS.md
-        if "REQUIREMENTS.md" in cmd:
-            if re.search(r"(?:>|>>|\btee\b|\bsed\s+-i|\bmv\b|\brm\b|\bcp\b).*REQUIREMENTS\.md", cmd):
-                sys.stderr.write(
-                    f"BLOCKED: shell mutation of REQUIREMENTS.md is forbidden. "
-                    f"Write a proposal under {PROPOSALS_DIR_REL}/<slug>.yaml instead.\n"
-                )
-                return EXIT_USAGE
-        msg = _extract_git_commit_msg(cmd)
+        if _bash_mutates_requirements(cmd):
+            sys.stderr.write(
+                f"BLOCKED: shell mutation of REQUIREMENTS.md is forbidden. "
+                f"Write a proposal under {PROPOSALS_DIR_REL}/<slug>.yaml instead.\n"
+            )
+            return EXIT_USAGE
+        msg = _extract_git_commit_msg(cmd, repo)
         if msg is not None:
             try:
                 allow_ids = _load_canonical_allow_ids(repo)
@@ -3365,9 +4149,9 @@ def _fetch_root_metadata(root_id: str, *, dry_run: bool) -> dict[str, Any]:
             obj = obj[0]
         if isinstance(obj, dict) and isinstance(obj.get("metadata"), dict):
             return obj["metadata"]
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
         if not dry_run:
-            raise OpsError(f"invalid JSON from gc bd show {root_id} --json")
+            raise OpsError(f"invalid JSON from gc bd show {root_id} --json") from exc
     return {}
 
 
@@ -3786,7 +4570,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Argument parser wiring (32 subcommands)
+# Argument parser wiring (33 subcommands)
 # ---------------------------------------------------------------------------
 
 
@@ -3852,6 +4636,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ref", default="")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_approve)
+
+    # 5b. apply-proposal
+    p = sub.add_parser("apply-proposal", help="Validate, apply, and approve a requirements YAML proposal")
+    p.add_argument("proposal", help="Path to YAML proposal file (e.g. plans/requirements-proposals/<slug>.yaml)")
+    add_repo_fmt(p, "text")
+    p.add_argument("--by", default="", help="Approver identity (defaults to proposal field or 'owner')")
+    p.add_argument("--ref", default="", help="Approval reference (defaults to proposal field or 'apply-proposal-cli')")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_apply_proposal)
 
     # 6. migrate
     p = sub.add_parser("migrate", help="Migrate root REQUIREMENTS.md to docs/REQUIREMENTS.md")

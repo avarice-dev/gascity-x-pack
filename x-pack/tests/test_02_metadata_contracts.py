@@ -736,6 +736,79 @@ class MetadataContracts(unittest.TestCase):
                         script = PACK_DIR / "overlay" / rel
                         self.assertTrue(script.is_file(), f"missing check script: {script}")
 
+    def test_check_scripts_read_only_declared_or_engine_keys(self):
+        """Dynamically scan every checks/*.sh for gc.*/ce.* reads and verify a writer or contract."""
+        engine_builtins = {
+            "gc.root_bead_id", "gc.step_ref", "gc.step_id", "gc.kind", "gc.attempt",
+            "gc.outcome", "gc.failure_class", "gc.scope_ref", "gc.scope_role",
+            "gc.input_convoy_id", "gc.drain_member_id", "gc.synthetic_kind",
+            "gc.work_dir", "gc.check_path", "gc.run_target", "gc.source_anchor_id",
+            "gc.convoy_id", "gc.output_convoy_id", "gc.artifact_root", "gc.ralph_step_id",
+            "gc.build.integration_work_dir",  # legacy fallback alias
+        }
+        read_pat = re.compile(
+            r'(?:metadata_value\s+"[^"]+"\s+"([^"$]+)"'
+            r'|\.metadata\[\\?"([^"$\\]+)\\?"\]'
+            r'|\.metadata\.\\?"?([A-Za-z_][\w.]*))'
+        )
+        reads: dict[str, set[str]] = {}
+        for sh in sorted((helpers.OVERLAY_SCRIPTS / "checks").glob("*.sh")):
+            text = sh.read_text(encoding="utf-8")
+            for match in read_pat.finditer(text):
+                key = (match.group(1) or match.group(2) or match.group(3)).rstrip(".")
+                if not key.startswith(("gc.", "ce.")):
+                    continue
+                if key in engine_builtins or key.startswith("gc.var.") or "${" in key:
+                    continue
+                reads.setdefault(key, set()).add(sh.name)
+
+        orphans = []
+        for key, readers in sorted(reads.items()):
+            entry = self.contract.keys.get(key)
+            if entry is None:
+                orphans.append(f"{key} (read by {sorted(readers)}): not registered in contracts.toml")
+                continue
+            if entry.get("builtin") or entry.get("optional_input"):
+                continue
+            if not self.contract.units(key, "producers"):
+                orphans.append(f"{key} (read by {sorted(readers)}): zero declared producers")
+        self.assertEqual(orphans, [], "\n".join(orphans))
+
+    def test_all_shipped_formulas_satisfy_v151_rules(self):
+        """Dynamically validate every formulas/*.toml on disk without a hardcoded allowlist."""
+        shipped_agents = {p.name for p in (PACK_DIR / "agents").iterdir() if p.is_dir()}
+        for fname, data in sorted(formulas().items()):
+            for step in walk_steps(data):
+                sid = step.get("id", "<unknown>")
+                cond = step.get("condition")
+                if isinstance(cond, str):
+                    with self.subTest(formula=fname, step=sid, check="condition"):
+                        self.assertNotIn("&&", cond, f"{fname}:{sid}: gc v1.5.1 does not evaluate '&&' in condition")
+                meta = step.get("metadata") or {}
+                raw_target = meta.get("gc.run_target")
+                if isinstance(raw_target, str):
+                    cleaned = (
+                        raw_target.replace("{{binding_prefix}}", "")
+                        .replace("{binding_prefix}", "")
+                    )
+                    if "{" not in cleaned and "}" not in cleaned:
+                        with self.subTest(formula=fname, step=sid, check="run_target"):
+                            self.assertIn(cleaned, shipped_agents, f"{fname}:{sid}: unknown agent {raw_target!r}")
+                check = step.get("check") or {}
+                inner = check.get("check") if isinstance(check, dict) else None
+                if isinstance(inner, dict) and inner.get("path"):
+                    script = PACK_DIR / "overlay" / inner["path"]
+                    with self.subTest(formula=fname, step=sid, check="check_path"):
+                        self.assertTrue(script.is_file(), f"{fname}:{sid}: missing {script}")
+                        self.assertTrue(script.stat().st_mode & 0o111, f"{fname}:{sid}: not executable {script}")
+
+    def test_prompts_with_placeholders_fit_4096_bytes(self):
+        for md in sorted((PACK_DIR / "assets" / "workflows").rglob("*.md")):
+            text = md.read_text(encoding="utf-8")
+            if "{{" in text:
+                with self.subTest(prompt=str(md.relative_to(PACK_DIR))):
+                    self.assertLessEqual(len(text.encode("utf-8")), 4096, f"{md} exceeds 4096B with '{{{{'")
+
     def test_agents_are_provider_and_model_agnostic(self):
         forbidden = {"provider", "model", "max_active_sessions", "install_agent_hooks", "sleep_after_idle"}
         for path in sorted((PACK_DIR / "agents").glob("*/agent.toml")):
