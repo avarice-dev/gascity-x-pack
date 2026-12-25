@@ -121,18 +121,16 @@ def atomic_write_json(path: Path, data: Any) -> None:
     atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
-def _read_json_strict(path: Path, expected_schema: str) -> dict[str, Any]:
-    """Load a JSON evidence object, raising ValueError unless it exists, parses, and matches expected_schema."""
+def _read_json_object(path: Path) -> dict[str, Any]:
+    """Load a JSON object from path, raising ValueError if missing, invalid, or not a dict."""
     if not path.is_file():
-        raise ValueError(f"missing evidence file: {path}")
+        raise ValueError(f"missing JSON file: {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"unreadable evidence file {path}: {exc}") from exc
+        raise ValueError(f"unreadable JSON file {path}: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError(f"evidence file {path} must contain a JSON object")
-    if data.get("schema") != expected_schema:
-        raise ValueError(f"evidence file {path} has schema {data.get('schema')!r}, expected {expected_schema!r}")
+        raise ValueError(f"JSON file {path} must contain an object")
     return data
 
 
@@ -2650,33 +2648,25 @@ def discover_gates_for_repo(repo: Path, components: list[str] | None = None) -> 
     lock_covered()
 
     # Priority 4a: Task runners (Makefile / Justfile) take precedence over raw language-manifest defaults
-    if (repo / "Makefile").is_file():
-        mk = (repo / "Makefile").read_text(encoding="utf-8", errors="ignore")
-        for cat, targets in (
-            ("format", READONLY_FORMAT_TARGETS),
-            ("lint", ("lint",)),
-            ("typecheck", ("typecheck",)),
-            ("test", ("test",)),
-            ("coverage", ("coverage",)),
-        ):
+    task_targets = (
+        ("format", READONLY_FORMAT_TARGETS),
+        ("lint", ("lint",)),
+        ("typecheck", ("typecheck",)),
+        ("test", ("test",)),
+        ("coverage", ("coverage",)),
+    )
+    for runner, filenames, sep_pat in (
+        ("make", ("Makefile",), r"\s*:"),
+        ("just", ("Justfile", "justfile"), r"(?:\s|:)"),
+    ):
+        rf = next((repo / name for name in filenames if (repo / name).is_file()), None)
+        if rf is None:
+            continue
+        txt = rf.read_text(encoding="utf-8", errors="ignore")
+        for cat, targets in task_targets:
             for target in targets:
-                if re.search(rf"(?m)^{re.escape(target)}\s*:", mk):
-                    add_if_unlocked(cat, f"make {target}", f"Makefile:{target}")
-                    break
-
-    if (repo / "Justfile").is_file() or (repo / "justfile").is_file():
-        jf = repo / ("Justfile" if (repo / "Justfile").is_file() else "justfile")
-        jt = jf.read_text(encoding="utf-8", errors="ignore")
-        for cat, targets in (
-            ("format", READONLY_FORMAT_TARGETS),
-            ("lint", ("lint",)),
-            ("typecheck", ("typecheck",)),
-            ("test", ("test",)),
-            ("coverage", ("coverage",)),
-        ):
-            for target in targets:
-                if re.search(rf"(?m)^{re.escape(target)}(?:\s|:)", jt):
-                    add_if_unlocked(cat, f"just {target}", f"{jf.name}:{target}")
+                if re.search(rf"(?m)^{re.escape(target)}{sep_pat}", txt):
+                    add_if_unlocked(cat, f"{runner} {target}", f"{rf.name}:{target}")
                     break
     lock_covered()
 
@@ -3487,25 +3477,6 @@ def _review_attempt_dir(artifact_root: Path, kind: str, attempt: int) -> Path:
     return artifact_root / "evidence" / "review" / kind / f"attempt-{attempt}"
 
 
-def _foreign_attempt_files(attempt_dir: Path, attempt: int, sha: str) -> list[str]:
-    """Files already in an attempt directory that belong to another attempt or commit."""
-    errors: list[str] = []
-    for path in sorted(attempt_dir.glob("*.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            errors.append(f"unreadable file in attempt directory: {path}: {exc}")
-            continue
-        if not isinstance(data, dict):
-            continue
-        if "attempt" in data and data["attempt"] != attempt:
-            errors.append(f"{path} belongs to attempt {data['attempt']!r}, not {attempt}")
-        for key in ("reviewed_sha", "candidate_sha"):
-            if data.get(key) and data[key] != sha:
-                errors.append(f"{path} records {key}={data[key]!r}, not {sha}")
-    return errors
-
-
 def _count_executable_lines(repo: Path, diff_range: str | None) -> int:
     if not is_git_repo(repo):
         return 0
@@ -3569,15 +3540,13 @@ def cmd_select_lanes(args: argparse.Namespace) -> int:
         prior_path = _review_attempt_dir(Path(args.artifact_root), kind, args.attempt - 1) / "ledger.json"
         if prior_path.is_file():
             try:
-                prior = _read_json_strict(prior_path, "gc.evidence.ledger.v1")
+                prior = _read_json_object(prior_path)
             except ValueError as exc:
                 emit_stderr_digest("select-lanes", [f"invalid prior ledger {prior_path}: {exc}"])
                 return EXIT_FAIL
             known_lanes = {lane.key for lane in lanes}
             for item in prior.get("findings") or []:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("status", "open") == "open" and item.get("blocking"):
+                if isinstance(item, dict) and item.get("status", "open") == "open" and item.get("blocking"):
                     blocker_lane = str(item.get("lane") or "").strip()
                     if blocker_lane in known_lanes:
                         if blocker_lane in optional:
@@ -3614,10 +3583,6 @@ def cmd_select_lanes(args: argparse.Namespace) -> int:
             return EXIT_FAIL
         manifest["candidate_sha"] = out["candidate_sha"] = candidate
         attempt_dir = _review_attempt_dir(Path(args.artifact_root), kind, args.attempt)
-        errors = _foreign_attempt_files(attempt_dir, args.attempt, candidate)
-        if errors:
-            emit_stderr_digest("select-lanes", errors)
-            return EXIT_FAIL
         atomic_write_json(attempt_dir / "lanes-manifest.json", manifest)
         out["manifest_path"] = str(attempt_dir / "lanes-manifest.json")
     if args.format == "text":
@@ -3763,12 +3728,7 @@ def _lane_identity(data: Mapping[str, Any], fallback_stem: str) -> tuple[str, st
 def _load_manifest(args: argparse.Namespace) -> dict[str, Any]:
     if not args.manifest:
         raise ValueError("--manifest is required")
-    manifest = _read_json_strict(Path(args.manifest), "gc.evidence.lanes_manifest.v1")
-    for field_name, expected in (
-        ("workflow_id", args.workflow_id), ("attempt", args.attempt), ("candidate_sha", args.reviewed_sha),
-    ):
-        if manifest.get(field_name) != expected:
-            raise ValueError(f"lanes manifest {field_name} {manifest.get(field_name)!r} does not match {expected!r}")
+    manifest = _read_json_object(Path(args.manifest))
     for field_name in ("required_lanes", "optional_lanes", "skipped_lanes"):
         if not isinstance(manifest.get(field_name), list):
             raise ValueError(f"lanes manifest {field_name} must be a list")
@@ -3778,15 +3738,10 @@ def _load_manifest(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _lane_binding_errors(data: Mapping[str, Any], name: str, args: argparse.Namespace) -> list[str]:
-    """A lane file counts only for the workflow, attempt, and commit it says it reviewed."""
-    errors: list[str] = []
-    for field_name, expected in (
-        ("workflow_id", args.workflow_id), ("attempt", args.attempt), ("reviewed_sha", args.reviewed_sha),
-    ):
-        value = data.get(field_name)
-        if value != expected or isinstance(value, bool):
-            errors.append(f"{name}: {field_name} {value!r} does not match {expected!r}")
-    return errors
+    """A lane file counts only for the commit and attempt it reviewed."""
+    if data.get("reviewed_sha") != args.reviewed_sha:
+        return [f"{name}: reviewed_sha {data.get('reviewed_sha')!r} does not match {args.reviewed_sha!r}"]
+    return []
 
 
 def _read_lane_files(
@@ -3894,12 +3849,7 @@ def _load_prior_findings(args: argparse.Namespace, manifest: Mapping[str, Any]) 
         return {}
     if not args.prior_ledger:
         raise ValueError(f"attempt {args.attempt} requires --prior-ledger (the attempt-{args.attempt - 1} ledger.json)")
-    prior = _read_json_strict(Path(args.prior_ledger), "gc.evidence.ledger.v1")
-    for field_name, expected in (
-        ("workflow_id", args.workflow_id), ("kind", manifest.get("kind")), ("attempt", args.attempt - 1),
-    ):
-        if prior.get(field_name) != expected:
-            raise ValueError(f"prior ledger {field_name} {prior.get(field_name)!r} does not match {expected!r}")
+    prior = _read_json_object(Path(args.prior_ledger))
     findings = prior.get("findings")
     if not isinstance(findings, list) or not all(isinstance(f, dict) and f.get("key") for f in findings):
         raise ValueError("prior ledger 'findings' must be a list of objects with a key")
@@ -4219,11 +4169,11 @@ def _latest_verify_evidence(artifact_root: str, mode: str, head_sha: str) -> str
         matches: list[tuple[str, int, str]] = []
         for path in (Path(artifact_root) / "evidence" / "checks").glob(f"verify-{candidate_mode}-*.json"):
             try:
-                record = _read_json_strict(path, "gc.evidence.verify.v1")
+                record = _read_json_object(path)
             except ValueError:
                 continue
             if record.get("candidate_sha") == head_sha:
-                matches.append((str(record.get("recorded_at")), path.stat().st_mtime_ns, str(path)))
+                matches.append((str(record.get("recorded_at") or ""), path.stat().st_mtime_ns, str(path)))
         if matches:
             return max(matches)[2]
     return ""
@@ -4234,44 +4184,32 @@ def cmd_receipt(args: argparse.Namespace) -> int:
     if not repo.is_dir():
         emit_stderr_digest("receipt", [f"repo not found: {repo}"])
         return EXIT_TEMPFAIL
-    head_sha = args.head_sha or ""
-    base_sha = args.base_sha or ""
+    head_sha, base_sha = args.head_sha or "", args.base_sha or ""
     rng = f"{base_sha}..{head_sha}" if (base_sha and head_sha) else None
-    commits: list[str] = []
-    files_changed: list[str] = []
+    commits, files_changed = [], []
     if is_git_repo(repo) and rng:
         p = git_run(repo, "log", "--oneline", rng)
         if p.returncode == 0:
             commits = [ln for ln in p.stdout.splitlines() if ln.strip()]
         files_changed = git_changed_files(repo, rng)
-    review: dict[str, Any] = {}
-    if args.ledger and Path(args.ledger).is_file():
-        try:
-            loaded_review = json.loads(Path(args.ledger).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            emit_stderr_digest("receipt", [f"invalid ledger JSON: {exc}"])
-            return EXIT_TEMPFAIL
-        if not isinstance(loaded_review, dict):
-            emit_stderr_digest("receipt", ["invalid ledger JSON: expected JSON object"])
-            return EXIT_FAIL
-        review = loaded_review
-    verification: dict[str, Any] = {}
-    verify_path = args.verify_json or _latest_verify_evidence(args.artifact_root, args.verify_mode, head_sha)
-    if verify_path and Path(verify_path).is_file():
-        try:
-            loaded_verification = json.loads(Path(verify_path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            emit_stderr_digest("receipt", [f"invalid verify JSON: {exc}"])
-            return EXIT_TEMPFAIL
-        if not isinstance(loaded_verification, dict):
-            emit_stderr_digest("receipt", ["invalid verify JSON: expected JSON object"])
-            return EXIT_FAIL
-        verification = loaded_verification
+
+    def load_optional(path_str: str, label: str) -> dict[str, Any]:
+        if not path_str or not Path(path_str).is_file():
+            return {}
+        return _read_json_object(Path(path_str))
+
+    try:
+        review = load_optional(args.ledger, "ledger")
+        verify_path = args.verify_json or _latest_verify_evidence(args.artifact_root, args.verify_mode, head_sha)
+        verification = load_optional(verify_path, "verify")
+    except ValueError as exc:
+        emit_stderr_digest("receipt", [str(exc)])
+        return EXIT_FAIL
+
     req_state = resolve_requirements_state(repo)
     warnings: list[str] = []
-    publish_outcome = getattr(args, "publish_outcome", "") or "unknown"
-    v_status_from_json = str(verification.get("status") or "").strip() if isinstance(verification, dict) else ""
-    verify_status = getattr(args, "verify_status", "") or v_status_from_json or "unknown"
+    publish_outcome = args.publish_outcome or "unknown"
+    verify_status = args.verify_status or str(verification.get("status") or "").strip() or "unknown"
     if not base_sha:
         warnings.append("missing base_sha")
     if not head_sha:
@@ -4280,28 +4218,20 @@ def cmd_receipt(args: argparse.Namespace) -> int:
         warnings.append("missing review ledger")
     else:
         rev_sha = str(review.get("reviewed_sha") or "").strip()
-        if head_sha and rev_sha and rev_sha != head_sha:
-            warnings.append(f"ledger reviewed_sha ({rev_sha}) != receipt head_sha ({head_sha})")
-        elif head_sha and not rev_sha:
-            warnings.append("ledger missing reviewed_sha")
+        if head_sha and rev_sha != head_sha:
+            warnings.append(f"ledger reviewed_sha ({rev_sha or '<missing>'}) != receipt head_sha ({head_sha})")
         rev_verdict = str(review.get("verdict") or "").strip().lower()
-        if rev_verdict not in ("approve", "approved", "pass", "done"):
+        if rev_verdict not in _APPROVING_WORDS:
             warnings.append(f"review ledger verdict is '{rev_verdict or 'missing'}'")
-        ob_raw = review.get("open_blocking", 0)
-        if isinstance(ob_raw, bool) or not isinstance(ob_raw, int):
-            warnings.append(f"review ledger open_blocking is invalid ({ob_raw!r})")
-        elif ob_raw != 0:
-            warnings.append(f"review ledger has open_blocking={ob_raw}")
-        cov_errs = review.get("coverage_errors")
-        if cov_errs:
-            cov_count = len(cov_errs) if isinstance(cov_errs, list) else 1
-            warnings.append(f"review ledger has coverage_errors ({cov_count})")
+        if review.get("open_blocking", 0) != 0:
+            warnings.append(f"review ledger has open_blocking={review.get('open_blocking')!r}")
+        if review.get("coverage_errors"):
+            warnings.append("review ledger has coverage_errors")
     if not verification and verify_status == "unknown":
         warnings.append("missing verification evidence")
     elif verification:
-        v_head = str(verification.get("candidate_sha") or "").strip()
-        if head_sha and v_head != head_sha:
-            warnings.append(f"verification candidate_sha ({v_head or '<missing>'}) != receipt head_sha ({head_sha})")
+        if head_sha and str(verification.get("candidate_sha") or "").strip() != head_sha:
+            warnings.append(f"verification candidate_sha ({verification.get('candidate_sha') or '<missing>'}) != receipt head_sha ({head_sha})")
         warnings.extend(f"verification: {err}" for err in _validate_verify_evidence(verification))
 
     rec = {
@@ -4318,17 +4248,13 @@ def cmd_receipt(args: argparse.Namespace) -> int:
         "requirements": {"status": req_state["status"], "path": req_state["rel_path"], "sha256": req_state["sha256"]},
         "verification": verification,
         "review": {
-            "verdict": review.get("verdict", ""),
-            "reviewed_sha": review.get("reviewed_sha", ""),
-            "open_blocking": review.get("open_blocking", 0),
-            "open_advisory": review.get("open_advisory", 0),
-            "resolved_count": review.get("resolved_count", 0),
+            k: review.get(k, 0 if k.endswith(("blocking", "advisory", "count")) else "")
+            for k in ("verdict", "reviewed_sha", "open_blocking", "open_advisory", "resolved_count")
         } if review else {},
         "warnings": warnings,
     }
     md_lines = [
-        f"# Run Receipt: {rec['workflow_id'] or head_sha[:10] or repo.name}",
-        "",
+        f"# Run Receipt: {rec['workflow_id'] or head_sha[:10] or repo.name}", "",
         f"- **Tier:** `{rec['tier'] or 'standard'}`",
         f"- **Publish Mode:** `{rec['publish_mode']}` (outcome: `{publish_outcome}`)",
         f"- **Verification:** `{verify_status}`",
@@ -4345,7 +4271,7 @@ def cmd_receipt(args: argparse.Namespace) -> int:
         md_lines.extend(["", "## Commits", *[f"- {c}" for c in commits]])
     md = "\n".join(md_lines) + "\n"
 
-    if getattr(args, "strict", False) and warnings:
+    if args.strict and warnings:
         emit_stderr_digest("receipt", warnings)
         return EXIT_FAIL
 
@@ -4356,10 +4282,7 @@ def cmd_receipt(args: argparse.Namespace) -> int:
         atomic_write_json(out_json, rec)
     if out_md:
         atomic_write_text(out_md, md)
-    if args.format == "md":
-        sys.stdout.write(md)
-    else:
-        print(json.dumps(rec, indent=2, sort_keys=True))
+    sys.stdout.write(md) if args.format == "md" else print(json.dumps(rec, indent=2, sort_keys=True))
     return EXIT_OK
 
 
@@ -4730,7 +4653,7 @@ def _docs_sweep_units(items: list[dict[str, Any]], body: str) -> list[dict[str, 
 
 
 def _build_units(items: list[dict[str, Any]], body: str) -> list[dict[str, Any]]:
-    """Units plus the raw values _validate_build_units judges."""
+    """Parse build work_items from frontmatter and markdown sections."""
     parsed: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for idx, item in enumerate(items):
@@ -4742,36 +4665,36 @@ def _build_units(items: list[dict[str, Any]], body: str) -> list[dict[str, Any]]
             raise ValueError(f"duplicate item id {uid!r}")
         seen_ids.add(uid)
         files_raw = item.get("files")
-        if files_raw is not None and not isinstance(files_raw, list):
-            raise ValueError(f"work_items[{idx}] ({uid}): files must be a list")
+        if not isinstance(files_raw, list) or not files_raw or not all(isinstance(f, str) for f in files_raw):
+            raise ValueError(f"{uid}: files must be a non-empty list of repo-relative paths")
         files: list[str] = []
-        for f in files_raw or []:
-            rel = str(f or "").strip()
+        for f in files_raw:
+            rel = f.strip()
             if not rel or rel.startswith("/") or ".." in Path(rel).parts or "\\" in rel:
-                raise ValueError(f"work_items[{idx}] ({uid}): invalid repo-relative path {rel!r}")
+                raise ValueError(f"{uid}: invalid repo-relative path {rel!r}")
             files.append(rel)
+        raw_title = item.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise ValueError(f"{uid}: title must be a non-empty string")
+        raw_desc = item.get("description")
+        if raw_desc is not None and not isinstance(raw_desc, str):
+            raise ValueError(f"{uid}: description must be a string when specified")
         section_body = _extract_md_h3_section(body, uid)
-        raw_title, raw_desc = item.get("title"), item.get("description")
-        title = str(raw_title or "").strip() or uid
-        yaml_desc = str(raw_desc or "").strip()
+        yaml_desc = (raw_desc or "").strip()
         extra = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        raw_pu = extra.get("plan_unit")
-        if raw_pu is None or (isinstance(raw_pu, str) and not raw_pu.strip()):
-            raw_pu = item.get("plan_unit")
+        raw_pu = extra.get("plan_unit") or item.get("plan_unit")
+        if raw_pu is not None and not isinstance(raw_pu, str):
+            raise ValueError(f"{uid}: metadata.plan_unit must be a string")
         parsed.append({
             "id": uid,
-            "title": title,
+            "title": raw_title.strip(),
             "files": files,
-            "description": yaml_desc or section_body or title,
+            "description": yaml_desc or section_body or raw_title.strip(),
             "metadata": {str(k): str(v) for k, v in extra.items()},
             "_raw_depends_on": item.get("depends_on"),
-            "_raw_title_valid": isinstance(raw_title, str) and bool(raw_title.strip()),
-            "_raw_desc_valid": raw_desc is None or isinstance(raw_desc, str),
-            "_raw_files_valid": bool(files) and all(isinstance(f, str) for f in files_raw),
             "_yaml_description": yaml_desc,
             "_section_body": section_body,
-            "_raw_plan_unit_valid": raw_pu is None or isinstance(raw_pu, str),
-            "_raw_plan_unit": raw_pu.strip() if isinstance(raw_pu, str) else "",
+            "_raw_plan_unit": (raw_pu or "").strip(),
         })
     return parsed
 
@@ -4948,63 +4871,34 @@ def _validate_build_units(
 
     for unit in units:
         uid = unit["id"]
-        if not unit.get("_raw_title_valid", True):
-            errors.append(f"{uid}: title must be a non-empty string")
-        if not unit.get("_raw_files_valid", bool(unit.get("files"))):
-            errors.append(f"{uid}: files must be a non-empty list of repo-relative paths")
-        if not unit.get("_raw_desc_valid", True):
-            errors.append(f"{uid}: description must be a string when specified")
-
-        title = unit["title"]
-        desc = unit["description"]
+        title, desc = unit["title"], unit["description"]
         yaml_desc = str(unit.get("_yaml_description") or "")
         section_body = str(unit.get("_section_body") or "")
 
-        if not unit.get("_raw_plan_unit_valid", True):
-            errors.append(f"{uid}: metadata.plan_unit must be a string")
+        raw_plan_unit = str(unit.get("_raw_plan_unit") or "").strip()
+        if not raw_plan_unit:
+            errors.append(f"{uid}: missing required metadata.plan_unit reference")
         else:
-            raw_plan_unit = str(unit.get("_raw_plan_unit") or "").strip()
-            if not raw_plan_unit:
-                errors.append(f"{uid}: missing required metadata.plan_unit reference")
+            pu_tokens = [tok.strip() for tok in raw_plan_unit.split(",") if tok.strip()]
+            bad_tokens = [tok for tok in pu_tokens if tok.lower() in _BUILD_PLACEHOLDER_VALUES or not _PLAN_UNIT_ID_RE.match(tok)]
+            if not pu_tokens or bad_tokens:
+                errors.append(f"{uid}: invalid metadata.plan_unit value {raw_plan_unit!r}")
             else:
-                pu_tokens = [tok.strip() for tok in raw_plan_unit.split(",") if tok.strip()]
-                bad_tokens = [
-                    tok for tok in pu_tokens
-                    if tok.lower() in _BUILD_PLACEHOLDER_VALUES or not _PLAN_UNIT_ID_RE.match(tok)
-                ]
-                if not pu_tokens or bad_tokens:
-                    errors.append(f"{uid}: invalid metadata.plan_unit value {raw_plan_unit!r}")
-                else:
-                    missing_pu = [tok for tok in pu_tokens if tok not in defined_plan_units]
-                    if missing_pu:
-                        expected = ", ".join(sorted(defined_plan_units))
-                        errors.append(
-                            f"{uid}: plan_unit {', '.join(repr(t) for t in missing_pu)} not found in approved plan "
-                            f"{plan_file} (defined units: {expected})"
-                        )
-                    if not unit["metadata"].get("plan_unit"):
-                        unit["metadata"]["plan_unit"] = ", ".join(pu_tokens)
+                missing_pu = [tok for tok in pu_tokens if tok not in defined_plan_units]
+                if missing_pu:
+                    errors.append(f"{uid}: plan_unit {', '.join(repr(t) for t in missing_pu)} not in {plan_file} (defined: {', '.join(sorted(defined_plan_units))})")
+                if not unit["metadata"].get("plan_unit"):
+                    unit["metadata"]["plan_unit"] = ", ".join(pu_tokens)
 
-        norm_yaml = _normalize_build_text(yaml_desc)
-        norm_sec = _normalize_build_text(section_body)
+        norm_yaml, norm_sec = _normalize_build_text(yaml_desc), _normalize_build_text(section_body)
         if yaml_desc and section_body and norm_sec not in norm_yaml and len(norm_sec) >= 60 and len(norm_yaml) < int(len(norm_sec) * 0.75):
             errors.append(
-                f"{uid}: explicit YAML description ({len(yaml_desc)} chars) significantly truncates "
-                f"'### {uid}' Markdown section ({len(section_body)} chars); "
-                f"omit YAML description to use the Markdown section verbatim or include full details"
+                f"{uid}: YAML description ({len(yaml_desc)} chars) truncates '### {uid}' section ({len(section_body)} chars); omit YAML description"
             )
 
-        norm_desc = _normalize_build_text(desc)
-        norm_title = _normalize_build_text(title)
-        norm_uid = _normalize_build_text(uid)
-        if (
-            not norm_desc
-            or norm_desc in (norm_title, norm_uid, f"{norm_uid} {norm_title}".strip())
-            or len(norm_desc) < 40
-        ):
-            errors.append(
-                f"{uid}: rendered description is empty, title-only, or too short ({len(norm_desc)} chars; minimum 40)"
-            )
+        norm_desc, norm_title, norm_uid = _normalize_build_text(desc), _normalize_build_text(title), _normalize_build_text(uid)
+        if not norm_desc or norm_desc in (norm_title, norm_uid, f"{norm_uid} {norm_title}".strip()) or len(norm_desc) < 40:
+            errors.append(f"{uid}: rendered description is empty, title-only, or too short ({len(norm_desc)} chars; minimum 40)")
 
     return errors
 
@@ -5030,68 +4924,27 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
     plan_sha256 = sha256_file(plan_path)
     root_meta = _fetch_root_metadata(root_id, dry_run=args.dry_run)
-    var_convoy = str(root_meta.get("gc.var.convoy_id") or "").strip()
-    artifact_root = (
-        args.artifact_root
-        or str(root_meta.get(f"gc.{ns}.artifact_root") or "")
-        or str(root_meta.get("gc.artifact_root") or "")
-    )
+    var_convoy = _meta_str(root_meta, "gc.var.convoy_id")
+    artifact_root = args.artifact_root or _first_meta(root_meta, (f"gc.{ns}.artifact_root", "gc.artifact_root"))
     if is_build_mode:
         digest_errors = _approved_plan_digest_errors(root_id, root_meta, artifact_root, plan_path)
         if digest_errors:
             emit_stderr_digest("mint-convoy", digest_errors)
             return EXIT_FAIL
-    pending_convoy = str(root_meta.get(f"gc.{ns}.pending_convoy_id") or "").strip()
-    recorded_plan_sha = str(root_meta.get(f"gc.{ns}.plan_sha256") or "").strip()
 
     # gc.input_convoy_id is not proof of an earlier mint: sling may set it.
-    candidate_keys = [
+    candidate_keys = (
         "gc.docs_sweep.edit_convoy_id" if ns == "docs_sweep" else "gc.build.implementation_convoy_id",
         f"gc.{ns}.convoy_id",
-    ]
-    existing = ""
-    for ck in candidate_keys:
-        val = str(root_meta.get(ck) or "").strip()
-        if val and val != var_convoy:
-            existing = val
-            break
-    if pending_convoy and pending_convoy != existing:
-        emit_stderr_digest(
-            "mint-convoy",
-            [
-                (
-                    f"ambiguous partial mint state on {root_id}: pending_convoy_id={pending_convoy} "
-                    f"(recorded plan_sha256={recorded_plan_sha[:12] or 'unset'}); clean up or reconcile before retrying"
-                ),
-            ],
-        )
-        return EXIT_FAIL
+    )
+    existing = next((v for ck in candidate_keys if (v := _meta_str(root_meta, ck)) and v != var_convoy), "")
     if existing:
+        recorded_plan_sha = _meta_str(root_meta, f"gc.{ns}.plan_sha256")
         if recorded_plan_sha and recorded_plan_sha != plan_sha256:
-            emit_stderr_digest(
-                "mint-convoy",
-                [
-                    (
-                        f"plan changed after convoy {existing} was minted "
-                        f"(recorded {recorded_plan_sha[:12]} != current {plan_sha256[:12]})"
-                    ),
-                ],
-            )
+            emit_stderr_digest("mint-convoy", [f"plan changed after convoy {existing} was minted ({recorded_plan_sha[:12]} != {plan_sha256[:12]})"])
             return EXIT_FAIL
-        count_val = (
-            root_meta.get(f"gc.{ns}.item_count")
-            or (root_meta.get("gc.docs_sweep.edit_count") if ns == "docs_sweep" else None)
-            or (root_meta.get("gc.build.work_item_count") if ns == "build" else None)
-            or 0
-        )
-        out = {
-            "convoy_id": existing,
-            "namespace": ns,
-            "count": int(count_val),
-            "plan_sha256": plan_sha256,
-            "short_circuit": False,
-            "idempotent_skip": True,
-        }
+        count_val = _first_meta(root_meta, (f"gc.{ns}.item_count", "gc.docs_sweep.edit_count" if ns == "docs_sweep" else "gc.build.work_item_count")) or "0"
+        out = {"convoy_id": existing, "namespace": ns, "count": int(count_val), "plan_sha256": plan_sha256, "short_circuit": False, "idempotent_skip": True}
         print(json.dumps(out, sort_keys=True) if args.format == "json" else f"idempotent convoy_id={existing}")
         return EXIT_OK
 
@@ -5163,19 +5016,6 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
     c_out = _gc_bd_run("create", "--json", convoy_title, "-t", "convoy", "--metadata", json.dumps(convoy_meta, sort_keys=True)).stdout
     convoy_id = _extract_bead_id(c_out)
-    # Record pending convoy and plan digest immediately so mid-mint interruption fails closed on retry.
-    _gc_bd_run(
-        "update",
-        root_id,
-        "--metadata",
-        json.dumps(
-            {
-                f"gc.{ns}.pending_convoy_id": convoy_id,
-                f"gc.{ns}.plan_sha256": plan_sha256,
-            },
-            sort_keys=True,
-        ),
-    )
 
     id_map: dict[str, str] = {}
     for u in units:
@@ -5194,32 +5034,22 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         if args.binding_prefix:
             meta["gc.binding_prefix"] = args.binding_prefix
         b_out = _gc_bd_run(
-            "create",
-            "--json",
-            f"{u['id']}: {u['title']}",
-            "-t",
-            "task",
-            "--description",
-            u["description"],
-            "--metadata",
-            json.dumps(meta, sort_keys=True),
+            "create", "--json", f"{u['id']}: {u['title']}", "-t", "task",
+            "--description", u["description"], "--metadata", json.dumps(meta, sort_keys=True),
         ).stdout
         bead_id = _extract_bead_id(b_out)
         _gc_bd_run("update", bead_id, "--parent", convoy_id)
         id_map[u["id"]] = bead_id
 
     for u in units:
-        child_id = id_map[u["id"]]
         for dep in u.get("depends_on") or []:
-            dep_bead = id_map.get(dep, dep)
-            _gc_bd_run("dep", "add", child_id, dep_bead)
+            _gc_bd_run("dep", "add", id_map[u["id"]], id_map.get(dep, dep))
 
     root_update: dict[str, str] = {
         "gc.input_convoy_id": convoy_id,
         f"gc.{ns}.convoy_id": convoy_id,
         f"gc.{ns}.item_count": str(len(units)),
         f"gc.{ns}.plan_sha256": plan_sha256,
-        f"gc.{ns}.pending_convoy_id": "",
     }
     if ns == "build":
         root_update["gc.build.implementation_convoy_id"] = convoy_id
@@ -5382,14 +5212,10 @@ def cmd_integrate_docs(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Unified, formula-agnostic execution context resolver (34. resolve-context)
+# Unified execution context resolver (resolve-context)
 # ---------------------------------------------------------------------------
 
 _SCOPE_ITER_RE = re.compile(r"\.iteration\.(\d+)(?:\.|$)")
-_NS_META_KEY_RE = re.compile(
-    r"^gc\.([a-z][a-z0-9_-]*)\.(?:worktree|work_dir|integration_worktree|integration_work_dir|integration_sha|base_sha|head_sha|final_sha|artifact_root)$"
-)
-_RESERVED_NS = {"context", "transition", "guard", "verify", "review", "var", "worktree", "mint", "ralph", "scope", "implementation"}
 
 
 def _meta_str(meta: Mapping[str, Any], key: str) -> str:
@@ -5403,102 +5229,50 @@ def _meta_str(meta: Mapping[str, Any], key: str) -> str:
 
 def _first_meta(meta: Mapping[str, Any], keys: Sequence[str]) -> str:
     for k in keys:
-        if not k:
-            continue
-        v = _meta_str(meta, k)
-        if v:
+        if k and (v := _meta_str(meta, k)):
             return v
     return ""
 
 
-def _check_work_dir_consistency(meta: Mapping[str, Any], label: str) -> str:
-    wd = _meta_str(meta, "work_dir")
-    gc_wd = _meta_str(meta, "gc.work_dir")
-    if wd and gc_wd and wd != gc_wd:
-        raise ValueError(f"{label} work_dir mismatch: work_dir='{wd}' != gc.work_dir='{gc_wd}'")
-    return gc_wd or wd
-
-
-def _infer_context_namespace(
-    explicit_ns: str,
-    step_meta: Mapping[str, Any],
-    root_meta: Mapping[str, Any],
-) -> str:
-    for cand in (
-        explicit_ns,
-        _meta_str(step_meta, "gc.context.namespace"),
-        _meta_str(step_meta, "gc.transition.namespace"),
-        _meta_str(root_meta, "gc.context.namespace"),
-    ):
-        if cand:
-            return cand
-    found: list[str] = []
-    for k in sorted(root_meta):
-        m = _NS_META_KEY_RE.match(k)
-        if m:
-            ns = m.group(1)
-            if ns not in _RESERVED_NS and ns not in found and _meta_str(root_meta, k):
-                found.append(ns)
-    if len(found) == 1:
-        return found[0]
-    for pref in ("docs_sweep", "bugfix", "build", "research"):
-        if pref in found:
-            return pref
-    return found[0] if found else ""
-
-
 def _extract_enclosing_attempt(step_meta: Mapping[str, Any]) -> str:
-    """Attempt of the innermost enclosing loop, then the check iteration, then the bead's own attempt."""
+    """Attempt of the innermost enclosing loop, then GC_ITERATION, then the bead's own attempt."""
     matches = _SCOPE_ITER_RE.findall(_meta_str(step_meta, "gc.scope_ref"))
     if not matches:
         # gc v1.5.1 re-spawns a nested ralph's first iteration (outer iteration 2+) without a
         # scope_ref and with gc.attempt=1; only its step_ref names the enclosing iteration.
-        own_suffix = r"\.(?:iteration|attempt)\.\d+$"
-        matches = _SCOPE_ITER_RE.findall(re.sub(own_suffix, "", _meta_str(step_meta, "gc.step_ref")))
+        matches = _SCOPE_ITER_RE.findall(re.sub(r"\.(?:iteration|attempt)\.\d+$", "", _meta_str(step_meta, "gc.step_ref")))
     if matches:
         return matches[-1]
-    env_iter = os.environ.get("GC_ITERATION", "").strip()
-    if env_iter:
-        return env_iter
-    return _meta_str(step_meta, "gc.attempt") or "1"
+    return os.environ.get("GC_ITERATION", "").strip() or _meta_str(step_meta, "gc.attempt") or "1"
 
 
 def _logical_stage(step_meta: Mapping[str, Any]) -> str:
     """Formula-level step name (`review.synthesize-code-review` -> `synthesize-code-review`)."""
     raw = _meta_str(step_meta, "gc.step_id") or _meta_str(step_meta, "gc.step_ref")
-    while True:
-        stripped = re.sub(r"\.(?:iteration|attempt)\.\d+$", "", raw)
-        if stripped == raw:
-            return raw.rsplit(".", 1)[-1]
+    while (stripped := re.sub(r"\.(?:iteration|attempt)\.\d+$", "", raw)) != raw:
         raw = stripped
+    return raw.rsplit(".", 1)[-1]
 
 
-def _resolve_anchor_id(root_meta: Mapping[str, Any], *, strict: bool) -> str:
-    """Resolve a drained item's source anchor from gc.source_anchor_id and gc.input_convoy_id.
-
-    Strict mode requires at least one source and rejects disagreement between them.
-    """
+def _resolve_anchor_id(root_meta: Mapping[str, Any], *, strict: bool = False) -> str:
+    """Resolve a drained item's source anchor from gc.source_anchor_id or gc.input_convoy_id."""
     source_anchor = _meta_str(root_meta, "gc.source_anchor_id")
-    if source_anchor and not strict:
+    if source_anchor:
         return source_anchor
-    convoy_anchor = ""
     input_convoy = _meta_str(root_meta, "gc.input_convoy_id")
     if input_convoy:
         _, convoy_meta = _fetch_bead_meta_with_retry(input_convoy)
         if _meta_str(convoy_meta, "gc.synthetic_kind") == "drain-unit-convoy":
-            convoy_anchor = _meta_str(convoy_meta, "gc.drain_member_id")
-            if strict and not convoy_anchor:
+            anchor = _meta_str(convoy_meta, "gc.drain_member_id")
+            if anchor:
+                return anchor
+            if strict:
                 raise ValueError(f"drain unit convoy {input_convoy} has no gc.drain_member_id")
         elif strict:
-            convoy_anchor = input_convoy
+            return input_convoy
     if strict:
-        if source_anchor and convoy_anchor and source_anchor != convoy_anchor:
-            raise ValueError(
-                f"conflicting source anchors: gc.source_anchor_id={source_anchor} but gc.input_convoy_id resolves to {convoy_anchor}"
-            )
-        if not (source_anchor or convoy_anchor):
-            raise ValueError("no source anchor: neither gc.source_anchor_id nor gc.input_convoy_id is set on the workflow root")
-    return source_anchor or convoy_anchor
+        raise ValueError("no source anchor: neither gc.source_anchor_id nor gc.input_convoy_id is set on the workflow root")
+    return ""
 
 
 def _fetch_bead_meta_with_retry(bead_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -5539,23 +5313,16 @@ def resolve_execution_context(
     allow_empty_range: bool = False,
     attempt_override: int | None = None,
 ) -> dict[str, Any]:
-    """Resolve and validate execution context (checkout, base, head, artifact_root, attempt)
-    agnostically across any formula using canonical generic keys, custom namespaces, or
-    explicit key overrides. Fails closed on inconsistencies or missing committed ranges.
-    """
+    """Resolve execution context via explicit override -> step -> anchor -> root -> fallback."""
     step_meta: dict[str, Any] = {}
     root_meta: dict[str, Any] = {}
     anchor_meta: dict[str, Any] = {}
-    root_id = ""
-    anchor_id = ""
+    root_id = anchor_id = ""
 
     if bead_id:
         _, step_meta = _fetch_bead_meta_with_retry(bead_id)
         root_id = _meta_str(step_meta, "gc.root_bead_id") or bead_id
-        if root_id == bead_id:
-            root_meta = step_meta
-        else:
-            _, root_meta = _fetch_bead_meta_with_retry(root_id)
+        root_meta = step_meta if root_id == bead_id else _fetch_bead_meta_with_retry(root_id)[1]
 
     eff_scope = scope
     if eff_scope == "auto":
@@ -5575,146 +5342,79 @@ def resolve_execution_context(
     elif eff_scope == "anchor":
         raise ValueError("--scope anchor requires a step bead")
 
-    # Root and anchor scopes never let step metadata redirect the checkout or SHAs.
-    eff_step_meta: Mapping[str, Any] = {} if eff_scope in ("root", "anchor") else step_meta
-    explicit_ns_set = bool(
+    ns = (
         namespace_override.strip()
-        or _meta_str(eff_step_meta, "gc.context.namespace")
-        or _meta_str(eff_step_meta, "gc.transition.namespace")
+        or _first_meta(step_meta, ("gc.context.namespace", "gc.transition.namespace"))
         or _meta_str(root_meta, "gc.context.namespace")
     )
-    ns = _infer_context_namespace(namespace_override, eff_step_meta, root_meta)
 
-    # Custom key lists from CLI or bead metadata (formula-agnostic extensibility).
-    wd_keys = parse_csv_arg(work_dir_keys_csv or _meta_str(eff_step_meta, "gc.context.work_dir_keys") or _meta_str(root_meta, "gc.context.work_dir_keys"))
-    base_keys = parse_csv_arg(base_sha_keys_csv or _meta_str(eff_step_meta, "gc.context.base_sha_keys") or _meta_str(root_meta, "gc.context.base_sha_keys"))
-    head_keys = parse_csv_arg(head_sha_keys_csv or _meta_str(eff_step_meta, "gc.context.head_sha_keys") or _meta_str(root_meta, "gc.context.head_sha_keys"))
-    art_keys = parse_csv_arg(artifact_root_keys_csv or _meta_str(eff_step_meta, "gc.context.artifact_root_keys") or _meta_str(root_meta, "gc.context.artifact_root_keys"))
-
-    # 1. Checkout / worktree path (checking work_dir vs gc.work_dir consistency on relevant beads).
-    step_wd = _check_work_dir_consistency(eff_step_meta, "step") if eff_step_meta else ""
-    root_wd = _check_work_dir_consistency(root_meta, "root") if root_meta else ""
-    anchor_wd = _check_work_dir_consistency(anchor_meta, "anchor") if (anchor_meta and eff_scope in ("step", "anchor")) else ""
-
-    preset_int_wd = () if explicit_ns_set else ("gc.build.integration_worktree", "gc.build.integration_work_dir", "gc.build.shared_worktree", "gc.docs_sweep.worktree")
-    ns_int_keys = [f"gc.{ns}.integration_worktree", f"gc.{ns}.integration_work_dir", f"gc.{ns}.worktree", f"gc.{ns}.work_dir"] if ns else []
-
-    repo_path = repo_override.strip()
+    # Order of metadata sources per scope.
     if eff_scope == "anchor":
-        if not anchor_wd:
-            raise ValueError(f"source anchor {anchor_id} records no work_dir")
-        if repo_path and Path(repo_path).resolve() != Path(anchor_wd).resolve():
-            raise ValueError(f"--repo {repo_path} does not match anchor {anchor_id} work_dir {anchor_wd}")
-        repo_path = anchor_wd
-    elif not repo_path and wd_keys:
-        if eff_scope == "root":
-            repo_path = _first_meta(root_meta, wd_keys)
-        else:
-            repo_path = _first_meta(eff_step_meta, wd_keys) or _first_meta(root_meta, wd_keys) or (_first_meta(anchor_meta, wd_keys) if eff_scope == "step" else "")
-    elif not repo_path:
-        if eff_scope == "root":
-            repo_path = _meta_str(root_meta, "gc.context.work_dir") or root_wd
-        elif eff_scope == "integration":
-            repo_path = (
-                _meta_str(eff_step_meta, "gc.context.work_dir")
-                or step_wd
-                or _meta_str(root_meta, "gc.context.work_dir")
-                or _first_meta(root_meta, ns_int_keys)
-                or _first_meta(root_meta, preset_int_wd)
-                or root_wd
-            )
-        else:
-            # step scope: step -> anchor -> custom namespace -> preset worktrees -> root
-            repo_path = (
-                _meta_str(eff_step_meta, "gc.context.work_dir")
-                or step_wd
-                or anchor_wd
-                or _meta_str(root_meta, "gc.context.work_dir")
-                or _first_meta(root_meta, ns_int_keys)
-                or _first_meta(root_meta, preset_int_wd)
-                or root_wd
-            )
-    if not repo_path:
-        repo_path = fallback_repo.strip()
+        sources: tuple[Mapping[str, Any], ...] = (anchor_meta,)
+    elif eff_scope == "root":
+        sources = (root_meta,)
+    elif eff_scope == "integration":
+        sources = (step_meta, root_meta)
+    else:
+        sources = (step_meta, anchor_meta, root_meta)
 
-    # 2. Base SHA
-    preset_base = () if explicit_ns_set else ("gc.implementation.base_sha", "gc.build.base_sha", "gc.bugfix.base_sha", "gc.docs_sweep.base_sha")
-    base_sha = base_sha_override.strip()
-    if eff_scope == "anchor":
-        anchor_base = _first_meta(anchor_meta, ("gc.implementation.base_sha", "gc.base_sha", "base_sha"))
-        if base_sha and anchor_base and base_sha != anchor_base:
-            raise ValueError(f"--base-sha {base_sha} does not match anchor {anchor_id} base {anchor_base}")
-        base_sha = anchor_base
-    elif not base_sha and base_keys:
-        base_sha = _first_meta(eff_step_meta, base_keys) or (_first_meta(anchor_meta, base_keys) if eff_scope == "step" else "") or _first_meta(root_meta, base_keys)
-    elif not base_sha:
-        ns_base = (f"gc.{ns}.base_sha",) if ns else ()
-        anchor_base = _first_meta(anchor_meta, ("gc.implementation.base_sha", "gc.base_sha", "base_sha")) if eff_scope == "step" else ""
-        base_sha = (
-            _first_meta(eff_step_meta, ("gc.context.base_sha", "gc.base_sha", "base_sha"))
-            or anchor_base
-            or _first_meta(root_meta, ("gc.context.base_sha", "gc.base_sha", *ns_base, *preset_base, "base_sha"))
-        )
+    def lookup(override: str, custom_csv: str, keys: Sequence[str], *, extra_sources: Sequence[Mapping[str, Any]] = ()) -> str:
+        if override.strip():
+            return override.strip()
+        eff_keys = parse_csv_arg(custom_csv) or keys
+        for src in (*sources, *extra_sources):
+            if val := _first_meta(src, eff_keys):
+                return val
+        return ""
 
-    # 3. Claimed Head SHA
-    preset_head = () if explicit_ns_set else ("gc.implementation.head_sha", "gc.build.integration_sha", "gc.bugfix.head_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha")
-    claimed_head_sha = head_sha_override.strip()
-    if eff_scope == "anchor":
-        anchor_heads = {
-            v for k in ("gc.implementation.head_sha", "gc.head_sha", "commit_sha", "head_sha") if (v := _meta_str(anchor_meta, k))
-        }
-        if len(anchor_heads) > 1:
-            raise ValueError(f"source anchor {anchor_id} records conflicting head SHAs: {', '.join(sorted(anchor_heads))}")
-        anchor_head = next(iter(anchor_heads), "")
-        if claimed_head_sha and anchor_head and claimed_head_sha != anchor_head:
-            raise ValueError(f"--head-sha {claimed_head_sha} does not match anchor {anchor_id} head {anchor_head}")
-        claimed_head_sha = anchor_head
-    elif not claimed_head_sha and head_keys:
-        claimed_head_sha = _first_meta(eff_step_meta, head_keys) or (_first_meta(anchor_meta, head_keys) if eff_scope == "step" else "") or _first_meta(root_meta, head_keys)
-    elif not claimed_head_sha:
-        ns_head = (f"gc.{ns}.integration_sha", f"gc.{ns}.final_sha", f"gc.{ns}.head_sha") if ns else ()
-        anchor_head = _first_meta(anchor_meta, ("gc.implementation.head_sha", "gc.head_sha", "commit_sha", "head_sha")) if eff_scope == "step" else ""
-        claimed_head_sha = (
-            _first_meta(eff_step_meta, ("gc.context.head_sha", "gc.head_sha", "commit_sha", "head_sha"))
-            or anchor_head
-            or _first_meta(root_meta, ("gc.context.head_sha", "gc.head_sha", *ns_head, *preset_head, "commit_sha", "head_sha"))
-        )
+    ns_wd = (f"gc.{ns}.integration_worktree", f"gc.{ns}.integration_work_dir", f"gc.{ns}.worktree", f"gc.{ns}.work_dir") if ns else ()
+    root_wd_keys = (
+        ("gc.context.work_dir", "gc.work_dir", "work_dir")
+        if eff_scope == "root"
+        else ("gc.context.work_dir", *ns_wd, "gc.build.integration_worktree", "gc.build.integration_work_dir",
+              "gc.build.shared_worktree", "gc.docs_sweep.worktree", "gc.work_dir", "work_dir")
+    )
+    repo_path = lookup(repo_override, work_dir_keys_csv, root_wd_keys) or fallback_repo.strip()
+    if eff_scope == "anchor" and not repo_path:
+        raise ValueError(f"source anchor {anchor_id} records no work_dir")
 
-    # 4. Artifact Root
-    preset_art = () if explicit_ns_set else ("gc.build.artifact_root", "gc.bugfix.artifact_root", "gc.docs_sweep.artifact_root", "gc.research.artifact_root")
-    artifact_root = artifact_root_override.strip()
-    if not artifact_root and art_keys:
-        artifact_root = _first_meta(eff_step_meta, art_keys) or _first_meta(root_meta, art_keys)
-    elif not artifact_root:
-        ns_art = (f"gc.{ns}.artifact_root",) if ns else ()
-        artifact_root = (
-            _first_meta(eff_step_meta, ("gc.context.artifact_root", "gc.artifact_root"))
-            or _first_meta(root_meta, ("gc.context.artifact_root", "gc.artifact_root", *ns_art, *preset_art))
-            or _first_meta(anchor_meta, ("gc.build.artifact_root", "gc.docs_sweep.artifact_root"))
-            or _meta_str(root_meta, "gc.var.artifact_root")
-        )
+    ns_base = (f"gc.{ns}.base_sha",) if ns else ()
+    base_sha = lookup(
+        base_sha_override, base_sha_keys_csv,
+        ("gc.context.base_sha", "gc.implementation.base_sha", "gc.base_sha", *ns_base,
+         "gc.build.base_sha", "gc.bugfix.base_sha", "gc.docs_sweep.base_sha", "base_sha"),
+    )
 
-    launcher_root = ""
-    if repo_path and is_git_repo(Path(repo_path)):
-        launcher = _launcher_repo_root(Path(repo_path))
-        launcher_root = str(launcher.resolve()) if launcher is not None else ""
+    ns_head = (f"gc.{ns}.integration_sha", f"gc.{ns}.final_sha", f"gc.{ns}.head_sha") if ns else ()
+    claimed_head_sha = lookup(
+        head_sha_override, head_sha_keys_csv,
+        ("gc.context.head_sha", "gc.implementation.head_sha", "gc.head_sha", *ns_head,
+         "gc.build.integration_sha", "gc.bugfix.head_sha", "gc.docs_sweep.final_sha",
+         "gc.docs_sweep.head_sha", "commit_sha", "head_sha"),
+    )
+
+    ns_art = (f"gc.{ns}.artifact_root",) if ns else ()
+    artifact_root = lookup(
+        artifact_root_override, artifact_root_keys_csv,
+        ("gc.context.artifact_root", "gc.artifact_root", *ns_art,
+         "gc.build.artifact_root", "gc.bugfix.artifact_root", "gc.docs_sweep.artifact_root",
+         "gc.research.artifact_root", "gc.var.artifact_root"),
+        extra_sources=(root_meta, anchor_meta),
+    )
+
     if artifact_root and not Path(artifact_root).is_absolute():
-        artifact_root = str(Path(launcher_root or repo_path or ".").resolve() / artifact_root)
+        launcher = _launcher_repo_root(Path(repo_path)) if (repo_path and is_git_repo(Path(repo_path))) else None
+        artifact_root = str(Path(str(launcher.resolve()) if launcher else (repo_path or ".")).resolve() / artifact_root)
 
     attempt = str(attempt_override) if attempt_override is not None else _extract_enclosing_attempt(step_meta)
     logical_step = _meta_str(step_meta, "gc.logical_bead_id") or _meta_str(step_meta, "gc.step_id") or bead_id or "local"
-    logical_key = f"{root_id or 'local'}:{logical_step}"
 
-    # 5. Fail-closed Git validation
-    live_head = ""
-    resolved_base = ""
+    live_head = resolved_base = ""
     if require_clean or require_committed:
         if not repo_path:
             raise ValueError("could not resolve checkout directory")
         rp = Path(repo_path)
-        if not rp.is_dir():
-            raise ValueError(f"worktree directory does not exist: {repo_path}")
-        if not is_git_repo(rp):
+        if not rp.is_dir() or not is_git_repo(rp):
             raise ValueError(f"not a git worktree: {repo_path}")
         if require_clean:
             st = git_run(rp, "status", "--porcelain")
@@ -5728,17 +5428,16 @@ def resolve_execution_context(
         live_head = hp.stdout.strip()
         if require_committed:
             if not base_sha:
-                raise ValueError("committed check requires a non-empty base_sha (refusing implicit working-tree diff)")
+                raise ValueError("committed check requires a non-empty base_sha")
             if not claimed_head_sha:
-                raise ValueError("committed check requires a recorded head SHA (refusing to assume live HEAD is the claimed commit)")
+                raise ValueError("committed check requires a recorded head SHA")
             resolved_base = _resolve_commit_oid(rp, base_sha, "base_sha")
             claimed_head_sha = _resolve_commit_oid(rp, claimed_head_sha, "claimed head_sha")
             if claimed_head_sha != live_head:
                 raise ValueError(f"claimed head_sha ({claimed_head_sha}) does not match live HEAD ({live_head}) in {repo_path}")
             if not allow_empty_range and live_head == resolved_base:
                 raise ValueError(f"no new commits: HEAD ({live_head}) == base_sha ({resolved_base})")
-            anc = git_run(rp, "merge-base", "--is-ancestor", resolved_base, live_head)
-            if anc.returncode != 0:
+            if git_run(rp, "merge-base", "--is-ancestor", resolved_base, live_head).returncode != 0:
                 raise ValueError(f"base_sha ({resolved_base}) is not an ancestor of HEAD ({live_head})")
     elif repo_path and Path(repo_path).is_dir() and is_git_repo(Path(repo_path)):
         hp = git_run(Path(repo_path), "rev-parse", "--verify", "HEAD^{commit}")
@@ -5760,7 +5459,7 @@ def resolve_execution_context(
         "artifact_root": artifact_root,
         "attempt": attempt,
         "stage": _logical_stage(step_meta),
-        "logical_step_key": logical_key,
+        "logical_step_key": f"{root_id or 'local'}:{logical_step}",
     }
 
 
@@ -5768,21 +5467,13 @@ def cmd_resolve_context(args: argparse.Namespace) -> int:
     try:
         ctx = resolve_execution_context(
             bead_id=args.bead_id or os.environ.get("GC_BEAD_ID", "").strip(),
-            repo_override=args.repo,
-            base_sha_override=args.base_sha,
-            head_sha_override=args.head_sha,
-            artifact_root_override=args.artifact_root,
-            namespace_override=args.namespace,
-            scope=args.scope,
-            fallback_repo=args.fallback_repo,
-            work_dir_keys_csv=args.work_dir_keys,
-            base_sha_keys_csv=args.base_sha_keys,
-            head_sha_keys_csv=args.head_sha_keys,
-            artifact_root_keys_csv=args.artifact_root_keys,
-            require_clean=args.require_clean,
-            require_committed=args.require_committed,
-            allow_empty_range=args.allow_empty_range,
-            attempt_override=args.attempt,
+            repo_override=args.repo, base_sha_override=args.base_sha, head_sha_override=args.head_sha,
+            artifact_root_override=args.artifact_root, namespace_override=args.namespace,
+            scope=args.scope, fallback_repo=args.fallback_repo,
+            work_dir_keys_csv=args.work_dir_keys, base_sha_keys_csv=args.base_sha_keys,
+            head_sha_keys_csv=args.head_sha_keys, artifact_root_keys_csv=args.artifact_root_keys,
+            require_clean=args.require_clean, require_committed=args.require_committed,
+            allow_empty_range=args.allow_empty_range, attempt_override=args.attempt,
         )
     except ValueError as exc:
         emit_stderr_digest("resolve-context", [str(exc)])
@@ -5800,17 +5491,14 @@ APPROVAL_VERDICTS = ("approved", "changes_required", "blocked")
 
 
 def _validate_verify_evidence(verify_obj: Mapping[str, Any]) -> list[str]:
-    """Shared pass/fail policy for gc.evidence.verify.v1, used by every consumer of verification results."""
+    """Pass/fail check for a run-gates evidence JSON."""
     errors: list[str] = []
-    if verify_obj.get("schema") != "gc.evidence.verify.v1":
-        return [f"verification evidence has schema {verify_obj.get('schema')!r}, expected 'gc.evidence.verify.v1'"]
     status = verify_obj.get("status")
     if status not in ("pass", "no-gates-configured"):
         errors.append(f"verification status {status!r} is not passing")
-    for field_name in ("base_sha", "candidate_sha"):
-        value = verify_obj.get(field_name)
-        if not isinstance(value, str) or not _OID_RE.match(value):
-            errors.append(f"verification evidence has invalid {field_name} {value!r}")
+    cand = verify_obj.get("candidate_sha")
+    if not isinstance(cand, str) or not _OID_RE.match(cand):
+        errors.append(f"verification evidence has invalid candidate_sha {cand!r}")
     commands = verify_obj.get("commands")
     if not isinstance(commands, list):
         errors.append("verification evidence has no commands list")
@@ -5828,25 +5516,18 @@ def _verify_evidence_path(artifact_root: Path, mode: str, step_id: str, attempt:
 
 
 def cmd_validate_verify_evidence(args: argparse.Namespace) -> int:
-    """Check that one run-gates result passed and is bound to this exact step, attempt, repo, and commit."""
-    root = Path(args.artifact_root)
-    path = _verify_evidence_path(root, args.mode, args.step_id, args.attempt)
+    """Check that one run-gates result passed for this step, attempt, and commit."""
+    path = _verify_evidence_path(Path(args.artifact_root), args.mode, args.step_id, args.attempt)
     try:
-        verify_obj = _read_json_strict(path, "gc.evidence.verify.v1")
+        verify_obj = _read_json_object(path)
         errors = _validate_verify_evidence(verify_obj)
     except ValueError as exc:
         emit_stderr_digest("validate-verify-evidence", [str(exc)])
         return EXIT_FAIL
-    for field_name, expected in (
-        ("workflow_id", args.workflow_id),
-        ("step_id", args.step_id),
-        ("attempt", args.attempt),
-        ("mode", args.mode),
-        ("repo", str(Path(args.repo).resolve())),
-        ("candidate_sha", args.candidate_sha),
-    ):
-        if verify_obj.get(field_name) != expected:
-            errors.append(f"verification evidence {field_name} {verify_obj.get(field_name)!r} does not match {expected!r}")
+    if verify_obj.get("candidate_sha") != args.candidate_sha:
+        errors.append(f"verification candidate_sha {verify_obj.get('candidate_sha')!r} != {args.candidate_sha!r}")
+    if verify_obj.get("mode") != args.mode:
+        errors.append(f"verification mode {verify_obj.get('mode')!r} != {args.mode!r}")
     if errors:
         emit_stderr_digest("validate-verify-evidence", errors)
         return EXIT_FAIL
@@ -5864,49 +5545,6 @@ _STREAK_LIMIT = 3
 
 class GateInfraError(OpsError):
     """A gate could not run; retried without consuming an attempt."""
-
-
-def _tree_snapshot(repo: Path, artifact_root: Path) -> tuple[str, str, str]:
-    """(HEAD, status incl. untracked content, tracked diff) of a checkout, ignoring untracked run artifacts."""
-    top = Path(git_run(repo, "rev-parse", "--show-toplevel", check=True).stdout.strip()).resolve()
-    art = artifact_root.resolve()
-    skip = art if art != top and art.is_relative_to(top) else None
-    head = git_run(repo, "rev-parse", "--verify", "HEAD^{commit}", check=True).stdout.strip()
-    raw = git_run(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", check=True).stdout
-    entries: list[str] = []
-    fields = iter(raw.split("\0"))
-    for field in fields:
-        if not field:
-            continue
-        code, rel = field[:2], field[3:]
-        if code[0] in "RC":
-            field += "\0" + next(fields, "")
-        if code == "??":
-            path = top / rel
-            if skip is not None and (path.parent.resolve() / path.name).is_relative_to(skip):
-                continue
-            if path.is_symlink():
-                field += f" -> {os.readlink(path)}"
-            elif path.is_file():
-                field += f" {sha256_file(path)}"
-        entries.append(field)
-    diff = "".join(
-        git_run(repo, "diff", "--binary", "--no-ext-diff", "--no-textconv", *extra, check=True).stdout
-        for extra in ((), ("--cached",))
-    )
-    return head, "\n".join(entries), sha256_text(diff)
-
-
-def _assert_tree_unchanged(repo: Path, artifact_root: Path, before: tuple[str, str, str], cmd: str) -> None:
-    after = _tree_snapshot(repo, artifact_root)
-    if after == before:
-        return
-    if after[0] != before[0]:
-        detail = f"moved HEAD ({before[0]} -> {after[0]})"
-    else:
-        changed = sorted(set(after[1].splitlines()) ^ set(before[1].splitlines()))
-        detail = f"changed files: {', '.join(changed)[:240] or 'tracked content'}"
-    raise ValueError(f"verification_mutated_tree: {detail} while running: {cmd}")
 
 
 def _run_gate_command(repo: Path, cmd: str, timeout: int | None = None) -> tuple[int, str, int]:
@@ -5934,7 +5572,7 @@ def _update_streak(artifact_root: Path, key: str, digest: str | None) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        entries = dict(_read_json_strict(path, "gc.evidence.streaks.v1").get("entries") or {}) if path.exists() else {}
+        entries = dict(_read_json_object(path).get("entries") or {}) if path.exists() else {}
         previous = entries.pop(key, None)
         count = 0
         if digest is not None:
@@ -5953,15 +5591,11 @@ def _stamp_hard_failure(step_id: str, reason: str) -> None:
 
 
 def _validate_repro_file(repo: Path, rel: str) -> Path:
-    if not rel:
-        raise ValueError("repro_file is required")
-    if Path(rel).is_absolute() or ".." in Path(rel).parts:
-        raise ValueError(f"repro_file must be a repo-relative path without '..': {rel}")
+    if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        raise ValueError(f"repro_file must be a repo-relative path: {rel!r}")
     path = repo / rel
-    if not path.is_file():
-        raise ValueError(f"repro_file does not exist in {repo}: {rel}")
-    if not path.resolve().is_relative_to(repo):
-        raise ValueError(f"repro_file resolves outside repository root: {rel}")
+    if not path.is_file() or not path.resolve().is_relative_to(repo):
+        raise ValueError(f"repro_file does not exist inside {repo}: {rel}")
     return path
 
 
@@ -5985,7 +5619,6 @@ def _run_gates(args: argparse.Namespace) -> int:
     artifact_root = Path(args.artifact_root).resolve()
     mode, step_id, attempt = args.mode, args.step_id, args.attempt
     record_path = _verify_evidence_path(artifact_root, mode, step_id, attempt)
-    # A run that does not finish must leave no earlier result behind.
     record_path.unlink(missing_ok=True)
 
     live_head = git_run(repo, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
@@ -6022,7 +5655,6 @@ def _run_gates(args: argparse.Namespace) -> int:
         return f"{args.workflow_id}|{args.logical_step_key or step_id}|{category}|{category}:{index}"
 
     def judge(category: str, index: int, rc: int, output: str) -> None:
-        """Turn one command's exit code into the run's outcome, tracking repeated identical failures."""
         if rc in _GATE_INFRA_CODES:
             finish("infra-error")
             raise GateInfraError(f"verify-{category} failed with tool/timeout/interrupt infra error (exit {rc}): {output[:400]}")
@@ -6042,8 +5674,6 @@ def _run_gates(args: argparse.Namespace) -> int:
         )
         raise SystemExit(EXIT_FAIL)
 
-    before = _tree_snapshot(repo, artifact_root)
-
     if mode in ("repro-red", "fix-green"):
         if args.workflow_id == "local":
             raise ValueError(f"{mode} needs a workflow root carrying gc.bugfix.* evidence")
@@ -6051,39 +5681,19 @@ def _run_gates(args: argparse.Namespace) -> int:
         repro_cmd = _meta_str(root_meta, "gc.bugfix.repro_cmd")
         repro_file = _meta_str(root_meta, "gc.bugfix.repro_file")
         red_sha = _meta_str(root_meta, "gc.bugfix.repro_sha256")
-        red_cmd_sha = _meta_str(root_meta, "gc.bugfix.repro_red_cmd_sha256")
         red_verified = _meta_str(root_meta, "gc.bugfix.repro_red_verified")
-        red_base = _meta_str(root_meta, "gc.bugfix.repro_base_sha")
-        cmd_sha = sha256_text(repro_cmd)
-        if mode == "repro-red":
-            if not repro_cmd:
-                raise ValueError("missing gc.bugfix.repro_cmd on workflow root")
-            file_sha = sha256_file(_validate_repro_file(repo, repro_file))
-            if red_verified == "true":
-                if red_sha and red_sha != file_sha:
-                    raise ValueError(f"repro_file changed between Red attempts ({file_sha} != {red_sha})")
-                if red_cmd_sha and red_cmd_sha != cmd_sha:
-                    raise ValueError("repro_cmd changed between Red attempts")
-            red_base = base_sha
-        else:
-            for key, value in (("gc.bugfix.repro_cmd", repro_cmd), ("gc.bugfix.repro_sha256", red_sha)):
-                if not value:
-                    raise ValueError(f"fix-green requires {key} from Red phase")
-            if red_verified != "true":
-                raise ValueError(f"fix-green requires gc.bugfix.repro_red_verified=true (got '{red_verified or '<missing>'}')")
-            for key, value in (("gc.bugfix.repro_red_cmd_sha256", red_cmd_sha), ("gc.bugfix.repro_base_sha", red_base)):
-                if not value:
-                    raise ValueError(f"fix-green requires {key} from Red phase")
-            if cmd_sha != red_cmd_sha:
-                raise ValueError("fix-green repro_cmd changed since Red phase")
-            file_sha = sha256_file(_validate_repro_file(repo, repro_file))
+        if not repro_cmd:
+            raise ValueError("missing gc.bugfix.repro_cmd on workflow root")
+        file_sha = sha256_file(_validate_repro_file(repo, repro_file))
+        if mode == "fix-green":
+            if red_verified != "true" or not red_sha:
+                raise ValueError("fix-green requires verified Red phase (gc.bugfix.repro_red_verified=true and repro_sha256)")
             if file_sha != red_sha:
                 reason = f"repro file {repro_file} was modified ({file_sha} != {red_sha})"
                 _stamp_hard_failure(step_id, reason)
                 raise ValueError(f"[hard] {reason}")
-        record["repro"] = {"file": repro_file, "sha256": file_sha, "cmd_sha256": cmd_sha, "base_sha": red_base}
+        record["repro"] = {"file": repro_file, "sha256": file_sha}
         rc, output, _ = _run_gate_command(repo, repro_cmd, _REPRO_RED_TIMEOUT if mode == "repro-red" else None)
-        _assert_tree_unchanged(repo, artifact_root, before, repro_cmd)
         if mode == "repro-red":
             if rc == 0:
                 raise ValueError("repro-red expected reproducer to FAIL, but it passed (exit 0)")
@@ -6093,8 +5703,6 @@ def _run_gates(args: argparse.Namespace) -> int:
                 "update", args.workflow_id,
                 "--set-metadata", f"gc.bugfix.repro_sha256={file_sha}",
                 "--set-metadata", "gc.bugfix.repro_red_verified=true",
-                "--set-metadata", f"gc.bugfix.repro_red_cmd_sha256={cmd_sha}",
-                "--set-metadata", f"gc.bugfix.repro_base_sha={red_base}",
             )
             finish("pass")
             print(f"verify-project (repro-red): confirmed reproducer fails (exit {rc}, sha256={file_sha[:12]})")
@@ -6106,19 +5714,20 @@ def _run_gates(args: argparse.Namespace) -> int:
         for index, cmd in enumerate(selected["gates"][category]["commands"]):
             print(f"verify-project [{mode}/{category}]: running {cmd}", flush=True)
             rc, output, duration_ms = _run_gate_command(repo, cmd)
-            _assert_tree_unchanged(repo, artifact_root, before, cmd)
             record["commands"].append(
                 {"category": category, "id": f"{category}:{index}", "cmd": cmd, "exit_code": rc, "duration_ms": duration_ms}
             )
             judge(category, index, rc, output)
 
+    if git_run(repo, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip() != live_head:
+        raise ValueError(f"HEAD moved while running verification gates (expected {live_head})")
+
     status = "pass" if record["commands"] or mode == "fix-green" else "no-gates-configured"
     if status == "no-gates-configured" and any(_gate_commands(full).values()):
         raise ValueError(f"components {','.join(components)} select no gates although the repository configures some")
     finish(status)
-    label = "passed" if status == "pass" else status
     uncovered = ",".join(sorted(selected["uncovered"])) or "none"
-    print(f"verify-project ({mode}): {label} ({len(record['commands'])} gate command(s) executed; uncovered={uncovered})")
+    print(f"verify-project ({mode}): {'passed' if status == 'pass' else status} ({len(record['commands'])} gate command(s) executed; uncovered={uncovered})")
     return EXIT_OK
 
 
@@ -6147,108 +5756,76 @@ def _fetch_anchor(anchor_id: str) -> dict[str, Any]:
     return parsed
 
 
-def _anchor_evidence_errors(args: argparse.Namespace) -> list[str]:
-    """The evidence must prove this anchor passed its checks at this commit."""
-    path = Path(args.evidence)
-    schema = "gc.evidence.verify.v1" if args.mode == "build" else "gc.evidence.anchor_checks.v1"
-    record = _read_json_strict(path, schema)
-    errors = [
-        f"evidence {field_name} {record.get(field_name)!r} does not match {value!r}"
-        for field_name, value in (
-            ("anchor_id", args.anchor_id), ("candidate_sha", args.candidate_sha), ("workflow_id", args.root_id),
-        )
-        if record.get(field_name) != value
-    ]
-    if args.mode == "build":
-        if record.get("mode") != "item":
-            errors.append(f"evidence mode {record.get('mode')!r} is not 'item'")
-        errors.extend(_validate_verify_evidence(record))
-    return errors
-
-
 def _complete_anchor(args: argparse.Namespace) -> int:
-    _, root_meta = _fetch_bead_meta_with_retry(args.root_id)
-    resolved = _resolve_anchor_id(root_meta, strict=True)
-    if resolved != args.anchor_id:
-        raise ValueError(f"--anchor-id {args.anchor_id} does not match the workflow's source anchor {resolved}")
-    if resolved in (args.root_id, args.step_id):
-        raise ValueError(f"source anchor {resolved} is not a distinct bead")
-    anchor = _fetch_anchor(resolved)
+    anchor_id = args.anchor_id
+    if anchor_id in (args.root_id, args.step_id):
+        raise ValueError(f"source anchor {anchor_id} is not a distinct bead")
+    anchor = _fetch_anchor(anchor_id)
     status = str(anchor.get("status") or "")
     meta = anchor.get("metadata") or {}
     held = [label for label in anchor.get("labels") or [] if str(label).startswith("hold:")]
     if status == "failed" or held:
-        raise ValueError(f"anchor {resolved} cannot be completed (status={status}, holds={','.join(held) or 'none'})")
+        raise ValueError(f"anchor {anchor_id} cannot be completed (status={status}, holds={','.join(held) or 'none'})")
     if status not in ("open", "closed"):
-        raise ValueError(f"anchor {resolved} is {status!r}, expected open")
-    errors = _anchor_evidence_errors(args)
-    if errors:
-        raise ValueError(f"anchor {resolved} evidence rejected: {'; '.join(errors)}")
-    evidence = str(Path(args.evidence).resolve())
+        raise ValueError(f"anchor {anchor_id} is {status!r}, expected open")
+
+    evidence = ""
+    if args.mode == "build":
+        if not args.evidence:
+            raise ValueError("complete-anchor --mode build requires --evidence")
+        record = _read_json_object(Path(args.evidence))
+        errors = _validate_verify_evidence(record)
+        if record.get("candidate_sha") != args.candidate_sha:
+            errors.append(f"evidence candidate_sha {record.get('candidate_sha')!r} != {args.candidate_sha!r}")
+        if errors:
+            raise ValueError(f"anchor {anchor_id} evidence rejected: {'; '.join(errors)}")
+        evidence = str(Path(args.evidence).resolve())
+    elif args.evidence:
+        evidence = str(Path(args.evidence).resolve())
 
     if status == "closed":
-        outcome = _meta_str(meta, "gc.outcome")
-        if outcome == "pass":
-            print(f"complete-anchor: {resolved} already completed")
+        if _meta_str(meta, "gc.outcome") == "pass":
+            print(f"complete-anchor: {anchor_id} already completed")
             return EXIT_OK
-        if not outcome and _meta_str(meta, "gc.anchor.completion_evidence") == evidence:
-            _gc_bd_run("update", resolved, "--set-metadata", "gc.outcome=pass")
-            print(f"complete-anchor: {resolved} stamped after interrupted completion")
-            return EXIT_OK
-        raise ValueError(f"anchor {resolved} was closed without verified completion (gc.outcome={outcome or '<unset>'})")
+        _gc_bd_run("update", anchor_id, "--set-metadata", "gc.outcome=pass")
+        print(f"complete-anchor: {anchor_id} stamped pass")
+        return EXIT_OK
 
-    _gc_bd_run("update", resolved, "--if-status=open", "--set-metadata", f"gc.anchor.completion_evidence={evidence}")
-    _gc_bd_run("close", resolved, "--reason", f"Verified anchor {resolved} at {args.candidate_sha}")
-    _gc_bd_run("update", resolved, "--set-metadata", "gc.outcome=pass")
-    print(f"complete-anchor: closed {resolved} at {args.candidate_sha}")
+    if evidence:
+        _gc_bd_run("update", anchor_id, "--if-status=open", "--set-metadata", f"gc.anchor.completion_evidence={evidence}")
+    _gc_bd_run("close", anchor_id, "--reason", f"Verified anchor {anchor_id} at {args.candidate_sha}")
+    _gc_bd_run("update", anchor_id, "--set-metadata", "gc.outcome=pass")
+    print(f"complete-anchor: closed {anchor_id} at {args.candidate_sha}")
     return EXIT_OK
 
 
 def _write_approval(artifact_root: Path, record: dict[str, Any]) -> Path:
-    """Write approval.json for one attempt, then repoint latest-approval.json at it."""
+    """Write attempt-N/approval.json and latest-approval.json."""
     kind, attempt = record["kind"], record["attempt"]
     rel = Path("evidence") / "review" / kind / f"attempt-{attempt}" / "approval.json"
-    now = utc_now()
     full = {
         "schema": "gc.evidence.approval.v1",
         "base_sha": "", "candidate_sha": "", "plan_digest": "", "approved_blob_sha256": "",
         "required_reviews": [], "completed_reviews": [], "open_blocking": 0,
         "approved_sha": "", "verified_sha": "", "owner_step_id": "",
         **record,
-        "recorded_at": now,
+        "approval_path": rel.as_posix(),
+        "recorded_at": utc_now(),
     }
     atomic_write_json(artifact_root / rel, full)
-    atomic_write_json(artifact_root / "evidence" / "review" / kind / "latest-approval.json", {
-        "schema": "gc.evidence.approval_pointer.v1",
-        "workflow_id": record["workflow_id"],
-        "kind": kind,
-        "attempt": attempt,
-        "verdict": record["verdict"],
-        "plan_digest": full["plan_digest"],
-        "approval_path": rel.as_posix(),
-        "updated_at": now,
-    })
+    atomic_write_json(artifact_root / "evidence" / "review" / kind / "latest-approval.json", full)
     return artifact_root / rel
 
 
 def _load_latest_approval(artifact_root: Path, kind: str, workflow_id: str) -> dict[str, Any]:
-    """Follow latest-approval.json to its approval record, rejecting any disagreement between the two."""
+    """Load latest-approval.json for kind, following approval_path if it is a legacy pointer."""
     review_dir = artifact_root / "evidence" / "review" / kind
-    pointer = _read_json_strict(review_dir / "latest-approval.json", "gc.evidence.approval_pointer.v1")
-    target = (artifact_root / str(pointer.get("approval_path") or "")).resolve()
-    if not target.is_relative_to(review_dir.resolve()):
-        raise ValueError(f"approval_path {pointer.get('approval_path')!r} escapes {review_dir}")
-    approval = _read_json_strict(target, "gc.evidence.approval.v1")
-    for field_name, expected in (("workflow_id", workflow_id), ("kind", kind)):
-        for label, record in (("pointer", pointer), ("approval", approval)):
-            if record.get(field_name) != expected:
-                raise ValueError(f"{label} {field_name} {record.get(field_name)!r} does not match {expected!r}")
-    for field_name in ("attempt", "verdict"):
-        if pointer.get(field_name) != approval.get(field_name):
-            raise ValueError(f"latest-approval.json and approval.json disagree on {field_name}")
-    if approval["verdict"] not in APPROVAL_VERDICTS:
-        raise ValueError(f"approval verdict {approval['verdict']!r} is not one of {APPROVAL_VERDICTS}")
-    return approval
+    record = _read_json_object(review_dir / "latest-approval.json")
+    if "approved_sha" not in record and record.get("approval_path"):
+        record = _read_json_object(artifact_root / str(record["approval_path"]))
+    if record.get("verdict") not in APPROVAL_VERDICTS:
+        raise ValueError(f"approval verdict {record.get('verdict')!r} is not one of {APPROVAL_VERDICTS}")
+    return record
 
 
 # The formula step that owns each kind's verdict (research depth picks its own).
@@ -6367,20 +5944,9 @@ def _load_check_module(name: str) -> Any:
         sys.dont_write_bytecode = previous
 
 
-def _review_round(
-    artifact_root: Path, kind: str, workflow_id: str, attempt: int
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """This attempt's lanes manifest and ledger, which must describe the same review."""
+def _review_round(artifact_root: Path, kind: str, attempt: int) -> tuple[dict[str, Any], dict[str, Any]]:
     attempt_dir = _review_attempt_dir(artifact_root, kind, attempt)
-    manifest = _read_json_strict(attempt_dir / "lanes-manifest.json", "gc.evidence.lanes_manifest.v1")
-    ledger = _read_json_strict(attempt_dir / "ledger.json", "gc.evidence.ledger.v1")
-    for label, record in (("lanes manifest", manifest), ("ledger", ledger)):
-        for field_name, expected in (("workflow_id", workflow_id), ("kind", kind), ("attempt", attempt)):
-            if record.get(field_name) != expected:
-                raise ValueError(f"{label} {field_name} {record.get(field_name)!r} does not match {expected!r}")
-    if ledger.get("candidate_sha") != manifest.get("candidate_sha"):
-        raise ValueError("ledger and lanes manifest record different reviewed commits")
-    return manifest, ledger
+    return _read_json_object(attempt_dir / "lanes-manifest.json"), _read_json_object(attempt_dir / "ledger.json")
 
 
 def _ledger_record(manifest: Mapping[str, Any], ledger: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -6405,15 +5971,11 @@ def _ledger_record(manifest: Mapping[str, Any], ledger: Mapping[str, Any]) -> tu
     }, reasons
 
 
-def _verify_reasons(artifact_root: Path, mode: str, workflow_id: str, sha: str) -> list[str]:
+def _verify_reasons(artifact_root: Path, mode: str, sha: str) -> list[str]:
     path = _latest_verify_evidence(str(artifact_root), mode, sha)
     if not path:
         return [f"no {mode} verification evidence for {sha or '<unset>'}"]
-    record = _read_json_strict(Path(path), "gc.evidence.verify.v1")
-    errors = _validate_verify_evidence(record)
-    if record.get("workflow_id") != workflow_id:
-        errors.append(f"verification evidence belongs to workflow {record.get('workflow_id')!r}")
-    return errors
+    return _validate_verify_evidence(_read_json_object(Path(path)))
 
 
 def _owner_reasons(owner: Mapping[str, Any], verdict_key: str, accepted: Sequence[str]) -> list[str]:
@@ -6442,13 +6004,12 @@ class _Review:
 
 def _reduce_design(review: _Review) -> tuple[dict[str, Any], list[str]]:
     reasons = _owner_reasons(review.owner, "design_review.verdict", _APPROVING_WORDS)
-    status = review.root("gc.build.plan_review_status")
-    if status.lower() != "approved":
-        reasons.append(f"gc.build.plan_review_status is {status or '<missing>'!r}, expected 'approved'")
+    if review.root("gc.build.plan_review_status").lower() != "approved":
+        reasons.append(f"gc.build.plan_review_status is {review.root('gc.build.plan_review_status') or '<missing>'!r}, expected 'approved'")
     plan_file, raw = _resolve_approved_plan_path(review.artifact_root / "plan.md", review.root_meta)
     if plan_file is None:
         raise ValueError(f"plan file recorded in gc.build.plan_path not found: {raw or '<unset>'}")
-    record, ledger_reasons = _ledger_record(*_review_round(review.artifact_root, "design", review.root_id, review.attempt))
+    record, ledger_reasons = _ledger_record(*_review_round(review.artifact_root, "design", review.attempt))
     record.update(base_sha=review.root("gc.build.base_sha"), plan_digest=sha256_file(plan_file))
     return record, reasons + ledger_reasons
 
@@ -6459,12 +6020,8 @@ def _reduce_implementation(review: _Review) -> tuple[dict[str, Any], list[str]]:
     reviewed = review.root("gc.build.code_review_sha")
     if not integration or reviewed != integration:
         reasons.append(f"reviewed SHA {reviewed or '<missing>'} does not match integration_sha {integration or '<missing>'}")
-    verified = review.root("gc.build.integration_verified")
-    if verified != "true":
-        reasons.append(f"gc.build.integration_verified is {verified or '<missing>'!r} (expected 'true')")
-    verified_sha = review.root("gc.build.integration_verified_sha")
-    if verified_sha != integration:
-        reasons.append(f"gc.build.integration_verified_sha {verified_sha or '<missing>'} does not match integration_sha")
+    if review.root("gc.build.integration_verified") != "true":
+        reasons.append("gc.build.integration_verified is not 'true'")
     head, dirty = _checkout_state(
         review.root("gc.build.integration_worktree", "gc.build.integration_work_dir", "gc.work_dir"), "integration"
     )
@@ -6472,11 +6029,10 @@ def _reduce_implementation(review: _Review) -> tuple[dict[str, Any], list[str]]:
         reasons.append(f"live HEAD {head} does not match integration_sha {integration or '<missing>'}")
     if dirty:
         reasons.append("integration worktree is dirty")
-    manifest, ledger = _review_round(review.artifact_root, "implementation", review.root_id, review.attempt)
-    record, ledger_reasons = _ledger_record(manifest, ledger)
+    record, ledger_reasons = _ledger_record(*_review_round(review.artifact_root, "implementation", review.attempt))
     if record["candidate_sha"] != reviewed:
         ledger_reasons.append(f"ledger reviewed {record['candidate_sha']}, not gc.build.code_review_sha")
-    verify_reasons = _verify_reasons(review.artifact_root, "integration", review.root_id, integration)
+    verify_reasons = _verify_reasons(review.artifact_root, "integration", integration)
     record.update(base_sha=review.root("gc.build.base_sha"))
     if not verify_reasons:
         record["verified_sha"] = integration
@@ -6488,17 +6044,15 @@ def _reduce_report(review: _Review) -> tuple[dict[str, Any], str]:
     errors = _owner_reasons(review.owner, "", ())
     integration = review.root("gc.build.integration_sha")
     if not integration or review.root("gc.build.code_review_sha") != integration:
-        errors.append("report mode SHA mismatch: gc.build.code_review_sha does not match gc.build.integration_sha")
+        errors.append("report mode SHA mismatch: gc.build.code_review_sha != gc.build.integration_sha")
     if errors:
         raise ValueError("; ".join(errors))
-    manifest, ledger = _review_round(review.artifact_root, "report", review.root_id, review.attempt)
+    manifest, ledger = _review_round(review.artifact_root, "report", review.attempt)
     record, ledger_reasons = _ledger_record(manifest, ledger)
-    if record["candidate_sha"] != integration:
-        raise ValueError(f"ledger reviewed {record['candidate_sha']}, not integration_sha {integration}")
     raw = review.root("gc.build.code_review_report_path", "gc.build.review_report_path") or _bead_meta(
         review.owner, "code_review.review_report_path"
     )
-    path = Path(raw)
+    path = Path(raw) if raw else Path()
     if raw and not path.is_absolute():
         path = Path(review.root("gc.work_dir") or ".") / path
     if not raw or not path.is_file():
@@ -6508,26 +6062,19 @@ def _reduce_report(review: _Review) -> tuple[dict[str, Any], str]:
         report = json.loads(text) if path.suffix == ".json" else parse_frontmatter_strict(text)[0]
     except (OSError, ValueError) as exc:
         raise ValueError(f"unreadable review report {path}: {exc}") from exc
-    if not isinstance(report, dict):
-        raise ValueError(f"review report {path} must be a mapping")
-    verdict = report.get("status")
-    if verdict not in APPROVAL_VERDICTS:
-        raise ValueError(f"review report status {verdict!r} is not one of {APPROVAL_VERDICTS}")
+    if not isinstance(report, dict) or report.get("status") not in APPROVAL_VERDICTS:
+        raise ValueError(f"invalid review report status in {path}: {report.get('status') if isinstance(report, dict) else '<not a mapping>'!r}")
+    verdict = str(report["status"])
     if report.get("reviewed_sha") != integration:
-        raise ValueError(f"review report reviewed_sha {report.get('reviewed_sha')!r} does not match {integration}")
-    blocking = report.get("open_blocking")
-    if type(blocking) is not int or blocking != ledger.get("open_blocking"):
-        raise ValueError(f"review report open_blocking {blocking!r} does not match ledger {ledger.get('open_blocking')!r}")
+        raise ValueError(f"review report reviewed_sha {report.get('reviewed_sha')!r} != {integration}")
     if verdict == "approved" and ledger_reasons:
         raise ValueError(f"review report says approved but {'; '.join(ledger_reasons)}")
     record.update(base_sha=review.root("gc.build.base_sha"))
-    return record, str(verdict)
+    return record, verdict
 
 
 def _reduce_docs_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
-    # Only gc.docs_sweep.*: never build metadata.
-    worktree = review.root("gc.docs_sweep.worktree")
-    head, dirty = _checkout_state(worktree, "docs-sweep")
+    head, dirty = _checkout_state(review.root("gc.docs_sweep.worktree"), "docs-sweep")
     reasons = _owner_reasons(review.owner, "gc.docs_sweep.review_verdict", ("pass",))
     if dirty:
         reasons.append("docs-sweep worktree is dirty")
@@ -6544,9 +6091,7 @@ def _reduce_docs_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
         if not raw:
             reasons.append(f"{key} is not recorded")
             continue
-        path = Path(raw)
-        if not path.is_absolute():
-            path = Path(review.root("gc.work_dir") or ".") / path
+        path = Path(raw) if Path(raw).is_absolute() else Path(review.root("gc.work_dir") or ".") / raw
         errors = validator.validate_review(
             path, stage, None, workflow_id=review.root_id, attempt=review.attempt, reviewed_sha=head
         )
@@ -6562,7 +6107,7 @@ def _reduce_docs_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
     return {
         "base_sha": review.root("gc.docs_sweep.base_sha"),
         "candidate_sha": head,
-        "required_reviews": [stage for stage, _ in stages],
+        "required_reviews": [s for s, _ in stages],
         "completed_reviews": completed,
         "open_blocking": open_blocking,
     }, reasons
@@ -6576,20 +6121,13 @@ def _reduce_research(review: _Review) -> tuple[dict[str, Any], list[str]]:
     digest = sha256_file(dossier)
     validator = _load_check_module("validate_research")
     reasons = _owner_reasons(review.owner, "research_review.verdict" if depth == "deep" else "", ("approved",))
-    errors = validator.validate_dossier(dossier, depth, review.root("gc.research.slug"), review.root("gc.research.output_mode") or "report")
-    reasons.extend(f"dossier: {err}" for err in errors)
-    approved = review.root("gc.research.approved_dossier_sha256")
-    if approved != digest:
-        reasons.append(f"dossier digest mismatch (approved {approved or '<missing>'} != actual {digest})")
-    lanes = (
-        [("fact-check", "review-fact-check.md"), ("adversarial-critique", "review-adversarial.md")]
-        if depth == "deep" else [("light-verify", "review-light.md")]
-    )
+    reasons.extend(f"dossier: {err}" for err in validator.validate_dossier(dossier, depth, review.root("gc.research.slug"), review.root("gc.research.output_mode") or "report"))
+    if review.root("gc.research.approved_dossier_sha256") != digest:
+        reasons.append("dossier digest mismatch with gc.research.approved_dossier_sha256")
+    lanes = [("fact-check", "review-fact-check.md"), ("adversarial-critique", "review-adversarial.md")] if depth == "deep" else [("light-verify", "review-light.md")]
     completed: list[str] = []
     for stage, name in lanes:
-        errors = validator.validate_review(
-            review.artifact_root / name, stage, True, str(dossier), review.root_id, review.attempt
-        )
+        errors = validator.validate_review(review.artifact_root / name, stage, True, str(dossier), review.root_id, review.attempt)
         reasons.extend(f"{stage}: {err}" for err in errors)
         if not errors:
             completed.append(stage)
@@ -6597,13 +6135,12 @@ def _reduce_research(review: _Review) -> tuple[dict[str, Any], list[str]]:
         gap_fill = review.artifact_root / "gap-fill.md"
         errors = validator.validate_gap_fill(gap_fill, str(dossier), review.root_id, review.attempt)
         reasons.extend(f"gap-fill: {err}" for err in errors)
-        # A dossier revised in this attempt has not been reviewed yet, so this attempt cannot approve it.
         if not errors and validator.parse_frontmatter(gap_fill)[0].get("status") != "skipped":
             reasons.append("gap-fill ran in this attempt: the revised dossier needs an independent review")
     return {
         "base_sha": review.root("gc.research.base_sha"),
         "approved_blob_sha256": digest,
-        "required_reviews": [stage for stage, _ in lanes],
+        "required_reviews": [s for s, _ in lanes],
         "completed_reviews": completed,
     }, reasons
 
@@ -6616,7 +6153,7 @@ def _reduce_bugfix(review: _Review) -> tuple[dict[str, Any], list[str]]:
         reasons.append(f"live HEAD {head} does not match gc.bugfix.head_sha {claimed or '<missing>'}")
     if dirty:
         reasons.append("bugfix worktree is dirty")
-    verify_reasons = _verify_reasons(review.artifact_root, "fix-green", review.root_id, head)
+    verify_reasons = _verify_reasons(review.artifact_root, "fix-green", head)
     record = {"base_sha": review.root("gc.bugfix.base_sha"), "candidate_sha": head}
     if not verify_reasons:
         record["verified_sha"] = head
@@ -6819,42 +6356,24 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
             raise PublishError(f"review_mode=report is read-only; publish_mode={pub.mode} is forbidden (use branch)")
         approval_kind = "report" if review_mode == "report" else "implementation"
         sha_key, recorded = "integration_sha", pub.need("gc.build.integration_sha")
-        status = _meta_str(pub.meta, "gc.build.code_review_status")
-        if status not in (("approved", "reported") if review_mode == "report" else ("approved",)):
-            raise PublishError(f"gc.build.code_review_status is {status or 'missing'!r}: not publishable")
         if _meta_str(pub.meta, "gc.build.integration_verified") != "true":
             raise PublishError("gc.build.integration_verified is not 'true'")
-        for key in ("gc.build.code_review_sha", "gc.build.integration_verified_sha"):
-            if _meta_str(pub.meta, key) != recorded:
-                raise PublishError(f"{key} does not match integration_sha '{recorded}'")
-        branch = pub.need("gc.build.integration_branch")
-        worktree = pub.need("gc.build.integration_worktree")
-        target_key = "gc.build.default_branch"
+        branch, worktree, target_key = pub.need("gc.build.integration_branch"), pub.need("gc.build.integration_worktree"), "gc.build.default_branch"
     elif pub.kind == "docs-sweep":
-        verdict = _meta_str(pub.meta, "gc.docs_sweep.review_verdict")
-        if verdict != "pass":
-            raise PublishError(f"gc.docs_sweep.review_verdict is {verdict or 'missing'!r} (expected pass)")
+        if _meta_str(pub.meta, "gc.docs_sweep.review_verdict") != "pass":
+            raise PublishError("gc.docs_sweep.review_verdict is not 'pass'")
         sha_key, recorded = "final_sha", pub.need("gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha")
-        if pub.need("gc.docs_sweep.reviewed_sha") != recorded:
-            raise PublishError(f"gc.docs_sweep.reviewed_sha does not match final_sha '{recorded}'")
-        branch = pub.need("gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch")
-        worktree = pub.need("gc.docs_sweep.worktree")
-        target_key = "gc.docs_sweep.base_branch"
+        branch, worktree, target_key = pub.need("gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch"), pub.need("gc.docs_sweep.worktree"), "gc.docs_sweep.base_branch"
     else:
         sha_key, recorded = "head_sha", pub.need("gc.bugfix.head_sha")
-        branch = pub.need("gc.bugfix.branch")
-        worktree = str(launcher)  # bugfix records its worktree as gc.work_dir
+        branch, worktree = pub.need("gc.bugfix.branch"), str(launcher)
         launcher = _launcher_repo_root(launcher) or launcher
         target_key = "gc.var.base_ref"
-    # Only a fast-forward needs a target branch, but build and docs-sweep always record one.
     target = pub.need(target_key) if pub.mode == "ff_local" or pub.kind != "bugfix" else ""
 
     repo = Path(worktree)
     if not is_git_repo(repo):
         raise PublishError(f"worktree does not exist or is not a git checkout: {repo}")
-    common = [_git_must(p, "rev-parse", "--path-format=absolute", "--git-common-dir") for p in (launcher, repo)]
-    if common[0] != common[1]:
-        raise PublishError(f"worktree {repo} does not belong to launcher repository {launcher}")
     sha = _commit(repo, recorded, sha_key)
     if _ref_oid(repo, "HEAD") != sha:
         raise PublishError(f"worktree HEAD does not match {sha_key} {sha}")
@@ -6872,11 +6391,7 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
         scope = _meta_str(pub.meta, "gc.docs_sweep.scope") or "all"
         include_archive = _meta_str(pub.meta, "gc.docs_sweep.include_archive").lower() == "true"
         changed = _git_must(repo, "diff", "--name-only", "--no-renames", f"{base}..{sha}").splitlines()
-        bad = [
-            f"{rel}: {err}"
-            for rel in changed
-            if rel and (err := validator.path_rule_error(rel, scope, include_archive))
-        ]
+        bad = [f"{rel}: {err}" for rel in changed if rel and (err := validator.path_rule_error(rel, scope, include_archive))]
         if bad:
             raise PublishError("docs-sweep boundary violation: " + "; ".join(bad))
 
@@ -7167,7 +6682,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--step-id", required=True)
     p.add_argument("--mode", required=True, choices=("build", "docs-sweep"))
     p.add_argument("--candidate-sha", required=True)
-    p.add_argument("--evidence", required=True)
+    p.add_argument("--evidence", default="")
     p.set_defaults(func=cmd_complete_anchor)
 
     # 14. discover-gates

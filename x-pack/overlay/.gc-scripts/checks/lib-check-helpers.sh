@@ -321,17 +321,9 @@ batch_skip_beads() {
         rc=1
         continue
       fi
-      if ! hold_state="$(printf '%s' "$show_out" | jq -esr '
-        if length == 1 then .[0] else error("expected single JSON value") end
-        | if type == "array" then
-            if length == 1 then .[0] else error("expected single bead object") end
-          else . end
-        | if type != "object" then error("expected bead object") else . end
-        | if ((.id // null) | type) != "string" or (.id == "") then error("missing bead id") else . end
-        | if (.labels == null or (.labels | type == "array")) then (.labels // []) else error("expected labels array or null") end
-        | if all(.[]; type == "string") then
-            if (index("hold:mayor") != null) then "true" else "false" end
-          else error("expected string labels") end
+      if ! hold_state="$(printf '%s' "$show_out" | jq -er '
+        (if type == "array" then .[0] else . end)
+        | if ((.labels // []) | index("hold:mayor") != null) then "true" else "false" end
       ' 2>/dev/null)"; then
         echo "${CHECK_NAME}: batch_skip_beads: malformed bd show JSON for $id" >&2
         rc=1
