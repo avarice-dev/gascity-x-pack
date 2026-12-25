@@ -2180,19 +2180,36 @@ def discover_gates_for_repo(repo: Path, components: list[str] | None = None) -> 
         cat: {"status": "UNCOVERED", "commands": [], "sources": []}
         for cat in GATE_CATEGORIES
     }
+    locked: set[str] = set()
     notes: list[str] = []
 
-    # Priority 1: .gc-verify.toml overrides
+    def add_if_unlocked(cat: str, cmd: str, source: str) -> None:
+        if cat not in locked:
+            _add_gate(gates, cat, cmd, source)
+
+    def lock_covered() -> None:
+        for cat in GATE_CATEGORIES:
+            if gates[cat]["status"] == "covered":
+                locked.add(cat)
+
+    # Priority 1: .gc-verify.toml overrides (locks category even if explicitly empty [])
     vcfg = load_verify_config(repo)
     if vcfg:
+        gates_tbl = vcfg.get("gates") if isinstance(vcfg.get("gates"), dict) else {}
         for cat in GATE_CATEGORIES:
-            val = vcfg.get(cat) or (vcfg.get("gates", {}).get(cat) if isinstance(vcfg.get("gates"), dict) else None)
+            if cat in vcfg:
+                val = vcfg[cat]
+            elif cat in gates_tbl:
+                val = gates_tbl[cat]
+            else:
+                continue
             if isinstance(val, str) and val.strip():
                 _add_gate(gates, cat, val.strip(), ".gc-verify.toml")
             elif isinstance(val, list):
                 for item in val:
                     if isinstance(item, str) and item.strip():
                         _add_gate(gates, cat, item.strip(), ".gc-verify.toml")
+            locked.add(cat)
 
     # Priority 2: REQUIREMENTS.md verify commands
     req_state = resolve_requirements_state(repo)
@@ -2208,53 +2225,96 @@ def discover_gates_for_repo(repo: Path, components: list[str] | None = None) -> 
                         continue
                     verify = cfg.get("verify")
                     if isinstance(verify, str) and verify.strip():
-                        _add_gate(gates, "test", verify.strip(), f"{req_state['rel_path']}:{name}")
+                        add_if_unlocked("test", verify.strip(), f"{req_state['rel_path']}:{name}")
                     elif isinstance(verify, list):
                         for cmd in verify:
                             if isinstance(cmd, str) and cmd.strip():
-                                _add_gate(gates, "test", cmd.strip(), f"{req_state['rel_path']}:{name}")
+                                add_if_unlocked("test", cmd.strip(), f"{req_state['rel_path']}:{name}")
                     elif isinstance(verify, dict):
                         for cat in GATE_CATEGORIES:
                             cv = verify.get(cat)
                             if isinstance(cv, str) and cv.strip():
-                                _add_gate(gates, cat, cv.strip(), f"{req_state['rel_path']}:{name}")
+                                add_if_unlocked(cat, cv.strip(), f"{req_state['rel_path']}:{name}")
                             elif isinstance(cv, list):
                                 for cmd in cv:
                                     if isinstance(cmd, str) and cmd.strip():
-                                        _add_gate(gates, cat, cmd.strip(), f"{req_state['rel_path']}:{name}")
+                                        add_if_unlocked(cat, cmd.strip(), f"{req_state['rel_path']}:{name}")
         except (OSError, YamlError):
             pass
+    lock_covered()
 
-    # Priority 3: Build manifests & task runners
+    # Priority 3: AGENTS.md / CLAUDE.md / README.md
+    for doc_name in ("AGENTS.md", "CLAUDE.md", "README.md"):
+        doc_path = repo / doc_name
+        if doc_path.is_file():
+            doc_txt = doc_path.read_text(encoding="utf-8", errors="ignore")
+            if "clang-format" in doc_txt and gates["format"]["status"] == "UNCOVERED":
+                add_if_unlocked("format", "clang-format --dry-run --Werror", doc_name)
+            if "clang-tidy" in doc_txt and gates["lint"]["status"] == "UNCOVERED":
+                add_if_unlocked("lint", "clang-tidy", doc_name)
+    lock_covered()
+
+    # Priority 4a: Task runners (Makefile / Justfile) take precedence over raw language-manifest defaults
+    if (repo / "Makefile").is_file():
+        mk = (repo / "Makefile").read_text(encoding="utf-8", errors="ignore")
+        for cat, targets in (
+            ("format", ("fmt-check", "fmt")),
+            ("lint", ("lint",)),
+            ("typecheck", ("typecheck",)),
+            ("test", ("test",)),
+            ("coverage", ("coverage",)),
+        ):
+            for target in targets:
+                if re.search(rf"(?m)^{re.escape(target)}\s*:", mk):
+                    add_if_unlocked(cat, f"make {target}", f"Makefile:{target}")
+                    break
+
+    if (repo / "Justfile").is_file() or (repo / "justfile").is_file():
+        jf = repo / ("Justfile" if (repo / "Justfile").is_file() else "justfile")
+        jt = jf.read_text(encoding="utf-8", errors="ignore")
+        for cat, targets in (
+            ("format", ("fmt-check", "fmt")),
+            ("lint", ("lint",)),
+            ("typecheck", ("typecheck",)),
+            ("test", ("test",)),
+            ("coverage", ("coverage",)),
+        ):
+            for target in targets:
+                if re.search(rf"(?m)^{re.escape(target)}(?:\s|:)", jt):
+                    add_if_unlocked(cat, f"just {target}", f"{jf.name}:{target}")
+                    break
+    lock_covered()
+
+    # Priority 4b: Language & build manifests
     if (repo / "pyproject.toml").is_file():
         py_text = (repo / "pyproject.toml").read_text(encoding="utf-8", errors="ignore")
         use_uv = (repo / "uv.lock").is_file() or "[tool.uv]" in py_text
         py_run = "uv run " if use_uv else "python3 -m "
         if "ruff" in py_text:
-            _add_gate(gates, "format", f"{py_run}ruff format --check .", "pyproject.toml")
-            _add_gate(gates, "lint", f"{py_run}ruff check .", "pyproject.toml")
+            add_if_unlocked("format", f"{py_run}ruff format --check .", "pyproject.toml")
+            add_if_unlocked("lint", f"{py_run}ruff check .", "pyproject.toml")
         if "mypy" in py_text:
-            _add_gate(gates, "typecheck", f"{py_run}mypy .", "pyproject.toml")
+            add_if_unlocked("typecheck", f"{py_run}mypy .", "pyproject.toml")
         elif "pyright" in py_text:
-            _add_gate(gates, "typecheck", f"{py_run}pyright", "pyproject.toml")
+            add_if_unlocked("typecheck", f"{py_run}pyright", "pyproject.toml")
         if "pytest" in py_text or (repo / "tests").is_dir():
             if "pytest" in py_text:
-                _add_gate(gates, "test", f"{py_run}pytest", "pyproject.toml")
+                add_if_unlocked("test", f"{py_run}pytest", "pyproject.toml")
                 if "pytest-cov" in py_text or "[tool.coverage" in py_text:
-                    _add_gate(gates, "coverage", f"{py_run}pytest --cov", "pyproject.toml")
+                    add_if_unlocked("coverage", f"{py_run}pytest --cov", "pyproject.toml")
             elif (repo / "tests" / "run.py").is_file():
-                _add_gate(gates, "test", f"{py_run}python tests/run.py" if use_uv else "python3 tests/run.py", "tests/run.py")
+                add_if_unlocked("test", f"{py_run}python tests/run.py" if use_uv else "python3 tests/run.py", "tests/run.py")
 
     if (repo / "Cargo.toml").is_file():
-        _add_gate(gates, "format", "cargo fmt --check", "Cargo.toml")
-        _add_gate(gates, "lint", "cargo clippy --all-targets -- -D warnings", "Cargo.toml")
-        _add_gate(gates, "test", "cargo test", "Cargo.toml")
+        add_if_unlocked("format", "cargo fmt --check", "Cargo.toml")
+        add_if_unlocked("lint", "cargo clippy --all-targets -- -D warnings", "Cargo.toml")
+        add_if_unlocked("test", "cargo test", "Cargo.toml")
 
     if (repo / "go.mod").is_file():
-        _add_gate(gates, "format", "gofmt -l .", "go.mod")
-        _add_gate(gates, "lint", "go vet ./...", "go.mod")
-        _add_gate(gates, "test", "go test ./...", "go.mod")
-        _add_gate(gates, "coverage", "go test -cover ./...", "go.mod")
+        add_if_unlocked("format", "gofmt -l .", "go.mod")
+        add_if_unlocked("lint", "go vet ./...", "go.mod")
+        add_if_unlocked("test", "go test ./...", "go.mod")
+        add_if_unlocked("coverage", "go test -cover ./...", "go.mod")
 
     if (repo / "package.json").is_file():
         try:
@@ -2271,52 +2331,31 @@ def discover_gates_for_repo(repo: Path, components: list[str] | None = None) -> 
             ):
                 for k in keys:
                     if k in scripts:
-                        _add_gate(gates, cat, f"{run_p} {k}", f"package.json:{k}")
+                        add_if_unlocked(cat, f"{run_p} {k}", f"package.json:{k}")
         except json.JSONDecodeError:
             notes.append("package.json could not be parsed")
 
     if (repo / "BUCK").is_file() or (repo / ".buckroot").is_file():
         notes.append("Buck2 manifest detected (BUCK/.buckroot)")
         if (repo / "tests").is_dir() or (repo / "BUCK").is_file():
-            _add_gate(gates, "test", "buck2 test //...", "BUCK")
+            add_if_unlocked("test", "buck2 test //...", "BUCK")
 
     if (repo / "BUILD").is_file() or (repo / "BUILD.bazel").is_file():
-        _add_gate(gates, "test", "bazel test //...", "BUILD")
-
-    if (repo / "Makefile").is_file():
-        mk = (repo / "Makefile").read_text(encoding="utf-8", errors="ignore")
-        for cat, target in (("format", "fmt"), ("lint", "lint"), ("typecheck", "typecheck"), ("test", "test"), ("coverage", "coverage")):
-            if re.search(rf"(?m)^{re.escape(target)}\s*:", mk):
-                _add_gate(gates, cat, f"make {target}", f"Makefile:{target}")
-
-    if (repo / "Justfile").is_file() or (repo / "justfile").is_file():
-        jf = repo / ("Justfile" if (repo / "Justfile").is_file() else "justfile")
-        jt = jf.read_text(encoding="utf-8", errors="ignore")
-        for cat, target in (("format", "fmt"), ("lint", "lint"), ("typecheck", "typecheck"), ("test", "test"), ("coverage", "coverage")):
-            if re.search(rf"(?m)^{re.escape(target)}(?:\s|:)", jt):
-                _add_gate(gates, cat, f"just {target}", f"{jf.name}:{target}")
+        add_if_unlocked("test", "bazel test //...", "BUILD")
 
     if (repo / "CMakeLists.txt").is_file():
-        _add_gate(gates, "test", "ctest --output-on-failure", "CMakeLists.txt")
+        add_if_unlocked("test", "ctest --output-on-failure", "CMakeLists.txt")
 
     if (repo / "meson.build").is_file():
-        _add_gate(gates, "test", "meson test", "meson.build")
+        add_if_unlocked("test", "meson test", "meson.build")
 
     if (repo / "build.zig").is_file():
-        _add_gate(gates, "test", "zig build test", "build.zig")
+        add_if_unlocked("test", "zig build test", "build.zig")
+    lock_covered()
 
-    # Priority 4: Linter / CI configs (note uncovered gaps if configs exist)
+    # Priority 5: Linter / CI configs (only fills still-uncovered, unlocked categories)
     if (repo / ".pre-commit-config.yaml").is_file():
-        _add_gate(gates, "lint", "pre-commit run --all-files", ".pre-commit-config.yaml")
-
-    for doc_name in ("AGENTS.md", "CLAUDE.md", "README.md"):
-        doc_path = repo / doc_name
-        if doc_path.is_file():
-            doc_txt = doc_path.read_text(encoding="utf-8", errors="ignore")
-            if "clang-format" in doc_txt and gates["format"]["status"] == "UNCOVERED":
-                _add_gate(gates, "format", "clang-format --dry-run --Werror", doc_name)
-            if "clang-tidy" in doc_txt and gates["lint"]["status"] == "UNCOVERED":
-                _add_gate(gates, "lint", "clang-tidy", doc_name)
+        add_if_unlocked("lint", "pre-commit run --all-files", ".pre-commit-config.yaml")
 
     uncovered = [cat for cat in GATE_CATEGORIES if gates[cat]["status"] == "UNCOVERED"]
     return {
