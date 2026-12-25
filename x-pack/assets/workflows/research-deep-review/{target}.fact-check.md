@@ -8,7 +8,7 @@ Deep research review lane: fact-check claims, citations, and internal consistenc
    ```bash
    DOSSIER_SHA=$(sha256sum "$ARTIFACT_ROOT/dossier.md" | awk '{print $1}')
    ```
-6. Write `"$ARTIFACT_ROOT/review-fact-check.md"` conforming strictly to `research.review.v1`. `workflow_id` is the workflow root ID and `attempt` is the integer from `python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt` (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"`); the step check rejects any other value.
+6. Write `"$ARTIFACT_ROOT/review-fact-check.md"` conforming strictly to `research.review.v1`. `workflow_id` is the workflow root ID and `attempt` is the integer from `python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt` (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"`); the step check rejects any other value. **Severity rule:** any confirmed factual discrepancy, broken citation, or unsupported claim MUST be listed in `blocking_gaps` or `unverified_claims` with `status: gaps_found` — never set `status: approved` while noting a known factual error in prose.
    ```yaml
    ---
    schema: research.review.v1

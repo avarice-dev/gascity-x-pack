@@ -11,7 +11,7 @@ Synthesize the 3 Compound Engineering plan-review JSON lanes (`coherence.json`, 
    python3 "$S/gc_ops.py" findings-mechanics "${BIND[@]}" &&
    python3 "$S/gc_ops.py" review-ledger "${BIND[@]}" "${PRIOR[@]}" --max-attempts 4 --output "$ITER_DIR/ledger.json"
    ```
-3. Deduplicate overlaps, reject violations of active `REQUIREMENTS.md` (`blocking`), suppress critiques contradicting Rank 1, and enforce `P0 >= 50` / `P1 >= 75` blocking gates. Write synthesized report to `gc.build.plan_review_report_path` (`<iter_dir>/report.md`).
+3. Deduplicate overlaps, reject violations of active `REQUIREMENTS.md` (`blocking`), suppress critiques contradicting Rank 1, and enforce `P0 >= 50` / `P1 >= 75` blocking gates — never downgrade a confirmed requirement gap, contradiction, or factual mismatch to advisory/P2 just to pass the review. Write synthesized report to `gc.build.plan_review_report_path` (`<iter_dir>/report.md`).
 4. Close with `gc.outcome=pass`, `design_review.review_verdict=approve|iterate`, and `design_review.review_report_path=<report path>`. Do not set `design_review.verdict`; `apply-plan-findings` owns the final loop verdict consumed by `.gc-scripts/checks/review-approved.sh`.
 
 Do not invoke provider-native subagents.
