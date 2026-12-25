@@ -8,6 +8,6 @@ Review the integrated `simplify-sweep` diff for **testing** (verification streng
    REVIEWED_SHA="$(git -C "$SWEEP_WT" rev-parse HEAD)" &&
    REVIEW_DIR="$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$ATTEMPT" && mkdir -p "$REVIEW_DIR"
    ```
-4. Inspect `git -C "$SWEEP_WT" diff "${BASE_SHA}..${REVIEWED_SHA}"` and run relevant project tests in `$SWEEP_WT`. Flag any weakened tests, failing checks, or unverified subtle behavioral equivalence as `P0`/`P1` (`confidence >= 75`, `autofix_class: "manual"`, `owner: "downstream-resolver"`).
-5. Write `$REVIEW_DIR/testing.json` with keys `reviewer: "testing"`, `review_key: "testing"`, `reviewed_sha: "$REVIEWED_SHA"`, `findings: [...]`, `residual_risks: []`, `testing_gaps: []`.
+4. Inspect `git -C "$SWEEP_WT" diff "${BASE_SHA}..${REVIEWED_SHA}"` and run relevant project tests in `$SWEEP_WT`. Flag any weakened tests, failing checks, or unverified subtle behavioral equivalence as `P0`/`P1` (`confidence >= 75`, `autofix_class: "manual"`, `owner: "downstream-resolver"`). (`lanes-manifest.json` is written later by `synthesize-review`.)
+5. Write `$REVIEW_DIR/testing.json` with keys `reviewer: "testing"`, `review_key: "testing"`, `workflow_id: "$ROOT_ID"`, `attempt: $ATTEMPT`, `reviewed_sha: "$REVIEWED_SHA"`, `findings: [...]`, `residual_risks: []`, `testing_gaps: []`.
 6. Close via `"$S/finish-work" --outcome pass "Testing review written"`.

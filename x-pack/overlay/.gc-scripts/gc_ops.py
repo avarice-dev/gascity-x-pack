@@ -2974,7 +2974,8 @@ def _live_session_dirs() -> list[str]:
 
 def _destination_refs(root: Mapping[str, Any]) -> list[str]:
     """Refs that hold this workflow's published result."""
-    mode = _meta_str(root, "gc.var.publish_mode") or "ff_local"
+    default_mode = "branch" if _meta_str(root, "gc.simplify_sweep.base_sha") else "ff_local"
+    mode = _meta_str(root, "gc.var.publish_mode") or default_mode
     base = _first_meta(root, ("gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.simplify_sweep.base_branch", "gc.research.base_branch"))
     branch = _first_meta(root, ("gc.build.integration_branch", "gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch", "gc.simplify_sweep.branch"))
     refs = [f"refs/heads/{base}", f"refs/remotes/origin/{base}"] if base else []
@@ -3098,10 +3099,11 @@ def _publish_outcome(root: Mapping[str, Any]) -> str:
 def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launcher: Path) -> int:
     art = Path(args.artifact_root)
     art = art if art.is_absolute() else launcher / art
+    default_mode = "branch" if _meta_str(root, "gc.simplify_sweep.base_sha") else "ff_local"
     argv = [
         "receipt", "--repo", str(launcher), "--artifact-root", str(art), "--workflow-id", args.root_id,
         "--tier", args.tier or _meta_str(root, "gc.var.tier") or "standard",
-        "--publish-mode", _meta_str(root, "gc.var.publish_mode") or "ff_local",
+        "--publish-mode", _meta_str(root, "gc.var.publish_mode") or default_mode,
         "--publish-outcome", _publish_outcome(root),
         "--base-sha", _first_meta(root, (
             "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "gc.bugfix.base_sha", "gc.research.base_sha")),
@@ -3122,6 +3124,8 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
             raise OpsError(f"unreadable {review / 'latest-approval.json'}: {exc}") from exc
         if attempt and (review / f"attempt-{attempt}" / "ledger.json").is_file():
             argv += ["--ledger", str(review / f"attempt-{attempt}" / "ledger.json")]
+            if kind == "simplify-sweep":
+                argv += ["--verify-status", "not-applicable"]
             found_review = True
             break
     if not found_review:
@@ -3129,7 +3133,10 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
             approval = art / "evidence" / "review" / kind / "latest-approval.json"
             if approval.is_file():
                 argv += ["--ledger", str(approval), "--verify-status", "not-applicable"]
+                found_review = True
                 break
+    if not found_review and _meta_str(root, "gc.simplify_sweep.no_changes").lower() == "true":
+        argv += ["--verify-status", "not-applicable"]
     parsed = build_parser().parse_args(argv)
     with contextlib.redirect_stdout(io.StringIO()):
         return int(parsed.func(parsed))
@@ -3613,6 +3620,9 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
                 return EXIT_FAIL
         items = _plan_items(fm, list_key)
         if mode == "simplify-sweep":
+            sweep_mode = _first_meta(root_meta, ("gc.simplify_sweep.mode", "gc.var.mode")) or str(fm.get("mode") or "")
+            if sweep_mode == "audit" and items:
+                raise ValueError("simplify-sweep mode=audit forbids executable items (items must be [])")
             raw_max = _first_meta(root_meta, ("gc.simplify_sweep.max_items", "gc.var.max_items")) or "5"
             if not raw_max.isdigit() or int(raw_max) < 1:
                 raise ValueError(f"invalid max_items {raw_max!r} (expected positive integer)")
@@ -3633,6 +3643,10 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
                 empty_meta["gc.docs_sweep.edit_count"] = "0"
             elif ns == "simplify_sweep":
                 empty_meta["gc.simplify_sweep.no_changes"] = "true"
+                empty_meta["gc.simplify_sweep.publish_status"] = "noop"
+                base_sha = _meta_str(root_meta, "gc.simplify_sweep.base_sha")
+                if base_sha:
+                    empty_meta["gc.simplify_sweep.final_sha"] = base_sha
             empty_args: list[str] = []
             for k, v in sorted(empty_meta.items()):
                 empty_args.extend(["--set-metadata", f"{k}={v}"])

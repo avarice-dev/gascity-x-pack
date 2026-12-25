@@ -211,8 +211,8 @@ case "$ACTION" in
       mapfile -t SKIP_IDS < <(printf '%s\n' "$GMOL_JSON" | jq -r --arg self "$GC_BEAD_ID" --arg root "$ROOT_ID" '
         .[] | select(.id != $self and .id != $root and (.metadata["gc.root_bead_id"] // $root) == $root
           and (.status // "") != "closed" and (.metadata["gc.scope_role"] // "") != "teardown")
-        | select((.metadata["gc.step_ref"] // "") | sub("^(docs-sweep|simplify-sweep)\\."; "")
-            | test("^(apply-(edits|items)|integrate-(edits|items)|finalize(\\.iteration\\.[0-9]+)?|review-loop(\\.iteration\\.[0-9]+\\.(fact-check|loss-and-style-check|correctness-review|maintainability-review|testing-review|synthesize-review|fix-findings|resolve-findings)(\\.iteration\\.[0-9]+)?)?)$"))
+        | select((.metadata["gc.step_ref"] // .metadata["gc.step_id"] // "") | sub("^(docs-sweep|simplify-sweep)\\."; "")
+            | test("^(apply-(edits|items)|integrate-(edits|items)|finalize(\\.iteration\\.[0-9]+)?|review-loop(\\.iteration\\.[0-9]+(\\.(fact-check|loss-and-style-check|correctness-review|maintainability-review|testing-review|synthesize-review|fix-findings|resolve-findings)(\\.iteration\\.[0-9]+)?)?)?)$"))
         | .id')
       [ "${#SKIP_IDS[@]}" -eq 0 ] || batch_skip_beads "Short-circuited by mint-convoy (count=0, mode=$MINT_MODE)" "${SKIP_IDS[@]}"
       echo "transition (mint-convoy): short-circuited (count=0, skipped=${#SKIP_IDS[@]})"

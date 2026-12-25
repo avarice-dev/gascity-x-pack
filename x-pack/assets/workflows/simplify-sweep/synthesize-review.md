@@ -8,13 +8,14 @@ Synthesize `correctness`, `maintainability`, and `testing` review lane outputs u
    REVIEWED_SHA="$(git -C "$SWEEP_WT" rev-parse HEAD)" &&
    REVIEW_DIR="$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$ATTEMPT" && mkdir -p "$REVIEW_DIR"
    ```
-4. Write `$REVIEW_DIR/lanes-manifest.json` with `{"required_lanes":["correctness","maintainability","testing"],"optional_lanes":[],"skipped_lanes":[],"kind":"simplify-sweep"}`.
-5. Inspect `correctness.json`, `maintainability.json`, and `testing.json` in `$REVIEW_DIR`. Verify cited `file:line` in `$SWEEP_WT` and filter verified false positives, but **NEVER downgrade confirmed behavioral regressions, broken invariants, or test failures to advisory**.
-6. Run `review-ledger` for cross-attempt tracking (add `--prior-ledger "$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$((ATTEMPT-1))/ledger.json"` when `ATTEMPT > 1`):
+4. Write `$REVIEW_DIR/lanes-manifest.json` with `{"required_lanes":["correctness","maintainability","testing"],"optional_lanes":[],"skipped_lanes":[],"kind":"simplify-sweep","workflow_id":"$ROOT_ID","attempt":$ATTEMPT,"candidate_sha":"$REVIEWED_SHA"}`.
+5. Inspect `correctness.json`, `maintainability.json`, and `testing.json` in `$REVIEW_DIR`. Verify cited `file:line` in `$SWEEP_WT`; **NEVER downgrade confirmed behavioral regressions, broken invariants, or test failures to advisory**.
+6. Run `findings-mechanics` and `review-ledger` for schema + cross-attempt tracking:
    ```bash
-   python3 "$S/gc_ops.py" review-ledger --input-dir "$REVIEW_DIR" --manifest "$REVIEW_DIR/lanes-manifest.json" \
-     --workflow-id "$ROOT_ID" --attempt "$ATTEMPT" --reviewed-sha "$REVIEWED_SHA" \
-     --mode code --max-attempts 3 --output "$REVIEW_DIR/ledger.json"
+   BIND=(--input-dir "$REVIEW_DIR" --manifest "$REVIEW_DIR/lanes-manifest.json" --workflow-id "$ROOT_ID" --attempt "$ATTEMPT" --reviewed-sha "$REVIEWED_SHA" --mode code)
+   PRIOR=(); [ "$ATTEMPT" -gt 1 ] && PRIOR=(--prior-ledger "$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$((ATTEMPT-1))/ledger.json")
+   python3 "$S/gc_ops.py" findings-mechanics "${BIND[@]}" &&
+   python3 "$S/gc_ops.py" review-ledger "${BIND[@]}" "${PRIOR[@]}" --max-attempts 3 --output "$REVIEW_DIR/ledger.json"
    ```
 7. Set `VERDICT=pass` if `ledger.json` has `verdict == "approved"` and `open_blocking == 0`, else `needs-fixes`. Record on workflow root:
    ```bash

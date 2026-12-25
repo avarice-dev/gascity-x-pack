@@ -211,9 +211,9 @@ class TestPackContracts(unittest.TestCase):
 
     def test_metadata_keys_consistency(self) -> None:
         files = _iter_pack_text_files()
-        key_re = re.compile(r"\bgc\.(docs_sweep|build|research)\.[a-z0-9_]+")
+        key_re = re.compile(r"\bgc\.(docs_sweep|simplify_sweep|build|research)\.[a-z0-9_]+")
         read_re = re.compile(
-            r"""(?:metadata_value\s+\S+\s+|first_meta\s+\S+\s+[^\n]*|workflow-meta["']?\s+get\s+)["']?(gc\.(?:docs_sweep|build|research)\.[a-z0-9_]+)"""
+            r"""(?:metadata_value\s+\S+\s+|first_meta\s+\S+\s+[^\n]*|workflow-meta["']?\s+get\s+)["']?(gc\.(?:docs_sweep|simplify_sweep|build|research)\.[a-z0-9_]+)"""
         )
 
         occurrences: dict[str, set[str]] = {}

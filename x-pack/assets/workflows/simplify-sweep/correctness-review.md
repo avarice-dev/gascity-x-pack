@@ -8,6 +8,6 @@ Review the integrated `simplify-sweep` diff for **correctness** (behavioral regr
    REVIEWED_SHA="$(git -C "$SWEEP_WT" rev-parse HEAD)" &&
    REVIEW_DIR="$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$ATTEMPT" && mkdir -p "$REVIEW_DIR"
    ```
-4. Inspect `git -C "$SWEEP_WT" diff "${BASE_SHA}..${REVIEWED_SHA}"` and affected callers/invariants in `$SWEEP_WT`. Flag any observable behavior regression, lost edge case, precedence change, or broken invariant as `P0`/`P1` (`confidence >= 75`, `autofix_class: "manual"`, `owner: "downstream-resolver"`).
-5. Write `$REVIEW_DIR/correctness.json` with keys `reviewer: "correctness"`, `review_key: "correctness"`, `reviewed_sha: "$REVIEWED_SHA"`, `findings: [...]`, `residual_risks: []`, `testing_gaps: []`.
+4. Inspect `git -C "$SWEEP_WT" diff "${BASE_SHA}..${REVIEWED_SHA}"` and affected callers/invariants in `$SWEEP_WT`. Flag any observable behavior regression, lost edge case, precedence change, or broken invariant as `P0`/`P1` (`confidence >= 75`, `autofix_class: "manual"`, `owner: "downstream-resolver"`). (`lanes-manifest.json` is written later by `synthesize-review`.)
+5. Write `$REVIEW_DIR/correctness.json` with keys `reviewer: "correctness"`, `review_key: "correctness"`, `workflow_id: "$ROOT_ID"`, `attempt: $ATTEMPT`, `reviewed_sha: "$REVIEWED_SHA"`, `findings: [...]`, `residual_risks: []`, `testing_gaps: []`.
 6. Close via `"$S/finish-work" --outcome pass "Correctness review written"`.
