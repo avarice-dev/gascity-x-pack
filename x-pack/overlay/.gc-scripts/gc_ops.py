@@ -4217,7 +4217,7 @@ def cmd_receipt(args: argparse.Namespace) -> int:
     if not review:
         warnings.append("missing review ledger")
     else:
-        rev_sha = str(review.get("reviewed_sha") or "").strip()
+        rev_sha = str(review.get("reviewed_sha") or review.get("approved_sha") or "").strip()
         if head_sha and rev_sha != head_sha:
             warnings.append(f"ledger reviewed_sha ({rev_sha or '<missing>'}) != receipt head_sha ({head_sha})")
         rev_verdict = str(review.get("verdict") or "").strip().lower()
@@ -4494,7 +4494,8 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
             "gc.build.integration_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha",
             "gc.bugfix.head_sha", "gc.research.final_sha")),
     ]
-    # The ledger of the attempt the latest code-review approval record names.
+    # The ledger (for code review) or approval record (for docs-sweep / research) of the latest review.
+    found_review = False
     for kind in ("implementation", "report"):
         review = art / "evidence" / "review" / kind
         if not (review / "latest-approval.json").is_file():
@@ -4505,7 +4506,14 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
             raise OpsError(f"unreadable {review / 'latest-approval.json'}: {exc}") from exc
         if attempt and (review / f"attempt-{attempt}" / "ledger.json").is_file():
             argv += ["--ledger", str(review / f"attempt-{attempt}" / "ledger.json")]
+            found_review = True
             break
+    if not found_review:
+        for kind in ("docs-sweep", "research"):
+            approval = art / "evidence" / "review" / kind / "latest-approval.json"
+            if approval.is_file():
+                argv += ["--ledger", str(approval), "--verify-status", "not-applicable"]
+                break
     parsed = build_parser().parse_args(argv)
     with contextlib.redirect_stdout(io.StringIO()):
         return int(parsed.func(parsed))

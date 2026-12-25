@@ -6,7 +6,7 @@ Load `repo-docs` (`SKILL.md`, `references/simplification.md`) from `{{.ConfigDir
 
 1. Read `gc.docs_sweep.artifact_root`, `gc.docs_sweep.worktree`, `gc.docs_sweep.fact_check_path`, `gc.docs_sweep.loss_style_path`, and `gc.docs_sweep.plan_path`.
 2. Read `fact-check.md` and `loss-and-style-check.md` (the recorded paths) in full; both must name this `attempt` and `reviewed_sha`, or the step fails. Verify cited `file:line` in `$SWEEP_WT` and filter false positives (especially any loss-check finding that wrongly flags deletion of stale/contradicted/provenance prose). Deduplicate overlaps.
-3. Classify confirmed findings as `blocking` or `non-blocking`. Determine overall verdict:
+3. Classify confirmed findings as `blocking` or `non-blocking`. **Any confirmed factual inaccuracy** (wrong path, symbol, flag, constant, behavior, or omitted required test/step) MUST be `blocking` — never pass with known factual errors downgraded to `non-blocking`. Reserve `non-blocking` strictly for minor style/phrasing nits. Determine overall verdict:
    - `pass` if `blocking_count == 0` (satisfies the `review-loop` check immediately).
    - `needs-fixes` if `blocking_count > 0`.
 4. Bind the review to this attempt and commit; the frontmatter must carry `workflow_id` (workflow root ID), `attempt`, and `reviewed_sha` with these values:
