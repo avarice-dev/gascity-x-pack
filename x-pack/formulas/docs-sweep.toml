@@ -109,42 +109,18 @@ title = "Doc fact-check (all claims on touched docs) and link/fence verification
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-coher-rev", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.fact_check_path", "gc.docs_sweep.review_stage" = "fact-check" }
 description_file = "../assets/workflows/docs-sweep/fact-check.md"
 
-[steps.children.check]
-max_attempts = 3
-
-[steps.children.check.check]
-mode = "exec"
-path = ".gc-scripts/checks/docs-sweep-check.sh"
-timeout = "5m"
-
 [[steps.children]]
 id = "loss-and-style-check"
 title = "Loss-check and repo-docs style/terminology review"
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.loss_style_path", "gc.docs_sweep.review_stage" = "loss-and-style-check" }
 description_file = "../assets/workflows/docs-sweep/loss-and-style-check.md"
 
-[steps.children.check]
-max_attempts = 3
-
-[steps.children.check.check]
-mode = "exec"
-path = ".gc-scripts/checks/docs-sweep-check.sh"
-timeout = "5m"
-
 [[steps.children]]
 id = "synthesize-review"
 title = "Synthesize review findings and filter false positives"
 needs = ["fact-check", "loss-and-style-check"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.review_synthesis_path", "gc.docs_sweep.review_stage" = "synthesize-review", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.docs_sweep.review_verdict", "gc.transition.skip_values" = "pass", "gc.transition.skip_step_ref" = "fix-findings", "gc.transition.pre_checks" = "docs-sweep-check.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.review_synthesis_path", "gc.docs_sweep.review_stage" = "synthesize-review" }
 description_file = "../assets/workflows/docs-sweep/synthesize-review.md"
-
-[steps.children.check]
-max_attempts = 3
-
-[steps.children.check.check]
-mode = "exec"
-path = ".gc-scripts/checks/transition.sh"
-timeout = "5m"
 
 [[steps.children]]
 id = "fix-findings"
@@ -152,14 +128,6 @@ title = "Fix blocking review findings on sweep branch"
 needs = ["synthesize-review"]
 metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.guard.mode" = "gate", "gc.guard.bundle" = "docs", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/docs-sweep/fix-findings.md"
-
-[steps.children.check]
-max_attempts = 3
-
-[steps.children.check.check]
-mode = "exec"
-path = ".gc-scripts/checks/repo-guard-check.sh"
-timeout = "5m"
 
 [[steps]]
 id = "finalize"

@@ -105,10 +105,6 @@ needs = ["{target}.setup-compound-code-review"]
 metadata = { "gc.run_target" = "{binding_prefix}ce-learnings", "ce.review_key" = "learnings" }
 description_file = "../assets/workflows/compound-code-review/{target}.learnings-research.md"
 
-[template.children.retry]
-max_attempts = 2
-on_exhausted = "soft_fail"
-
 [[template.children]]
 id = "{target}.security-review"
 title = "Compound code review: security"
@@ -200,16 +196,8 @@ id = "{target}.apply-review-findings"
 title = "Apply Compound Engineering review findings"
 needs = ["{target}.synthesize-code-review"]
 condition = "{{review_mode}} != report"
-metadata = { "gc.run_target" = "{binding_prefix}{implementation_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
+metadata = { "gc.run_target" = "{binding_prefix}{implementation_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-code-review/{target}.apply-review-findings.md"
-
-[template.children.check]
-max_attempts = 2
-
-[template.children.check.check]
-mode = "exec"
-path = ".gc-scripts/checks/transition.sh"
-timeout = "10m"
 
 [[template]]
 id = "{target}"

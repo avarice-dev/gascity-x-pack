@@ -296,3 +296,23 @@ class TestPackContracts(unittest.TestCase):
                 errors.append(f"{path.parent.relative_to(PACK_ROOT)}: missing help.md")
 
         self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_no_nested_ralph_with_needs_inside_loop(self) -> None:
+        """gc v1.5.1 wires iteration>=2 blocks edges onto the inner ralph control bead,
+        not its .iteration.1 task bead, causing child steps with `needs` to race ahead."""
+        errors: list[str] = []
+        for path in sorted((PACK_ROOT / "formulas").glob("*.toml")):
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            for key in ("steps", "template"):
+                for step in data.get(key) or []:
+                    if not isinstance(step, dict) or ("check" not in step and "retry" not in step):
+                        continue
+                    for child in step.get("children") or []:
+                        if not isinstance(child, dict):
+                            continue
+                        if (child.get("needs") or []) and ("check" in child or "retry" in child):
+                            errors.append(
+                                f"{path.name}: {step.get('id')} -> {child.get('id')} nests check/retry "
+                                f"with needs={child.get('needs')}"
+                            )
+        self.assertEqual(errors, [], "\n".join(errors))
