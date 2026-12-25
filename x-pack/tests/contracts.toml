@@ -59,6 +59,7 @@ scope = "step"
 producers = ["formulas/compound-code-review.toml"]
 consumers = ["gc-scripts/checks/transition.sh", "gc-scripts/skip-conditional-review-gate.sh", "template-fragments/ce-json-reviewer.template.md"]
 optional = ["gc-scripts/checks/transition.sh"]
+mentions = ["IMPLEMENT.md", "README.md"]
 
 [keys."code_review.gate_decision"]
 scope = "step"
@@ -299,6 +300,7 @@ scope = "root"
 producers = ["compound-code-review/apply-review-findings", "compound-code-review/setup-compound-code-review", "compound-code-review/synthesize-code-review"]
 consumers = ["gc-scripts/checks/review-approved.sh"]
 optional = ["gc-scripts/checks/review-approved.sh"]
+mentions = ["IMPLEMENT.md", "README.md"]
 
 [keys."gc.build.code_review_report_path"]
 scope = "root"
@@ -646,6 +648,7 @@ scope = "root"
 producers = ["docs-sweep/prepare"]
 consumers = ["docs-sweep/finalize", "gc-scripts/checks/transition.sh"]
 optional = ["gc-scripts/checks/transition.sh"]
+mentions = ["IMPLEMENT.md", "README.md"]
 
 [keys."gc.docs_sweep.base_sha"]
 scope = "root"
@@ -752,7 +755,7 @@ mentions = ["formulas/docs-sweep.toml"]
 scope = "root"
 producers = ["docs-sweep/synthesize-review"]
 consumers = ["docs-sweep/finalize", "docs-sweep/fix-findings", "gc-scripts/checks/docs-sweep-check.sh"]
-mentions = ["formulas/docs-sweep.toml", "gc-scripts/checks/validate_docs_sweep.py"]
+mentions = ["IMPLEMENT.md", "README.md", "formulas/docs-sweep.toml", "gc-scripts/checks/validate_docs_sweep.py"]
 enum = ["pass", "needs-fixes"]
 [keys."gc.docs_sweep.review_verdict".partial]
 "docs-sweep/finalize" = ["pass"]
@@ -773,6 +776,7 @@ scope = "root"
 terminal = true
 producers = ["gc-scripts/publish-research.sh"]
 consumers = []
+mentions = ["IMPLEMENT.md", "README.md"]
 
 [keys."gc.docs_sweep.schema"]
 scope = "step"
@@ -951,6 +955,7 @@ scope = "root"
 producers = ["research-deep-review/revise-dossier", "research/light-verify"]
 consumers = ["gc-scripts/checks/review-approved.sh", "gc-scripts/publish-research.sh", "research/finalize"]
 optional = ["gc-scripts/checks/review-approved.sh", "gc-scripts/publish-research.sh", "research/finalize"]
+mentions = ["IMPLEMENT.md", "README.md"]
 
 [keys."gc.research.artifact_file"]
 scope = "step"
@@ -1166,6 +1171,7 @@ scope = "root"
 producers = ["compound-build/teardown", "docs-sweep/teardown", "formulas/compound-build.toml", "formulas/docs-sweep.toml", "formulas/research.toml", "research/teardown", "skills/gascity-authoring/references/gascity-documents.md"]
 consumers = ["gc-scripts/checks/transition.sh"]
 optional = ["gc-scripts/checks/transition.sh"]
+mentions = ["IMPLEMENT.md", "README.md"]
 
 [keys."gc.session_id"]
 builtin = true

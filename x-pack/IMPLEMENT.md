@@ -16,7 +16,7 @@ This guide covers adopting `x-pack` in a Gas City: prerequisites, first-run setu
 
 Gas City `v1.5.1` `conditionPATH()` strips `uv` from `[steps.check]` subprocess environments. To prevent silent failures:
 
-- **Gas City operations (`python3` stdlib only, zero `uv`, zero `PyYAML`):** `overlay/.gc-scripts/gc_ops.py` (33 subcommands), all `overlay/.gc-scripts/checks/*`, hooks (`guard-hook.sh`, `guard-bd-close.sh`), `orders/` scripts, `doctor/` checks, and `commands/*/run.sh` (except `validate` invoking repo linters/tests).
+- **Gas City operations (`python3` stdlib only, zero `uv`, zero `PyYAML`):** `overlay/.gc-scripts/gc_ops.py` (33 unique subcommands; 34 parsers including the `tier` alias), all `overlay/.gc-scripts/checks/*`, hooks (`guard-hook.sh`, `guard-bd-close.sh`), `orders/` scripts, `doctor/` checks, and `commands/*/run.sh` (except `validate` invoking repo linters/tests).
 - **Target-repo Python work (`uv`-first):** project tests, linters, `gc_ops.py discover-gates` commands emitted for Python rigs, and running `tests/run.py`.
 
 ## First-run setup
@@ -29,7 +29,7 @@ Gas City `v1.5.1` `conditionPATH()` strips `uv` from `[steps.check]` subprocess 
    gc init --no-start /path/to/my-city
    cd /path/to/my-city
    ```
-2. **Stage `city.toml` bindings and any order opt-outs** (add unwanted orders to `[orders] skip`).
+2. **Stage `city.toml` bindings and any order opt-outs.** Copy [`city.toml.example`](../city.toml.example) from the repository root into `<city>/city.toml`, customize provider/Dolt settings, and add unwanted orders to `[orders] skip`. Keep `rig = "*"` patches commented out until after step 5 (`gc v1.5.1` rejects `rig = "*"` on a rigless city).
 3. **Import `x-pack` in `<city>/pack.toml`:**
    ```toml
    [imports.x]
@@ -70,7 +70,9 @@ session_template = "{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}"
 
 [workspace.env]
 CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
-DOCKER_HOST = "unix://${XDG_RUNTIME_DIR}/docker.sock"
+# Commented out so `os.Expand` does not turn an unset XDG_RUNTIME_DIR into unix:///docker.sock;
+# rely on lib-check-helpers.sh's rootless socket fallback or uncomment only when guaranteed.
+# DOCKER_HOST = "unix://${XDG_RUNTIME_DIR}/docker.sock"
 
 [events.rotation]
 enabled = true
@@ -103,6 +105,7 @@ effort = "medium"
 permission_mode = "unrestricted"
 
 # Ephemeral worker/reviewer seats on ACP with idle draining
+# (add at least one [[rigs]] entry first — gc v1.5.1 rejects rig = "*" on rigless cities)
 [[patches.agent]]
 rig = "*"
 name = "x.ce-work"
@@ -136,8 +139,10 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 | `builtin:claude` sets `SupportsACP: true` with empty `ACPCommand` | Set `supports_acp = false` on `[providers.claude]` (Herdr coordinators) and pin `acp_command` on `[providers.claude-acp]`; verified by `doctor/check-acp-and-ralph`. |
 | `acp/conn.go` 1 MiB `bufio.Scanner` cap kills `readLoop` | Set `progress_stall_timeout = "10m"` under `[session]`; keep `repo-map.md` `<40KB` and context bundles `<500KB`. |
 | ACP drops `session/request_permission` and swallows nudge errors | Set `permission_mode = "unrestricted"` under `[providers.claude-acp.option_defaults]` and `[session.acp]` timeouts (`60s`). |
-| Allowlisted step-check env strips `DOCKER_HOST` and `XDG_RUNTIME_DIR` | `lib-check-helpers.sh` and `docker-cleanup.sh` auto-detect `/run/user/$(id -u)/docker.sock` when `DOCKER_HOST` is unset and the socket exists. |
-| Single-predicate formula `condition` | Multi-step runtime skipping piggybacks on `transition.sh --action skip-on-verdict` with `gc.transition.pre_checks` (for example `compound-build` `tier = "tiny"` using `implement-tiny`). |
+| Allowlisted step-check env strips `DOCKER_HOST` and `XDG_RUNTIME_DIR` | Keep `DOCKER_HOST` commented out in `city.toml` (`os.Expand` turns unset `XDG_RUNTIME_DIR` into `unix:///docker.sock`); `lib-check-helpers.sh` and `docker-cleanup.sh` auto-detect `/run/user/$(id -u)/docker.sock` when unset and the socket exists. |
+| `rig = "*"` patches fail before the first rig is registered | Keep `rig = "*"` entries commented out until after `gc rig add` (as staged in [`city.toml.example`](../city.toml.example)). |
+| Single-predicate formula `condition` | Multi-step runtime skipping piggybacks on `transition.sh --action skip-on-verdict` with `gc.transition.pre_checks` (for example `compound-build` `tier = "tiny"` using `implement-tiny`, with `tier != tiny` guards on `compound-plan-review` and `needs = ["prepare", "decompose"]` on drain steps). |
+| Pre-teardown publish ordering & internal sub-formulas | `compound-build`, `docs-sweep`, and `research` place a terminal `body` scope latch (`gc.kind = "scope"`, `gc.scope_role = "body"`) between `publish`/`finalize` and `teardown`. Coordinator prompts and skills use `gc formula catalog` so internal sub-formulas remain hidden. |
 | `skill_integration.go` skips `.claude/skills/` materialization when `session = "acp"` | `doctor/check-materialization` warns (`exit 1`) on missing `.claude/skills/` under ACP; `ce-skill-worker` prompts specify `{{.ConfigDir}}/skills/<skill>/SKILL.md` fallback. |
 | Auto-memory leaks stale state across headless seats | Set `CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"` in both `city.toml` `[workspace.env]` and `overlay/per-provider/claude/.claude/settings.json`. |
 | `PreStart` trust provisioning | `pre-start-trust.sh` matches `claude\|claude-*` and `GC_PROVIDER_KIND`. Set `GC_AUTO_TRUST_PROVIDERS=0` to disable. |
@@ -149,7 +154,9 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 - **No mail / no human gates:** Alerts from `notify-mayor-on-stalled-bead` and `notify-mayor-on-workflow-close` use `gc session nudge` directly. Escalations go to `x.mayor` or `x.rig-owner` via bead state and nudges.
 - **Protected `REQUIREMENTS.md`:** `guard-hook.sh` (`gc_ops.py hook-pre`) enforces a segment-aware Bash guard and commit-message parser to block direct edits to `REQUIREMENTS.md` via `PreToolUse` (`exit 2`); `repo-guard-check.sh` enforces approved SHA matching (`gc_ops.py diff-guard`). Apply approved proposals in one step with `gc_ops.py apply-proposal <proposal.yaml>`.
 - **Formula step-bead close safety:** `guard-bd-close.sh` blocks raw `bd close` without `gc.outcome` on formula step beads (directing callers to `finish-work --outcome pass|fail|skipped`), blocks container/cross-session closes, and unwraps shell wrappers (`sh -c`, `bash -c`, `eval`, `xargs`, `env -S`, `nice`, `sudo`, `$GC`).
-- **Verification & review tooling:** `gc_ops.py discover-gates` locks each category at the highest matching tier (`.gc-verify.toml` > `REQUIREMENTS.md` > docs > `Makefile`/`Justfile` > build manifests > linter/CI configs). `findings-mechanics` accepts `--mode auto|code|plan|generic`, `review-ledger --ledger` persists cross-iteration state with line-shift-tolerant keys, and `review-approved.sh --kind generic` falls back to the root bead verdict when step beads omit it.
+- **Verification & review tooling:** `gc_ops.py discover-gates` locks each category at the highest matching tier (`.gc-verify.toml` > docs > `Makefile`/`Justfile` > build manifests > linter/CI configs), while `REQUIREMENTS.md` `verify` commands remain additive and mandatory (never suppressed by locks); Go's default `format` gate uses `test -z "$(gofmt -l .)"`. `verify-project.sh` runs tab-delimited commands over FD 3 with `< /dev/null 3<&-` stdin isolation, checks repo mutation before infra-exit routing, and narrows infra exits to `124|125|126|127|130|137|143` (crash signals fail as real failures).
+- **Split `ce-work` verification & pre-mint validation:** On decomposed workflow items, workers run focused checks while `transition.sh` owns full `verify-project.sh` verification on the committed SHA (`implement-tiny` and `integrate-implementation` defer full suites to `transition.sh --action integrate`, `max_attempts = 2`); standalone/non-transitioned runs own full gates. For `compound-build`, `gc_ops.py mint-convoy` validates structured YAML `work_items` atomically (non-empty list, non-empty repo-relative `files`, matching `metadata.plan_unit`, valid acyclic `depends_on`, minimum 40-char body omitting truncating YAML `description`) before creating any convoy or child bead.
+- **Reviewer identity, context, & publish gates:** Shared reviewer agents emit the logical lane key (`ce.review_key` or filename stem) as `"reviewer"` (optional `"agent"`), resolved first by `findings-mechanics` (`--mode auto|code|plan|generic`) and `review-ledger --ledger` (line-shift-tolerant keys). `gc_ops.py resolve-context` resolves execution context and loop attempt for checks and review prompts. `review-approved.sh` validates `ledger-summary.json` (`gc.review_ledger.v1`, matching SHA, zero coverage errors, zero open blockers, approving verdict) when `gc.build.code_review_iter_dir` is set, and falls back to the root bead verdict for `--kind generic`. `compound-resolution` runs `gc_ops.py receipt --ledger ... --verify-json ... --strict`. `docs-sweep` `finalize` requires `gc.docs_sweep.review_verdict == "pass"` and frozen `gc.docs_sweep.base_branch` in `ff_local` mode; `research` `light-verify` persists `gc.research.approved_dossier_sha256` and `publish-research.sh` fails closed (recording `gc.research.publish_error` and keeping a recovery branch) on failed `push` or `ff_local`.
 
 ## Dedicated external Dolt server
 
