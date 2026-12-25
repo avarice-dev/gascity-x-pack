@@ -2837,6 +2837,253 @@ class Wave1AFixAndSimplifyRegressions(MockCase):
             }), encoding="utf-8")
             self.assertExit(self.check("review-approved.sh", "ra-check", "--kind", "implementation"), 0)
 
+    def test_publish_build_fail_closed_and_modes(self):
+        with TempGitRepo() as repo:
+            base_sha = repo.commit({"app.py": "v1\n", "docs/REQUIREMENTS.md": "# Req v1\n"}, "base")
+            int_wt = self.mock.root / "int-wt"
+            int_branch = "build/pb-root"
+            repo.git("worktree", "add", "-b", int_branch, str(int_wt), base_sha)
+            (int_wt / "app.py").write_text("v2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(int_wt), "add", "app.py"], check=True)
+            subprocess.run(["git", "-C", str(int_wt), "commit", "-q", "-m", "feat"], check=True, env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            })
+            int_sha = subprocess.check_output(["git", "-C", str(int_wt), "rev-parse", "HEAD"], text=True).strip()
+            art_dir = self.mock.root / "pb-art"
+
+            def run_pb(meta: dict[str, str], *, use_step: bool = False) -> subprocess.CompletedProcess:
+                root_meta = {
+                    "gc.work_dir": str(repo.path),
+                    "gc.build.base_sha": base_sha,
+                    "gc.build.default_branch": "main",
+                    "gc.build.integration_branch": int_branch,
+                    "gc.build.integration_worktree": str(int_wt),
+                    "gc.build.integration_sha": int_sha,
+                    "gc.build.code_review_status": "approved",
+                    "gc.build.code_review_sha": int_sha,
+                    "gc.build.integration_verified": "true",
+                    "gc.build.integration_verified_sha": int_sha,
+                    "gc.build.artifact_root": str(art_dir),
+                    "gc.var.review_mode": "agent",
+                    "gc.var.publish_mode": "ff_local",
+                    **meta,
+                }
+                self.mock.set_beads(
+                    bead("pb-step", status="in_progress", assignee=self.mock.session_id, metadata={"gc.root_bead_id": "pb-root"}),
+                    bead("pb-root", metadata=root_meta),
+                )
+                extra_env = {} if use_step else {"GC_ROOT_BEAD_ID": "pb-root"}
+                return self.mock.run(
+                    [str(OVERLAY_SCRIPTS / "publish-build.sh")],
+                    cwd=repo.path,
+                    GC_BIN=str(self.mock.bin / "gc"),
+                    GC_SESSION_ID=self.mock.session_id,
+                    GC_RIG_ROOT=str(repo.path),
+                    **extra_env,
+                )
+
+            # Fail-closed gates before any Git landing.
+            for label, override in (
+                ("report+ff_local", {"gc.var.review_mode": "report", "gc.var.publish_mode": "ff_local"}),
+                ("report+push", {"gc.var.review_mode": "report", "gc.var.publish_mode": "push"}),
+                ("unapproved", {"gc.build.code_review_status": "draft"}),
+                ("review sha mismatch", {"gc.build.code_review_sha": base_sha}),
+                ("unverified", {"gc.build.integration_verified": "false"}),
+                ("verified sha mismatch", {"gc.build.integration_verified_sha": base_sha}),
+            ):
+                with self.subTest(gate=label):
+                    proc = run_pb(override)
+                    self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(self.mock.bead("pb-root")["metadata"].get("gc.build.publish_status"), "failed")
+                    self.assertTrue(self.mock.bead("pb-root")["metadata"].get("gc.build.publish_error"))
+                    self.assertEqual(repo.head(), base_sha)
+
+            # Dirty integration worktree is rejected before landing.
+            (int_wt / "docs" / "REQUIREMENTS.md").write_text("# Tampered\n", encoding="utf-8")
+            p_wt_dirty = run_pb({"gc.var.publish_mode": "branch"})
+            self.assertNotEqual(p_wt_dirty.returncode, 0, p_wt_dirty.stdout + p_wt_dirty.stderr)
+            self.assertIn("dirty", p_wt_dirty.stderr)
+
+            # Committed unapproved REQUIREMENTS.md mutation is rejected by diff-guard.
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            }
+            subprocess.run(["git", "-C", str(int_wt), "add", "docs/REQUIREMENTS.md"], check=True)
+            subprocess.run(["git", "-C", str(int_wt), "commit", "-q", "-m", "tamper"], check=True, env=git_env)
+            tamper_sha = subprocess.check_output(["git", "-C", str(int_wt), "rev-parse", "HEAD"], text=True).strip()
+            p_dg = run_pb({
+                "gc.var.publish_mode": "branch",
+                "gc.build.integration_sha": tamper_sha,
+                "gc.build.code_review_sha": tamper_sha,
+                "gc.build.integration_verified_sha": tamper_sha,
+            })
+            self.assertNotEqual(p_dg.returncode, 0, p_dg.stdout + p_dg.stderr)
+            self.assertIn("diff-guard", p_dg.stderr)
+            subprocess.run(["git", "-C", str(int_wt), "reset", "--hard", int_sha], check=True)
+
+            # branch mode preserves integration branch without moving main (also tests workflow-meta path).
+            p_br = run_pb({"gc.var.publish_mode": "branch"}, use_step=True)
+            self.assertEqual(p_br.returncode, 0, p_br.stderr)
+            bm = self.mock.bead("pb-root")["metadata"]
+            self.assertEqual(bm.get("gc.build.publish_status"), "noop")
+            self.assertEqual(bm.get("gc.build.publish_action"), "branch_kept")
+            self.assertEqual(bm.get("gc.build.published_sha"), int_sha)
+            self.assertEqual(repo.head(), base_sha)
+            self.assertTrue((art_dir / "publish-result.md").is_file())
+
+            # report+branch with reported status succeeds as noop without modifying main.
+            p_rep = run_pb({"gc.var.review_mode": "report", "gc.build.code_review_status": "reported", "gc.var.publish_mode": "branch"})
+            self.assertEqual(p_rep.returncode, 0, p_rep.stderr)
+            self.assertEqual(self.mock.bead("pb-root")["metadata"].get("gc.build.publish_action"), "branch_kept")
+            self.assertEqual(repo.head(), base_sha)
+
+            # push mode without origin fails closed.
+            p_noorig = run_pb({"gc.var.publish_mode": "push"})
+            self.assertNotEqual(p_noorig.returncode, 0, p_noorig.stderr)
+            self.assertEqual(self.mock.bead("pb-root")["metadata"].get("gc.build.publish_remote_status"), "failed")
+
+            # push mode with bare origin pushes and verifies remote ref.
+            bare = self.mock.root / "origin.git"
+            subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+            repo.git("remote", "add", "origin", str(bare))
+            p_push = run_pb({"gc.var.publish_mode": "push"})
+            self.assertEqual(p_push.returncode, 0, p_push.stderr)
+            pm = self.mock.bead("pb-root")["metadata"]
+            self.assertEqual(pm.get("gc.build.publish_status"), "published")
+            self.assertEqual(pm.get("gc.build.publish_action"), "push")
+            self.assertEqual(pm.get("gc.build.publish_remote_status"), "pushed")
+            self.assertEqual(pm.get("gc.build.published_sha"), int_sha)
+            rem_sha = subprocess.check_output(["git", "--git-dir", str(bare), "rev-parse", f"refs/heads/{int_branch}"], text=True).strip()
+            self.assertEqual(rem_sha, int_sha)
+
+            # ff_local fails closed on dirty launcher, then succeeds when clean.
+            dirty = repo.path / "dirty.txt"
+            dirty.write_text("x\n", encoding="utf-8")
+            p_dirty = run_pb({"gc.var.publish_mode": "ff_local"})
+            self.assertNotEqual(p_dirty.returncode, 0, p_dirty.stderr)
+            self.assertEqual(repo.head(), base_sha)
+            dirty.unlink()
+
+            p_ff = run_pb({"gc.var.publish_mode": "ff_local"})
+            self.assertEqual(p_ff.returncode, 0, p_ff.stderr)
+            fm = self.mock.bead("pb-root")["metadata"]
+            self.assertEqual(fm.get("gc.build.publish_status"), "published")
+            self.assertEqual(fm.get("gc.build.publish_action"), "ff_local")
+            self.assertEqual(fm.get("gc.build.published_sha"), int_sha)
+            self.assertEqual(repo.head(), int_sha)
+
+    def test_publish_docs_sweep_fail_closed_and_modes(self):
+        with TempGitRepo() as repo:
+            base_sha = repo.commit({"docs/README.md": "# v1\n", "docs/REQUIREMENTS.md": "# Req v1\n"}, "base")
+            sweep_wt = self.mock.root / "sweep-wt"
+            sweep_branch = "docs-sweep/ds-root"
+            repo.git("worktree", "add", "-b", sweep_branch, str(sweep_wt), base_sha)
+            (sweep_wt / "docs" / "README.md").write_text("# v2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(sweep_wt), "add", "docs/README.md"], check=True)
+            subprocess.run(["git", "-C", str(sweep_wt), "commit", "-q", "-m", "docs"], check=True, env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            })
+            final_sha = subprocess.check_output(["git", "-C", str(sweep_wt), "rev-parse", "HEAD"], text=True).strip()
+
+            def run_ds(meta: dict[str, str], *, use_step: bool = False) -> subprocess.CompletedProcess:
+                root_meta = {
+                    "gc.work_dir": str(repo.path),
+                    "gc.docs_sweep.base_sha": base_sha,
+                    "gc.docs_sweep.base_branch": "main",
+                    "gc.docs_sweep.branch": sweep_branch,
+                    "gc.docs_sweep.worktree": str(sweep_wt),
+                    "gc.docs_sweep.final_sha": final_sha,
+                    "gc.docs_sweep.review_verdict": "pass",
+                    "gc.var.publish_mode": "ff_local",
+                    **meta,
+                }
+                self.mock.set_beads(
+                    bead("ds-step", status="in_progress", assignee=self.mock.session_id, metadata={"gc.root_bead_id": "ds-root"}),
+                    bead("ds-root", metadata=root_meta),
+                )
+                extra_env = {} if use_step else {"GC_ROOT_BEAD_ID": "ds-root"}
+                return self.mock.run(
+                    [str(OVERLAY_SCRIPTS / "publish-docs-sweep.sh")],
+                    cwd=repo.path,
+                    GC_BIN=str(self.mock.bin / "gc"),
+                    GC_SESSION_ID=self.mock.session_id,
+                    GC_RIG_ROOT=str(repo.path),
+                    **extra_env,
+                )
+
+            # Missing or non-pass review_verdict fails closed.
+            for verdict in ("", "needs-fixes"):
+                with self.subTest(verdict=verdict):
+                    p = run_ds({"gc.docs_sweep.review_verdict": verdict})
+                    self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertEqual(self.mock.bead("ds-root")["metadata"].get("gc.docs_sweep.publish_status"), "failed")
+                    self.assertEqual(repo.head(), base_sha)
+
+            # Dirty sweep worktree is rejected before landing.
+            (sweep_wt / "docs" / "REQUIREMENTS.md").write_text("# Tampered\n", encoding="utf-8")
+            p_sw_dirty = run_ds({"gc.var.publish_mode": "branch"})
+            self.assertNotEqual(p_sw_dirty.returncode, 0, p_sw_dirty.stdout + p_sw_dirty.stderr)
+            self.assertIn("dirty", p_sw_dirty.stderr)
+
+            # Committed unapproved REQUIREMENTS.md mutation is rejected by diff-guard.
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            }
+            subprocess.run(["git", "-C", str(sweep_wt), "add", "docs/REQUIREMENTS.md"], check=True)
+            subprocess.run(["git", "-C", str(sweep_wt), "commit", "-q", "-m", "tamper"], check=True, env=git_env)
+            tamper_sha = subprocess.check_output(["git", "-C", str(sweep_wt), "rev-parse", "HEAD"], text=True).strip()
+            p_dg = run_ds({"gc.var.publish_mode": "branch", "gc.docs_sweep.final_sha": tamper_sha})
+            self.assertNotEqual(p_dg.returncode, 0, p_dg.stdout + p_dg.stderr)
+            self.assertIn("diff-guard", p_dg.stderr)
+            subprocess.run(["git", "-C", str(sweep_wt), "reset", "--hard", final_sha], check=True)
+
+            # branch mode preserves sweep branch without modifying main (also tests workflow-meta path).
+            p_br = run_ds({"gc.var.publish_mode": "branch"}, use_step=True)
+            self.assertEqual(p_br.returncode, 0, p_br.stderr)
+            bm = self.mock.bead("ds-root")["metadata"]
+            self.assertEqual(bm.get("gc.docs_sweep.publish_status"), "noop")
+            self.assertEqual(bm.get("gc.docs_sweep.publish_action"), "branch_kept")
+            self.assertEqual(bm.get("gc.docs_sweep.published_sha"), final_sha)
+            self.assertEqual(bm.get("gc.docs_sweep.pushed"), "false")
+            self.assertEqual(repo.head(), base_sha)
+
+            # ff_local fails closed when launcher switched off base_branch.
+            repo.git("checkout", "-q", "-b", "other")
+            p_sw = run_ds({"gc.var.publish_mode": "ff_local"})
+            self.assertNotEqual(p_sw.returncode, 0, p_sw.stderr)
+            self.assertIn("base_branch", p_sw.stderr)
+            repo.git("checkout", "-q", "main")
+
+            # push mode with bare origin pushes and verifies remote ref.
+            bare = self.mock.root / "ds-origin.git"
+            subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+            repo.git("remote", "add", "origin", str(bare))
+            p_push = run_ds({"gc.var.publish_mode": "push"})
+            self.assertEqual(p_push.returncode, 0, p_push.stderr)
+            pm = self.mock.bead("ds-root")["metadata"]
+            self.assertEqual(pm.get("gc.docs_sweep.publish_status"), "published")
+            self.assertEqual(pm.get("gc.docs_sweep.publish_action"), "push")
+            self.assertEqual(pm.get("gc.docs_sweep.pushed"), "true")
+            rem_sha = subprocess.check_output(["git", "--git-dir", str(bare), "rev-parse", f"refs/heads/{sweep_branch}"], text=True).strip()
+            self.assertEqual(rem_sha, final_sha)
+
+            # ff_local lands cleanly on main (using head_sha fallback when final_sha empty).
+            p_ff = run_ds({"gc.var.publish_mode": "ff_local", "gc.docs_sweep.final_sha": "", "gc.docs_sweep.head_sha": final_sha})
+            self.assertEqual(p_ff.returncode, 0, p_ff.stderr)
+            fm = self.mock.bead("ds-root")["metadata"]
+            self.assertEqual(fm.get("gc.docs_sweep.publish_status"), "published")
+            self.assertEqual(fm.get("gc.docs_sweep.publish_action"), "ff_local")
+            self.assertEqual(fm.get("gc.docs_sweep.published_sha"), final_sha)
+            self.assertEqual(repo.head(), final_sha)
+
 
 if __name__ == "__main__":
     unittest.main()
