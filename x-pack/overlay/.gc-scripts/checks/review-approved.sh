@@ -319,19 +319,31 @@ if [ "$KIND" = "implementation" ]; then
     # Require reviewed SHA match when integration_sha is recorded.
     INT_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
     REP_SHA="$(metadata_value "$ROOT_JSON" "gc.build.code_review_sha")"
-    if [ -n "$INT_SHA" ] && [ -n "$REP_SHA" ] && [ "$REP_SHA" != "$INT_SHA" ]; then
-      fail_artifact "report mode SHA mismatch: code_review_sha=$REP_SHA != integration_sha=$INT_SHA"
+    if [ -n "$INT_SHA" ] && [ "$REP_SHA" != "$INT_SHA" ]; then
+      fail_artifact "report mode SHA mismatch: code_review_sha=${REP_SHA:-<missing>} != integration_sha=$INT_SHA"
     fi
-    # Run validate-verdict if gc_ops.py is present.
+    # Run validate-verdict if gc_ops.py is present (fail infra if missing; preserve exit 75).
     GC_OPS="$SCRIPT_DIR/../gc_ops.py"
-    if [ -f "$GC_OPS" ] && command -v python3 >/dev/null 2>&1; then
-      case "$REPORT_MODE_PATH" in
-        *.json)
-          run_py "$GC_OPS" validate-verdict --path "$REPORT_MODE_PATH" --mode code >/dev/null 2>&1 || \
-            fail_artifact "report mode verdict file failed validation: $REPORT_MODE_PATH"
-          ;;
-      esac
-    fi
+    [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
+    command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
+    case "$REPORT_MODE_PATH" in
+      *.json|*.md)
+        V_ARGS=(validate-verdict --path "$REPORT_MODE_PATH" --mode code)
+        if [ -n "$INT_SHA" ] && grep -Eq '^(reviewed_sha|commit_sha|dossier_sha256):|"reviewed_sha"|"commit_sha"' "$REPORT_MODE_PATH" 2>/dev/null; then
+          V_ARGS+=(--expected-sha "$INT_SHA")
+        fi
+        _vrc=0
+        run_py "$GC_OPS" "${V_ARGS[@]}" >/dev/null 2>&1 || _vrc=$?
+        if [ "$_vrc" -eq "$EX_TEMPFAIL" ]; then
+          fail_infra "validate-verdict infra error on $REPORT_MODE_PATH"
+        elif [ "$_vrc" -ne 0 ]; then
+          fail_artifact "report mode verdict file failed validation: $REPORT_MODE_PATH"
+        fi
+        ;;
+      *)
+        fail_artifact "unsupported report mode file extension: $REPORT_MODE_PATH"
+        ;;
+    esac
     echo "Implementation review report mode satisfied: $REPORT_MODE_PATH"
     exit 0
   fi
@@ -375,20 +387,27 @@ case "$KIND" in
     fi
     INT_VERIFIED="$(metadata_value "$ROOT_JSON" "gc.build.integration_verified")"
     INT_VERIFIED_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_verified_sha")"
-    if [ -n "$INT_VERIFIED" ] && [ "$INT_VERIFIED" != "true" ]; then
-      fail_artifact "gc.build.integration_verified is '$INT_VERIFIED' (expected 'true')"
+    if [ "$INT_VERIFIED" != "true" ]; then
+      fail_artifact "gc.build.integration_verified is '${INT_VERIFIED:-<missing>}' (expected 'true')"
     fi
-    if [ -n "$INT_VERIFIED_SHA" ] && [ "$INT_VERIFIED_SHA" != "$INT_SHA" ]; then
-      fail_artifact "gc.build.integration_verified_sha ($INT_VERIFIED_SHA) does not match integration_sha ($INT_SHA)"
+    if [ "$INT_VERIFIED_SHA" != "$INT_SHA" ]; then
+      fail_artifact "gc.build.integration_verified_sha ('${INT_VERIFIED_SHA:-<missing>}') does not match integration_sha ($INT_SHA)"
     fi
     INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
     [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
     [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
-    if [ -n "$INT_WT" ] && [ -d "$INT_WT" ] && command -v git >/dev/null 2>&1; then
-      if LIVE_HEAD="$(git -C "$INT_WT" rev-parse HEAD 2>/dev/null)"; then
-        if [ "$LIVE_HEAD" != "$INT_SHA" ]; then
-          fail_artifact "live HEAD ($LIVE_HEAD) in $INT_WT does not match integration_sha ($INT_SHA)"
-        fi
+    if [ -n "$INT_WT" ]; then
+      [ -d "$INT_WT" ] || fail_artifact "integration worktree directory does not exist: $INT_WT"
+      command -v git >/dev/null 2>&1 || fail_infra "git is required to verify live HEAD in $INT_WT"
+      LIVE_HEAD="$(git -C "$INT_WT" rev-parse --verify HEAD 2>/dev/null)" || \
+        fail_artifact "cannot resolve live HEAD in integration worktree: $INT_WT"
+      if [ "$LIVE_HEAD" != "$INT_SHA" ]; then
+        fail_artifact "live HEAD ($LIVE_HEAD) in $INT_WT does not match integration_sha ($INT_SHA)"
+      fi
+      DIRTY_INT="$(git -C "$INT_WT" status --porcelain 2>/dev/null)" || \
+        fail_infra "git status failed in integration worktree: $INT_WT"
+      if [ -n "$DIRTY_INT" ]; then
+        fail_artifact "integration worktree $INT_WT is dirty"
       fi
     fi
     echo "Implementation review approved"
@@ -425,9 +444,14 @@ case "$KIND" in
         fail_artifact "verdict file from $VERDICT_PATH_KEY is missing or empty (got: ${VPATH:-<missing>})"
       fi
       GC_OPS="$SCRIPT_DIR/../gc_ops.py"
-      if [ -f "$GC_OPS" ] && command -v python3 >/dev/null 2>&1; then
-        run_py "$GC_OPS" validate-verdict --path "$VPATH" --mode generic >/dev/null 2>&1 || \
-          fail_artifact "verdict file failed validation: $VPATH"
+      [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
+      command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
+      _vrc=0
+      run_py "$GC_OPS" validate-verdict --path "$VPATH" --mode generic --require-approve >/dev/null 2>&1 || _vrc=$?
+      if [ "$_vrc" -eq "$EX_TEMPFAIL" ]; then
+        fail_infra "validate-verdict infra error on $VPATH"
+      elif [ "$_vrc" -ne 0 ]; then
+        fail_artifact "verdict file failed approval validation: $VPATH"
       fi
     fi
     if [ "$REQUIRE_HEAD_MATCH" -eq 1 ]; then
@@ -440,12 +464,20 @@ case "$KIND" in
       fi
       INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
       [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
+      [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.worktree")"
       [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.work_dir")"
-      if [ -n "$INT_WT" ] && [ -d "$INT_WT" ] && command -v git >/dev/null 2>&1; then
-        if LIVE_HEAD="$(git -C "$INT_WT" rev-parse HEAD 2>/dev/null)"; then
-          if [ "$LIVE_HEAD" != "$INT_SHA" ]; then
-            fail_artifact "live HEAD ($LIVE_HEAD) in $INT_WT does not match target SHA ($INT_SHA)"
-          fi
+      if [ -n "$INT_WT" ]; then
+        [ -d "$INT_WT" ] || fail_artifact "target worktree directory does not exist: $INT_WT"
+        command -v git >/dev/null 2>&1 || fail_infra "git is required to verify live HEAD in $INT_WT"
+        LIVE_HEAD="$(git -C "$INT_WT" rev-parse --verify HEAD 2>/dev/null)" || \
+          fail_artifact "cannot resolve live HEAD in $INT_WT"
+        if [ "$LIVE_HEAD" != "$INT_SHA" ]; then
+          fail_artifact "live HEAD ($LIVE_HEAD) in $INT_WT does not match target SHA ($INT_SHA)"
+        fi
+        DIRTY_WT="$(git -C "$INT_WT" status --porcelain 2>/dev/null)" || \
+          fail_infra "git status failed in $INT_WT"
+        if [ -n "$DIRTY_WT" ]; then
+          fail_artifact "target worktree $INT_WT is dirty"
         fi
       fi
     fi

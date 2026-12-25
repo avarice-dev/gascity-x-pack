@@ -192,23 +192,15 @@ needs = [
   "{target}.deployment-verification",
   "{target}.gap-analysis-review",
 ]
-metadata = { "gc.run_target" = "{binding_prefix}ce-cr-synth", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.build.code_review_status", "gc.transition.skip_values" = "approved", "gc.transition.skip_step_ref" = "apply-review-findings" }
+metadata = { "gc.run_target" = "{binding_prefix}ce-cr-synth" }
 description_file = "../assets/workflows/compound-code-review/{target}.synthesize-code-review.md"
-
-[template.children.check]
-max_attempts = 2
-
-[template.children.check.check]
-mode = "exec"
-path = ".gc-scripts/checks/transition.sh"
-timeout = "5m"
 
 [[template.children]]
 id = "{target}.apply-review-findings"
 title = "Apply Compound Engineering review findings"
 needs = ["{target}.synthesize-code-review"]
 condition = "{{review_mode}} != report"
-metadata = { "gc.run_target" = "{binding_prefix}{implementation_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration" }
+metadata = { "gc.run_target" = "{binding_prefix}{implementation_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration" }
 description_file = "../assets/workflows/compound-code-review/{target}.apply-review-findings.md"
 
 [template.children.check]
@@ -216,8 +208,8 @@ max_attempts = 2
 
 [template.children.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/repo-guard-check.sh"
-timeout = "5m"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "10m"
 
 [[template]]
 id = "{target}"

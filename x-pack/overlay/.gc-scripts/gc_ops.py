@@ -23,7 +23,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -948,14 +950,14 @@ def git_changed_files(repo: Path, diff_range: str | None = None) -> list[str]:
         return []
     files: set[str] = set()
     if diff_range:
-        proc = git_run(repo, "diff", "--name-only", diff_range)
+        proc = git_run(repo, "diff", "--no-renames", "--name-only", diff_range)
         if proc.returncode != 0:
             raise OpsError(f"git diff --name-only {diff_range} failed: {proc.stderr.strip()}")
         for ln in proc.stdout.splitlines():
             if ln.strip():
                 files.add(ln.strip())
     else:
-        for cmd in (("diff", "--name-only"), ("diff", "--cached", "--name-only"), ("ls-files", "--others", "--exclude-standard")):
+        for cmd in (("diff", "--no-renames", "--name-only"), ("diff", "--cached", "--no-renames", "--name-only"), ("ls-files", "--others", "--exclude-standard")):
             proc = git_run(repo, *cmd)
             if proc.returncode == 0:
                 for ln in proc.stdout.splitlines():
@@ -1369,21 +1371,205 @@ def cmd_query(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _approval_shas_from_proposals(repo: Path) -> set[str]:
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _launcher_repo_root(repo: Path) -> Path | None:
+    """Resolve the owner-controlled main launcher worktree root.
+
+    For a standalone/main checkout (`git-dir == git-common-dir`), returns `repo`.
+    For a linked worktree (`git-dir != git-common-dir`), returns the main checkout
+    when `git-common-dir` is `<main>/.git`; returns `None` for bare repos or
+    `--separate-git-dir` so a linked worker worktree can NEVER self-approve.
+    """
+    if not is_git_repo(repo):
+        return repo
+    gd_proc = git_run(repo, "rev-parse", "--path-format=absolute", "--git-dir")
+    cd_proc = git_run(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if gd_proc.returncode != 0 or cd_proc.returncode != 0:
+        return None
+    gd = gd_proc.stdout.strip()
+    cd = cd_proc.stdout.strip()
+    if not gd or not cd:
+        return None
+    if Path(gd).resolve() == Path(cd).resolve():
+        return repo
+    common = Path(cd)
+    if common.name == ".git" and common.parent.is_dir() and common.parent.resolve() != repo.resolve():
+        return common.parent
+    return None
+
+
+def _parse_valid_approval_doc(
+    data: Any,
+    *,
+    source: str,
+    target_rel: str,
+) -> tuple[str | None, str | None]:
+    """Validate an owner requirements approval record.
+
+    Returns (approved_sha256, error_message). Strict schema & provenance check:
+    requires status=='approved', schema=='requirements-approval.v1', matching
+    target_path, 64-hex approved_sha256/target_sha256, and non-empty
+    approved_by + approval_ref.
+    """
+    if not isinstance(data, dict):
+        return None, f"{source}: approval record must be a YAML mapping"
+    if str(data.get("status", "")).strip().lower() != "approved":
+        return None, None
+    schema = str(data.get("schema") or "").strip()
+    if schema not in ("requirements-approval.v1", "requirements.proposal.v1"):
+        return None, f"{source}: missing or invalid schema {schema!r} (expected 'requirements-approval.v1' or 'requirements.proposal.v1')"
+    rec_target = str(data.get("target_path") or data.get("target") or "").strip()
+    if not rec_target:
+        return None, f"{source}: missing required target_path"
+    if rec_target != target_rel:
+        return None, None
+    sha = str(data.get("approved_sha256") or data.get("target_sha256") or "").strip().lower()
+    if not _HEX64_RE.match(sha):
+        return None, f"{source}: invalid approved_sha256 {sha!r} (expected 64-hex SHA-256)"
+    raw_by = data.get("approved_by")
+    raw_ref = data.get("approval_ref")
+    approved_by = raw_by.strip() if isinstance(raw_by, str) else ""
+    approval_ref = raw_ref.strip() if isinstance(raw_ref, str) else ""
+    if not approved_by or not approval_ref:
+        return None, f"{source}: missing required approved_by or approval_ref"
+    return sha, None
+
+
+def _approved_shas_for_target(
+    repo: Path,
+    target_rel: str,
+    *,
+    approval_file: str | None = None,
+    expected_sha: str | None = None,
+) -> tuple[set[str], list[str]]:
+    """Collect verified approved SHA-256 digests for `target_rel` from owner-controlled launcher context only."""
     shas: set[str] = set()
-    pdir = repo / PROPOSALS_DIR_REL
-    if not pdir.is_dir():
-        return shas
-    for f in sorted(pdir.glob("*.yaml")):
+    malformed: list[str] = []
+    launcher = _launcher_repo_root(repo)
+
+    env_sha = os.environ.get("GC_REQUIREMENTS_APPROVAL_SHA", "").strip().lower()
+    if env_sha:
+        if _HEX64_RE.match(env_sha):
+            shas.add(env_sha)
+        else:
+            malformed.append(f"GC_REQUIREMENTS_APPROVAL_SHA is not a 64-hex SHA-256: {env_sha!r}")
+    if expected_sha:
+        exp_clean = expected_sha.strip().lower()
+        if _HEX64_RE.match(exp_clean):
+            shas.add(exp_clean)
+        else:
+            malformed.append(f"--expected-sha is not a 64-hex SHA-256: {exp_clean!r}")
+
+    if approval_file:
+        ap = Path(approval_file)
+        if not ap.is_absolute() and not ap.is_file() and launcher is not None:
+            ap = launcher / ap
+        if not ap.is_file():
+            return set(), [f"approval file not found: {ap}"]
         try:
-            data = parse_yaml_strict(f.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, YamlError):
-            continue
-        if isinstance(data, dict) and str(data.get("status", "")).lower() == "approved":
-            sha = str(data.get("approved_sha256") or data.get("target_sha256") or "").strip().lower()
-            if sha:
+            data = parse_yaml_strict(ap.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, YamlError) as exc:
+            return set(), [f"invalid approval file {ap}: {exc}"]
+        sha, err = _parse_valid_approval_doc(data, source=str(ap), target_rel=target_rel)
+        if err:
+            return set(), [err]
+        if sha:
+            shas.add(sha)
+
+    # Search ONLY the owner-controlled launcher checkout's proposals directory
+    # (never a linked worker worktree's gitignored plans/, including bare-repo worktrees).
+    pdir = (launcher / PROPOSALS_DIR_REL) if launcher is not None else None
+    if pdir is not None and pdir.is_dir():
+        for f in sorted(pdir.glob("*.yaml")):
+            try:
+                data = parse_yaml_strict(f.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, YamlError) as exc:
+                malformed.append(f"{f.name}: invalid YAML: {exc}")
+                continue
+            sha, err = _parse_valid_approval_doc(data, source=f.name, target_rel=target_rel)
+            if err:
+                malformed.append(err)
+            elif sha:
                 shas.add(sha)
-    return shas
+    return shas, malformed
+
+
+def _target_rev_from_diff_range(diff_range: str | None) -> str | None:
+    if not diff_range:
+        return None
+    if "..." in diff_range:
+        rev = diff_range.split("...", 1)[1].strip()
+        return rev or "HEAD"
+    if ".." in diff_range:
+        rev = diff_range.split("..", 1)[1].strip()
+        return rev or "HEAD"
+    # Single rev (`git diff A`) compares commit A against the working tree.
+    return None
+
+
+def _sha256_at_rev_or_worktree(repo: Path, rel: str, target_rev: str | None) -> str | None:
+    """Hash the target commit's blob when checking a committed range, or working-copy bytes for preflight."""
+    if target_rev is not None:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "show", f"{target_rev}:{rel}"],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        return hashlib.sha256(proc.stdout).hexdigest().lower()
+    p = repo / rel
+    if not p.is_file():
+        return None
+    return sha256_file(p).lower()
+
+
+def _check_requirements_approval(
+    repo: Path,
+    diff_range: str | None,
+    *,
+    approval_file: str | None = None,
+    expected_sha: str | None = None,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Unified requirements mutation & approval check shared by diff-guard and gate.
+
+    Returns (touched_rel_paths, blocking_findings).
+    """
+    touched = _req_touched_in_git(repo, diff_range)
+    if not touched:
+        return [], []
+    target_rev = _target_rev_from_diff_range(diff_range)
+    findings: list[dict[str, Any]] = []
+    for rel in touched:
+        cur_sha = _sha256_at_rev_or_worktree(repo, rel, target_rev)
+        approved_shas, malformed = _approved_shas_for_target(
+            repo,
+            rel,
+            approval_file=approval_file,
+            expected_sha=expected_sha,
+        )
+        if not cur_sha:
+            findings.append({
+                "check": "diff-guard",
+                "severity": "blocking",
+                "file": rel,
+                "line": 1,
+                "rule": "unapproved_requirements_mutation",
+                "message": f"{rel} (deleted without matching approval)",
+            })
+        elif cur_sha not in approved_shas:
+            detail = f" (malformed proposals: {'; '.join(malformed[:2])})" if malformed else ""
+            findings.append({
+                "check": "diff-guard",
+                "severity": "blocking",
+                "file": rel,
+                "line": 1,
+                "rule": "unapproved_requirements_mutation",
+                "message": f"{rel} (sha256={cur_sha[:12]} has no matching approved SHA{detail})",
+            })
+    return touched, findings
 
 
 def _req_touched_in_git(repo: Path, diff_range: str | None) -> list[str]:
@@ -1397,42 +1583,19 @@ def cmd_diff_guard(args: argparse.Namespace) -> int:
         emit_stderr_digest("diff-guard", [f"not a git repository: {repo}"])
         return EXIT_TEMPFAIL
     diff_range = resolve_diff_range(repo, args.diff, args.base_sha, args.head_sha)
-    touched = _req_touched_in_git(repo, diff_range)
+    touched, req_findings = _check_requirements_approval(
+        repo,
+        diff_range,
+        approval_file=args.approval,
+        expected_sha=args.expected_sha,
+    )
     if not touched:
         out = {"ok": True, "touched": [], "approved": True}
         print(json.dumps(out, indent=2, sort_keys=True) if args.format == "json" else "diff-guard: ok (no REQUIREMENTS.md changes)")
         return EXIT_OK
 
-    approved_shas = _approval_shas_from_proposals(repo)
-    env_sha = os.environ.get("GC_REQUIREMENTS_APPROVAL_SHA", "").strip().lower()
-    if env_sha:
-        approved_shas.add(env_sha)
-    if args.expected_sha:
-        approved_shas.add(args.expected_sha.strip().lower())
-    if args.approval:
-        ap = Path(args.approval)
-        if ap.is_file():
-            try:
-                data = parse_yaml_strict(ap.read_text(encoding="utf-8", errors="replace"))
-                if isinstance(data, dict) and str(data.get("status", "")).lower() == "approved":
-                    sha = str(data.get("approved_sha256") or data.get("target_sha256") or "").strip().lower()
-                    if sha:
-                        approved_shas.add(sha)
-            except YamlError as exc:
-                emit_stderr_digest("diff-guard", [f"invalid approval file {ap}: {exc}"])
-                return EXIT_TEMPFAIL
-
-    unapproved: list[str] = []
-    for rel in touched:
-        p = repo / rel
-        if not p.is_file():
-            unapproved.append(f"{rel} (deleted without matching approval)")
-            continue
-        cur_sha = sha256_file(p).lower()
-        if cur_sha not in approved_shas:
-            unapproved.append(f"{rel} (sha256={cur_sha[:12]} has no matching approved SHA)")
-
-    if unapproved:
+    if req_findings:
+        unapproved = [f["message"] for f in req_findings]
         msg = [
             "unapproved REQUIREMENTS.md mutation detected:",
             *[f"  - {u}" for u in unapproved],
@@ -2391,24 +2554,13 @@ def cmd_gate(args: argparse.Namespace) -> int:
     findings: list[dict[str, Any]] = []
     try:
         if not args.skip_diff_guard and is_git_repo(repo):
-            touched = _req_touched_in_git(repo, diff_range)
-            if touched:
-                approved_shas = _approval_shas_from_proposals(repo)
-                env_sha = os.environ.get("GC_REQUIREMENTS_APPROVAL_SHA", "").strip().lower()
-                if env_sha:
-                    approved_shas.add(env_sha)
-                for rel in touched:
-                    p = repo / rel
-                    cur_sha = sha256_file(p).lower() if p.is_file() else ""
-                    if not cur_sha or cur_sha not in approved_shas:
-                        findings.append({
-                            "check": "diff-guard",
-                            "severity": "blocking",
-                            "file": rel,
-                            "line": 1,
-                            "rule": "unapproved_requirements_mutation",
-                            "message": f"unapproved REQUIREMENTS.md mutation (sha256={cur_sha[:12] or 'deleted'})",
-                        })
+            _, req_findings = _check_requirements_approval(
+                repo,
+                diff_range,
+                approval_file=getattr(args, "approval", None),
+                expected_sha=getattr(args, "expected_sha", None),
+            )
+            findings.extend(req_findings)
         bundle = args.bundle
         if bundle in ("work", "integration", "docs", "all"):
             findings.extend(run_provenance(repo, diff_range, args.full, files))
@@ -3581,6 +3733,88 @@ def _validate_lane_payload(data: Any, source_name: str, mode: str = "auto") -> l
     return errs
 
 
+_LANE_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("ce-maint-rev", "maintainability", "maintainability-review"),
+    ("ce-adv-rev", "adversarial", "adversarial-review"),
+    ("ce-sec-rev", "security", "security-review"),
+    ("ce-perf-rev", "performance", "performance-review"),
+    ("ce-rel-rev", "reliability", "reliability-review"),
+    ("ce-api-rev", "api-contract", "api-contracts", "api-contract-review"),
+    ("ce-mig-rev", "data-migration", "data-migrations", "data-migration-review"),
+    ("ce-deploy-ver", "deployment-verification", "deployment"),
+    ("ce-fe-race-rev", "julik-frontend-races", "frontend-races", "julik-frontend-races-review"),
+    ("ce-test-rev", "testing", "testing-review"),
+    ("ce-agent-rev", "agent-native", "agent-native-review"),
+    ("ce-learnings", "learnings", "learnings-research"),
+    ("ce-std-rev", "standards", "standards-review"),
+    ("ce-corr-rev", "correctness", "correctness-review"),
+    ("gap-analysis", "gap-analysis-review"),
+    ("coherence", "plan-coherence", "ce-plan-coh", "ce-coher-rev", "coherence-review"),
+    ("feasibility", "plan-feasibility", "ce-plan-feas", "ce-feas-rev", "feasibility-review"),
+    ("scope", "plan-scope", "ce-plan-scope", "ce-scope-rev", "scope-review"),
+)
+_OPTIONAL_RESEARCH_LANES = {"ce-learnings", "learnings", "learnings-research"}
+_DEFAULT_PLAN_LANES = ("coherence", "feasibility", "scope")
+
+
+def _canonical_lane_id(raw: str) -> str:
+    norm = re.sub(r"^(?:[a-z0-9_-]+[.:/])+", "", str(raw or "").strip().lower())
+    norm = re.sub(r"-\d+$", "", norm)
+    for group in _LANE_ALIAS_GROUPS:
+        if norm in group:
+            return group[0]
+    return norm
+
+
+def _load_lane_expectations(
+    input_dir: Path,
+    *,
+    lanes_file: str = "",
+    required_lanes_csv: str = "",
+    mode: str = "code",
+) -> tuple[list[str], set[str], list[str]]:
+    """Return (required_canonical_lanes, explicitly_skipped_canonical_lanes, errors)."""
+    required: list[str] = []
+    skipped: set[str] = set()
+    errors: list[str] = []
+
+    if required_lanes_csv:
+        for item in parse_csv_arg(required_lanes_csv):
+            cid = _canonical_lane_id(item)
+            if cid and cid not in required:
+                required.append(cid)
+
+    lpath = Path(lanes_file) if lanes_file else (input_dir / "lanes.json")
+    if lanes_file and not lpath.is_file():
+        errors.append(f"lanes file not found: {lpath}")
+    elif lpath.is_file():
+        try:
+            ldata = json.loads(lpath.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"invalid lanes file {lpath}: {exc}")
+        else:
+            if not isinstance(ldata, dict):
+                errors.append(f"lanes file {lpath} must be a JSON object")
+            else:
+                for entry in ldata.get("selected", []):
+                    name = entry if isinstance(entry, str) else (entry.get("lane") or entry.get("name") or "")
+                    cid = _canonical_lane_id(str(name))
+                    if cid and cid not in _OPTIONAL_RESEARCH_LANES and cid not in required:
+                        required.append(cid)
+                for entry in ldata.get("skipped", []):
+                    name = entry if isinstance(entry, str) else (entry.get("lane") or entry.get("name") or "")
+                    cid = _canonical_lane_id(str(name))
+                    if cid:
+                        skipped.add(cid)
+                overlap = sorted(set(required) & skipped)
+                if overlap:
+                    errors.append(f"lanes appear in both required/selected and skipped: {', '.join(overlap)}")
+
+    if not required and mode == "plan":
+        required = [_canonical_lane_id(x) for x in _DEFAULT_PLAN_LANES]
+    return required, skipped, errors
+
+
 def cmd_findings_mechanics(args: argparse.Namespace) -> int:
     input_dir = Path(args.input_dir)
     if not input_dir.is_dir():
@@ -3590,9 +3824,16 @@ def cmd_findings_mechanics(args: argparse.Namespace) -> int:
     if not lane_files:
         emit_stderr_digest("findings-mechanics", [f"no lane JSON files found in {input_dir}"])
         return EXIT_FAIL
-    errors: list[str] = []
-    total_findings = 0
     mode = getattr(args, "mode", "auto")
+    required_lanes, _skipped, lane_errs = _load_lane_expectations(
+        input_dir,
+        lanes_file=getattr(args, "lanes_file", ""),
+        required_lanes_csv=getattr(args, "required_lanes", ""),
+        mode="code",
+    )
+    errors: list[str] = list(lane_errs)
+    total_findings = 0
+    observed: dict[str, list[str]] = {}
     for f in lane_files:
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
@@ -3600,9 +3841,24 @@ def cmd_findings_mechanics(args: argparse.Namespace) -> int:
             errors.append(f"{f.name}: invalid JSON: {exc}")
             continue
         errors.extend(_validate_lane_payload(data, f.name, mode=mode))
-        if isinstance(data, dict) and isinstance(data.get("findings"), list):
-            total_findings += len(data["findings"])
-    out = {"ok": not errors, "files_checked": len(lane_files), "total_findings": total_findings, "errors": errors}
+        if isinstance(data, dict):
+            reviewer = str(data.get("reviewer") or f.stem)
+            cid = _canonical_lane_id(reviewer)
+            observed.setdefault(cid, []).append(f.name)
+            if isinstance(data.get("findings"), list):
+                total_findings += len(data["findings"])
+    for cid, files_for_lane in sorted(observed.items()):
+        if len(files_for_lane) > 1:
+            errors.append(f"duplicate lane outputs for reviewer '{cid}': {', '.join(files_for_lane)}")
+    errors.extend(f"missing required lane output for '{req}'" for req in required_lanes if req not in observed)
+    out = {
+        "ok": not errors,
+        "files_checked": len(lane_files),
+        "total_findings": total_findings,
+        "observed_lanes": sorted(observed),
+        "required_lanes": required_lanes,
+        "errors": errors,
+    }
     if args.format == "json":
         print(json.dumps(out, indent=2, sort_keys=True))
     elif errors:
@@ -3635,6 +3891,16 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
     read_path = ledger_path if ledger_path else output_path
     skip_paths = {p.resolve() for p in (ledger_path, output_path) if p}
 
+    required_lanes, skipped_lanes, lane_errs = _load_lane_expectations(
+        input_dir,
+        lanes_file=getattr(args, "lanes_file", ""),
+        required_lanes_csv=getattr(args, "required_lanes", ""),
+        mode=args.mode,
+    )
+    if lane_errs:
+        emit_stderr_digest("review-ledger", lane_errs)
+        return EXIT_FAIL
+
     prior_map: dict[str, dict[str, Any]] = {}
     if read_path and read_path.is_file():
         try:
@@ -3647,6 +3913,8 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
             return EXIT_TEMPFAIL
 
     current_map: dict[str, dict[str, Any]] = {}
+    observed_reviewers: set[str] = set()
+    observed_files: dict[str, list[str]] = {}
     for f in sorted(input_dir.glob("*.json")):
         if f.name in REVIEW_NON_LANE_FILES or f.resolve() in skip_paths:
             continue
@@ -3655,40 +3923,75 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
         except (OSError, json.JSONDecodeError) as exc:
             emit_stderr_digest("review-ledger", [f"invalid JSON {f.name}: {exc}"])
             return EXIT_TEMPFAIL
+        if not isinstance(data, dict):
+            emit_stderr_digest("review-ledger", [f"invalid lane JSON {f.name}: expected JSON object"])
+            return EXIT_FAIL
         reviewer = str(data.get("reviewer") or f.stem)
+        cid = _canonical_lane_id(reviewer)
+        observed_reviewers.add(cid)
+        observed_files.setdefault(cid, []).append(f.name)
         for item in data.get("findings", []):
             if not isinstance(item, dict):
                 continue
             loc = str(item.get("file") or item.get("section") or "").strip()
             title = str(item.get("title", ""))
-            key_src = f"{reviewer}|{loc}|{_normalize_finding_title(title)}"
+            key_src = f"{cid}|{loc}|{_normalize_finding_title(title)}"
             key = sha256_text(key_src)[:16]
             entry = dict(item)
             entry["key"] = key
             entry["reviewer"] = reviewer
+            entry["reviewer_canonical"] = cid
             entry["blocking"] = _is_blocking_finding(item)
             entry["status"] = "open"
             entry["first_seen_attempt"] = prior_map.get(key, {}).get("first_seen_attempt", args.attempt)
             entry["last_seen_attempt"] = args.attempt
+            # Never downgrade a blocking finding if a duplicate key appears in the same lane.
+            if key in current_map and current_map[key].get("blocking") and not entry["blocking"]:
+                continue
             current_map[key] = entry
+
+    duplicate_lanes = [cid for cid, files_for_lane in sorted(observed_files.items()) if len(files_for_lane) > 1]
+    missing_lanes = [req for req in required_lanes if req not in observed_reviewers]
 
     merged: list[dict[str, Any]] = list(current_map.values())
     newly_resolved: list[dict[str, Any]] = []
+    carried_forward: list[dict[str, Any]] = []
     resolved_count = 0
     for key, prev_item in prior_map.items():
         if key not in current_map:
-            resolved_entry = dict(prev_item)
-            if prev_item.get("status", "open") == "open":
-                resolved_entry["status"] = "resolved"
-                resolved_entry["resolved_attempt"] = args.attempt
-                newly_resolved.append(resolved_entry)
-                resolved_count += 1
-            merged.append(resolved_entry)
+            prev_status = prev_item.get("status", "open")
+            prev_cid = _canonical_lane_id(str(prev_item.get("reviewer_canonical") or prev_item.get("reviewer") or ""))
+            # NEVER auto-resolve an open finding if its reviewer did not run in this attempt
+            # (even if the lane was skipped on a smaller delta, or if reviewer is missing).
+            if prev_status == "open" and (not prev_cid or prev_cid not in observed_reviewers):
+                carried = dict(prev_item)
+                carried["carried_forward"] = True
+                carried_forward.append(carried)
+                merged.append(carried)
+            else:
+                resolved_entry = dict(prev_item)
+                if prev_status == "open":
+                    resolved_entry["status"] = "resolved"
+                    resolved_entry["resolved_attempt"] = args.attempt
+                    newly_resolved.append(resolved_entry)
+                    resolved_count += 1
+                merged.append(resolved_entry)
 
-    open_blocking = sum(1 for item in current_map.values() if item["blocking"])
-    open_advisory = sum(1 for item in current_map.values() if not item["blocking"])
+    active_open = [item for item in merged if item.get("status") == "open"]
+    open_blocking = sum(1 for item in active_open if item.get("blocking"))
+    open_advisory = sum(1 for item in active_open if not item.get("blocking"))
 
-    if open_blocking == 0:
+    coverage_errors: list[str] = []
+    if not observed_reviewers and not skipped_lanes:
+        coverage_errors.append(f"no lane JSON outputs found in {input_dir}")
+    if duplicate_lanes:
+        coverage_errors.append(f"duplicate lane outputs: {', '.join(duplicate_lanes)}")
+    if missing_lanes:
+        coverage_errors.append(f"missing required lane outputs: {', '.join(missing_lanes)}")
+    if getattr(args, "require_reviewed_sha", False) and not (args.reviewed_sha or "").strip():
+        coverage_errors.append("missing --reviewed-sha")
+
+    if open_blocking == 0 and not coverage_errors:
         verdict = "approve"
     elif args.attempt >= args.max_attempts:
         verdict = "escalate"
@@ -3707,9 +4010,14 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
         "open_blocking": open_blocking,
         "open_advisory": open_advisory,
         "resolved_count": resolved_count,
+        "carried_forward_count": len(carried_forward),
+        "observed_lanes": sorted(observed_reviewers),
+        "required_lanes": required_lanes,
+        "missing_lanes": missing_lanes,
+        "coverage_errors": coverage_errors,
     }
     ledger_out = {**base_out, "findings": sorted(merged, key=sort_key)}
-    summary_out = {**base_out, "findings": sorted(list(current_map.values()) + newly_resolved, key=sort_key)}
+    summary_out = {**base_out, "findings": sorted(list(current_map.values()) + carried_forward + newly_resolved, key=sort_key)}
 
     if ledger_path:
         atomic_write_json(ledger_path, ledger_out)
@@ -3721,7 +4029,7 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
         print(f"verdict={verdict} open_blocking={open_blocking} open_advisory={open_advisory} resolved={resolved_count}")
     else:
         print(json.dumps(print_out, indent=2, sort_keys=True))
-    if args.fail_on_blocking and open_blocking > 0:
+    if args.fail_on_blocking and (open_blocking > 0 or coverage_errors):
         return EXIT_FAIL
     return EXIT_OK
 
@@ -3820,23 +4128,41 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
         return EXIT_FAIL
     data = parsed
 
-    verdict = str(data.get("verdict") or data.get("status") or "").strip().lower()
-    allowed = ("approve", "approved", "pass", "revise", "needs-fixes", "gaps_found", "escalate", "reject")
+    raw_verdict = str(data.get("verdict") or "").strip().lower()
+    raw_status = str(data.get("status") or "").strip().lower()
+    verdict = raw_verdict or raw_status
+    allowed = (
+        "approve",
+        "approved",
+        "pass",
+        "done",
+        "revise",
+        "needs-fixes",
+        "changes_required",
+        "blocked",
+        "gaps_found",
+        "escalate",
+        "reject",
+    )
+    approvals = ("approve", "approved", "pass", "done")
     if verdict not in allowed:
         errors.append(f"invalid verdict/status {verdict!r} (expected one of {allowed})")
+    if raw_verdict and raw_status and (raw_verdict in approvals) != (raw_status in approvals):
+        errors.append(f"conflicting verdict={raw_verdict!r} and status={raw_status!r}")
     if args.expected_sha:
         got_sha = str(data.get("reviewed_sha") or data.get("commit_sha") or data.get("dossier_sha256") or "").strip()
         if got_sha != args.expected_sha:
             errors.append(f"verdict SHA mismatch: expected {args.expected_sha}, got {got_sha!r}")
-    if args.require_approve and verdict not in ("approve", "approved", "pass"):
-        errors.append(f"verdict must be approve/approved/pass, got {verdict!r}")
-    if (
-        "open_blocking" in data
-        and isinstance(data["open_blocking"], int)
-        and data["open_blocking"] > 0
-        and verdict in ("approve", "approved", "pass")
-    ):
-        errors.append(f"cannot approve with open_blocking={data['open_blocking']}")
+    if args.require_approve and verdict not in approvals:
+        errors.append(f"verdict must be one of {approvals}, got {verdict!r}")
+    if "open_blocking" in data and verdict in approvals:
+        ob = data["open_blocking"]
+        if isinstance(ob, bool) or not isinstance(ob, int):
+            errors.append(f"open_blocking must be an integer, got {ob!r}")
+        elif ob > 0:
+            errors.append(f"cannot approve with open_blocking={ob}")
+    if verdict in approvals and (data.get("coverage_errors") or data.get("missing_lanes")):
+        errors.append("cannot approve with non-empty coverage_errors or missing_lanes")
 
     out = {"ok": not errors, "verdict": verdict, "mode": args.mode, "errors": errors}
     if args.format == "json":
@@ -4004,11 +4330,40 @@ def cmd_receipt(args: argparse.Namespace) -> int:
             emit_stderr_digest("receipt", [f"invalid verify JSON: {exc}"])
             return EXIT_TEMPFAIL
     req_state = resolve_requirements_state(repo)
+    warnings: list[str] = []
+    publish_outcome = getattr(args, "publish_outcome", "") or "unknown"
+    v_status_from_json = str(verification.get("status") or "").strip() if isinstance(verification, dict) else ""
+    verify_status = getattr(args, "verify_status", "") or v_status_from_json or "unknown"
+    if not base_sha:
+        warnings.append("missing base_sha")
+    if not head_sha:
+        warnings.append("missing head_sha")
+    if not review:
+        warnings.append("missing review ledger")
+    else:
+        rev_sha = str(review.get("reviewed_sha") or "").strip()
+        if head_sha and rev_sha and rev_sha != head_sha:
+            warnings.append(f"ledger reviewed_sha ({rev_sha}) != receipt head_sha ({head_sha})")
+        elif head_sha and not rev_sha:
+            warnings.append("ledger missing reviewed_sha")
+        if int(review.get("open_blocking") or 0) > 0:
+            warnings.append(f"review ledger has open_blocking={review.get('open_blocking')}")
+    if not verification and verify_status == "unknown":
+        warnings.append("missing verification evidence")
+    elif isinstance(verification, dict) and verification:
+        v_head = str(verification.get("head_sha") or "").strip()
+        if head_sha and v_head and v_head != head_sha:
+            warnings.append(f"verify JSON head_sha ({v_head}) != receipt head_sha ({head_sha})")
+        if verify_status not in ("passed", "pass"):
+            warnings.append(f"verification status is '{verify_status}'")
+
     rec = {
         "schema": "gc.receipt.v1",
         "workflow_id": args.workflow_id or "",
         "tier": args.tier or "",
         "publish_mode": args.publish_mode or "ff_local",
+        "publish_outcome": publish_outcome,
+        "verify_status": verify_status,
         "base_sha": base_sha,
         "head_sha": head_sha,
         "commits": commits,
@@ -4017,16 +4372,19 @@ def cmd_receipt(args: argparse.Namespace) -> int:
         "verification": verification,
         "review": {
             "verdict": review.get("verdict", ""),
+            "reviewed_sha": review.get("reviewed_sha", ""),
             "open_blocking": review.get("open_blocking", 0),
             "open_advisory": review.get("open_advisory", 0),
             "resolved_count": review.get("resolved_count", 0),
         } if review else {},
+        "warnings": warnings,
     }
     md_lines = [
         f"# Run Receipt: {rec['workflow_id'] or head_sha[:10] or repo.name}",
         "",
         f"- **Tier:** `{rec['tier'] or 'standard'}`",
-        f"- **Publish Mode:** `{rec['publish_mode']}`",
+        f"- **Publish Mode:** `{rec['publish_mode']}` (outcome: `{publish_outcome}`)",
+        f"- **Verification:** `{verify_status}`",
         f"- **Range:** `{base_sha[:10] or '-'}..{head_sha[:10] or '-'}`",
         f"- **Requirements:** `{req_state['status']}` (`{req_state['rel_path'] or 'none'}`)",
         f"- **Commits:** {len(commits)}",
@@ -4034,9 +4392,15 @@ def cmd_receipt(args: argparse.Namespace) -> int:
     ]
     if rec["review"]:
         md_lines.append(f"- **Review:** `{rec['review']['verdict']}` (blocking={rec['review']['open_blocking']}, resolved={rec['review']['resolved_count']})")
+    if warnings:
+        md_lines.extend(["", "## Warnings", *[f"- {w}" for w in warnings]])
     if commits:
         md_lines.extend(["", "## Commits", *[f"- {c}" for c in commits]])
     md = "\n".join(md_lines) + "\n"
+
+    if getattr(args, "strict", False) and warnings:
+        emit_stderr_digest("receipt", warnings)
+        return EXIT_FAIL
 
     art_root = Path(args.artifact_root) if args.artifact_root else None
     out_json = Path(args.output_json) if args.output_json else (art_root / "receipt.json" if art_root else None)
@@ -4434,9 +4798,12 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     policy = fm.get("convoy") if isinstance(fm.get("convoy"), dict) else {}
     ns = _infer_namespace(raw_mode, args.namespace, fm, policy)
 
+    plan_sha256 = sha256_file(plan_path)
     root_meta = _fetch_root_metadata(root_id, dry_run=args.dry_run)
     var_convoy = str(root_meta.get("gc.var.convoy_id") or "").strip()
     input_convoy = str(root_meta.get("gc.input_convoy_id") or "").strip()
+    pending_convoy = str(root_meta.get(f"gc.{ns}.pending_convoy_id") or "").strip()
+    recorded_plan_sha = str(root_meta.get(f"gc.{ns}.plan_sha256") or "").strip()
 
     # Check idempotency across generic and preset keys.
     candidate_keys = [f"gc.{ns}.convoy_id"]
@@ -4452,7 +4819,25 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             break
     if not existing and input_convoy and input_convoy != var_convoy:
         existing = input_convoy
+    if pending_convoy and pending_convoy != existing:
+        emit_stderr_digest(
+            "mint-convoy",
+            [
+                f"ambiguous partial mint state on {root_id}: pending_convoy_id={pending_convoy} "
+                f"(recorded plan_sha256={recorded_plan_sha[:12] or 'unset'}); clean up or reconcile before retrying",
+            ],
+        )
+        return EXIT_FAIL
     if existing:
+        if recorded_plan_sha and recorded_plan_sha != plan_sha256:
+            emit_stderr_digest(
+                "mint-convoy",
+                [
+                    f"plan changed after convoy {existing} was minted "
+                    f"(recorded {recorded_plan_sha[:12]} != current {plan_sha256[:12]})",
+                ],
+            )
+            return EXIT_FAIL
         count_val = (
             root_meta.get(f"gc.{ns}.item_count")
             or (root_meta.get("gc.docs_sweep.edit_count") if ns == "docs_sweep" else None)
@@ -4463,6 +4848,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             "convoy_id": existing,
             "namespace": ns,
             "count": int(count_val),
+            "plan_sha256": plan_sha256,
             "short_circuit": False,
             "idempotent_skip": True,
         }
@@ -4471,8 +4857,9 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
     # Merge policy defaults with preset defaults and explicit CLI flags.
     max_files = args.max_files_per_unit
-    if max_files is None and isinstance(policy.get("max_files_per_unit"), int):
-        max_files = int(policy["max_files_per_unit"])
+    raw_mf = policy.get("max_files_per_unit")
+    if max_files is None and isinstance(raw_mf, int) and not isinstance(raw_mf, bool):
+        max_files = int(raw_mf)
     if max_files is None and ns == "docs_sweep":
         max_files = 2
 
@@ -4550,6 +4937,19 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
     c_out = _gc_bd_run("create", "--json", convoy_title, "-t", "convoy", "--metadata", json.dumps(convoy_meta, sort_keys=True)).stdout
     convoy_id = _extract_bead_id(c_out)
+    # Record pending convoy and plan digest immediately so mid-mint interruption fails closed on retry.
+    _gc_bd_run(
+        "update",
+        root_id,
+        "--metadata",
+        json.dumps(
+            {
+                f"gc.{ns}.pending_convoy_id": convoy_id,
+                f"gc.{ns}.plan_sha256": plan_sha256,
+            },
+            sort_keys=True,
+        ),
+    )
 
     id_map: dict[str, str] = {}
     for u in units:
@@ -4592,6 +4992,8 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         "gc.input_convoy_id": convoy_id,
         f"gc.{ns}.convoy_id": convoy_id,
         f"gc.{ns}.item_count": str(len(units)),
+        f"gc.{ns}.plan_sha256": plan_sha256,
+        f"gc.{ns}.pending_convoy_id": "",
     }
     if ns == "build":
         root_update["gc.build.implementation_convoy_id"] = convoy_id
@@ -4601,8 +5003,341 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         root_update["gc.docs_sweep.edit_count"] = str(len(units))
     _gc_bd_run("update", root_id, "--metadata", json.dumps(root_update, sort_keys=True))
 
-    out = {"convoy_id": convoy_id, "namespace": ns, "count": len(units), "short_circuit": False}
+    out = {"convoy_id": convoy_id, "namespace": ns, "count": len(units), "plan_sha256": plan_sha256, "short_circuit": False}
     print(json.dumps(out, sort_keys=True) if args.format == "json" else f"convoy_id={convoy_id} namespace={ns} count={len(units)}")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# Unified, formula-agnostic execution context resolver (34. resolve-context)
+# ---------------------------------------------------------------------------
+
+_SCOPE_ITER_RE = re.compile(r"\.iteration\.(\d+)(?:\.|$)")
+_NS_META_KEY_RE = re.compile(
+    r"^gc\.([a-z][a-z0-9_-]*)\.(?:worktree|work_dir|integration_worktree|integration_work_dir|integration_sha|base_sha|head_sha|final_sha|artifact_root)$"
+)
+_RESERVED_NS = {"context", "transition", "guard", "verify", "review", "var", "worktree", "mint", "ralph", "scope"}
+
+
+def _meta_str(meta: Mapping[str, Any], key: str) -> str:
+    val = meta.get(key)
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    return str(val).strip()
+
+
+def _first_meta(meta: Mapping[str, Any], keys: Sequence[str]) -> str:
+    for k in keys:
+        if not k:
+            continue
+        v = _meta_str(meta, k)
+        if v:
+            return v
+    return ""
+
+
+def _check_work_dir_consistency(meta: Mapping[str, Any], label: str) -> str:
+    wd = _meta_str(meta, "work_dir")
+    gc_wd = _meta_str(meta, "gc.work_dir")
+    if wd and gc_wd and wd != gc_wd:
+        raise ValueError(f"{label} work_dir mismatch: work_dir='{wd}' != gc.work_dir='{gc_wd}'")
+    return gc_wd or wd
+
+
+def _infer_context_namespace(
+    explicit_ns: str,
+    step_meta: Mapping[str, Any],
+    root_meta: Mapping[str, Any],
+) -> str:
+    for cand in (
+        explicit_ns,
+        _meta_str(step_meta, "gc.context.namespace"),
+        _meta_str(step_meta, "gc.transition.namespace"),
+        _meta_str(root_meta, "gc.context.namespace"),
+    ):
+        if cand:
+            return cand
+    found: list[str] = []
+    for k in sorted(root_meta):
+        m = _NS_META_KEY_RE.match(k)
+        if m:
+            ns = m.group(1)
+            if ns not in _RESERVED_NS and ns not in found and _meta_str(root_meta, k):
+                found.append(ns)
+    if len(found) == 1:
+        return found[0]
+    for pref in ("docs_sweep", "bugfix", "build", "research"):
+        if pref in found:
+            return pref
+    return found[0] if found else ""
+
+
+def _extract_enclosing_attempt(step_meta: Mapping[str, Any]) -> str:
+    scope_ref = _meta_str(step_meta, "gc.scope_ref")
+    if scope_ref:
+        matches = _SCOPE_ITER_RE.findall(scope_ref)
+        if matches:
+            return matches[0]
+    env_iter = os.environ.get("GC_ITERATION", "").strip()
+    if env_iter:
+        return env_iter
+    return _meta_str(step_meta, "gc.attempt") or "1"
+
+
+def _fetch_bead_meta_with_retry(bead_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fetch full bead dict and its metadata dict via gc bd show with 3x retry."""
+    last_err = ""
+    for attempt in range(1, 4):
+        try:
+            proc = _gc_bd_run("show", bead_id, "--json")
+            parsed = json.loads(proc.stdout)
+            obj = parsed[0] if isinstance(parsed, list) and parsed else parsed
+            if isinstance(obj, dict):
+                meta = obj.get("metadata")
+                return obj, dict(meta) if isinstance(meta, dict) else {}
+            last_err = f"unexpected JSON shape for {bead_id}"
+        except (OpsError, json.JSONDecodeError) as exc:
+            last_err = str(exc)
+        if attempt < 3:
+            time.sleep(attempt)
+    raise OpsError(f"gc bd show {bead_id} failed after 3 attempts: {last_err}")
+
+
+def resolve_execution_context(
+    *,
+    bead_id: str = "",
+    repo_override: str = "",
+    base_sha_override: str = "",
+    head_sha_override: str = "",
+    artifact_root_override: str = "",
+    namespace_override: str = "",
+    scope: str = "auto",
+    fallback_repo: str = "",
+    work_dir_keys_csv: str = "",
+    base_sha_keys_csv: str = "",
+    head_sha_keys_csv: str = "",
+    artifact_root_keys_csv: str = "",
+    require_clean: bool = False,
+    require_committed: bool = False,
+    allow_empty_range: bool = False,
+) -> dict[str, Any]:
+    """Resolve and validate execution context (checkout, base, head, artifact_root, attempt)
+    agnostically across any formula using canonical generic keys, custom namespaces, or
+    explicit key overrides. Fails closed on inconsistencies or missing committed ranges.
+    """
+    step_meta: dict[str, Any] = {}
+    root_meta: dict[str, Any] = {}
+    anchor_meta: dict[str, Any] = {}
+    root_id = ""
+    anchor_id = ""
+
+    if bead_id:
+        _, step_meta = _fetch_bead_meta_with_retry(bead_id)
+        root_id = _meta_str(step_meta, "gc.root_bead_id") or bead_id
+        if root_id == bead_id:
+            root_meta = step_meta
+        else:
+            _, root_meta = _fetch_bead_meta_with_retry(root_id)
+
+        anchor_id = _meta_str(root_meta, "gc.source_anchor_id")
+        if not anchor_id:
+            input_convoy = _meta_str(root_meta, "gc.input_convoy_id")
+            if input_convoy:
+                _, convoy_meta = _fetch_bead_meta_with_retry(input_convoy)
+                if _meta_str(convoy_meta, "gc.synthetic_kind") == "drain-unit-convoy":
+                    anchor_id = _meta_str(convoy_meta, "gc.drain_member_id")
+        if anchor_id and anchor_id not in (bead_id, root_id):
+            _, anchor_meta = _fetch_bead_meta_with_retry(anchor_id)
+
+    explicit_ns_set = bool(
+        namespace_override.strip()
+        or _meta_str(step_meta, "gc.context.namespace")
+        or _meta_str(step_meta, "gc.transition.namespace")
+        or _meta_str(root_meta, "gc.context.namespace")
+    )
+    ns = _infer_context_namespace(namespace_override, step_meta, root_meta)
+    eff_scope = scope
+    if eff_scope == "auto":
+        if _meta_str(step_meta, "gc.guard.bundle") == "integration" or _meta_str(step_meta, "gc.verify.mode") == "integration":
+            eff_scope = "integration"
+        else:
+            eff_scope = "step"
+
+    # Custom key lists from CLI or bead metadata (formula-agnostic extensibility).
+    wd_keys = parse_csv_arg(work_dir_keys_csv or _meta_str(step_meta, "gc.context.work_dir_keys") or _meta_str(root_meta, "gc.context.work_dir_keys"))
+    base_keys = parse_csv_arg(base_sha_keys_csv or _meta_str(step_meta, "gc.context.base_sha_keys") or _meta_str(root_meta, "gc.context.base_sha_keys"))
+    head_keys = parse_csv_arg(head_sha_keys_csv or _meta_str(step_meta, "gc.context.head_sha_keys") or _meta_str(root_meta, "gc.context.head_sha_keys"))
+    art_keys = parse_csv_arg(artifact_root_keys_csv or _meta_str(step_meta, "gc.context.artifact_root_keys") or _meta_str(root_meta, "gc.context.artifact_root_keys"))
+
+    # 1. Checkout / worktree path (checking work_dir vs gc.work_dir consistency on relevant beads).
+    step_wd = _check_work_dir_consistency(step_meta, "step") if (step_meta and eff_scope != "root") else ""
+    root_wd = _check_work_dir_consistency(root_meta, "root") if root_meta else ""
+    anchor_wd = _check_work_dir_consistency(anchor_meta, "anchor") if (anchor_meta and eff_scope == "step") else ""
+
+    preset_int_wd = () if explicit_ns_set else ("gc.build.integration_worktree", "gc.build.integration_work_dir", "gc.build.shared_worktree", "gc.docs_sweep.worktree")
+    ns_int_keys = [f"gc.{ns}.integration_worktree", f"gc.{ns}.integration_work_dir", f"gc.{ns}.worktree", f"gc.{ns}.work_dir"] if ns else []
+
+    repo_path = repo_override.strip()
+    if not repo_path and wd_keys:
+        repo_path = _first_meta(step_meta, wd_keys) or _first_meta(root_meta, wd_keys) or _first_meta(anchor_meta, wd_keys)
+    elif not repo_path:
+        if eff_scope == "root":
+            repo_path = _meta_str(root_meta, "gc.context.work_dir") or root_wd
+        elif eff_scope == "integration":
+            repo_path = (
+                _meta_str(step_meta, "gc.context.work_dir")
+                or step_wd
+                or _meta_str(root_meta, "gc.context.work_dir")
+                or _first_meta(root_meta, ns_int_keys)
+                or _first_meta(root_meta, preset_int_wd)
+                or root_wd
+            )
+        else:
+            # step scope: step -> anchor -> custom namespace -> preset worktrees -> root
+            repo_path = (
+                _meta_str(step_meta, "gc.context.work_dir")
+                or step_wd
+                or anchor_wd
+                or _meta_str(root_meta, "gc.context.work_dir")
+                or _first_meta(root_meta, ns_int_keys)
+                or _first_meta(root_meta, preset_int_wd)
+                or root_wd
+            )
+    if not repo_path:
+        repo_path = fallback_repo.strip()
+
+    # 2. Base SHA
+    preset_base = () if explicit_ns_set else ("gc.implementation.base_sha", "gc.build.base_sha", "gc.bugfix.base_sha", "gc.docs_sweep.base_sha")
+    base_sha = base_sha_override.strip()
+    if not base_sha and base_keys:
+        base_sha = _first_meta(step_meta, base_keys) or (_first_meta(anchor_meta, base_keys) if eff_scope == "step" else "") or _first_meta(root_meta, base_keys)
+    elif not base_sha:
+        ns_base = (f"gc.{ns}.base_sha",) if ns else ()
+        anchor_base = _first_meta(anchor_meta, ("gc.implementation.base_sha", "gc.base_sha", "base_sha")) if eff_scope == "step" else ""
+        base_sha = (
+            _first_meta(step_meta, ("gc.context.base_sha", "gc.base_sha", "base_sha"))
+            or anchor_base
+            or _first_meta(root_meta, ("gc.context.base_sha", "gc.base_sha", *ns_base, *preset_base, "base_sha"))
+        )
+
+    # 3. Claimed Head SHA
+    preset_head = () if explicit_ns_set else ("gc.implementation.head_sha", "gc.build.integration_sha", "gc.bugfix.head_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha")
+    claimed_head_sha = head_sha_override.strip()
+    if not claimed_head_sha and head_keys:
+        claimed_head_sha = _first_meta(step_meta, head_keys) or (_first_meta(anchor_meta, head_keys) if eff_scope == "step" else "") or _first_meta(root_meta, head_keys)
+    elif not claimed_head_sha:
+        ns_head = (f"gc.{ns}.integration_sha", f"gc.{ns}.head_sha", f"gc.{ns}.final_sha") if ns else ()
+        anchor_head = _first_meta(anchor_meta, ("gc.implementation.head_sha", "gc.head_sha", "commit_sha", "head_sha")) if eff_scope == "step" else ""
+        claimed_head_sha = (
+            _first_meta(step_meta, ("gc.context.head_sha", "gc.head_sha", "commit_sha", "head_sha"))
+            or anchor_head
+            or _first_meta(root_meta, ("gc.context.head_sha", "gc.head_sha", *ns_head, *preset_head, "commit_sha", "head_sha"))
+        )
+
+    # 4. Artifact Root
+    preset_art = () if explicit_ns_set else ("gc.build.artifact_root", "gc.bugfix.artifact_root", "gc.docs_sweep.artifact_root", "gc.research.artifact_root")
+    artifact_root = artifact_root_override.strip()
+    if not artifact_root and art_keys:
+        artifact_root = _first_meta(step_meta, art_keys) or _first_meta(root_meta, art_keys)
+    elif not artifact_root:
+        ns_art = (f"gc.{ns}.artifact_root",) if ns else ()
+        artifact_root = (
+            _first_meta(step_meta, ("gc.context.artifact_root", "gc.artifact_root"))
+            or _first_meta(root_meta, ("gc.context.artifact_root", "gc.artifact_root", *ns_art, *preset_art, "gc.var.artifact_root"))
+        )
+
+    attempt = _extract_enclosing_attempt(step_meta) if step_meta else (os.environ.get("GC_ITERATION", "").strip() or "1")
+    logical_step = _meta_str(step_meta, "gc.logical_bead_id") or _meta_str(step_meta, "gc.step_id") or bead_id or "local"
+    logical_key = f"{root_id or 'local'}:{logical_step}"
+
+    # 5. Fail-closed Git validation
+    live_head = ""
+    resolved_base = ""
+    if require_clean or require_committed:
+        if not repo_path:
+            raise ValueError("could not resolve checkout directory")
+        rp = Path(repo_path)
+        if not rp.is_dir():
+            raise ValueError(f"worktree directory does not exist: {repo_path}")
+        if not is_git_repo(rp):
+            raise ValueError(f"not a git worktree: {repo_path}")
+        if require_clean:
+            st = git_run(rp, "status", "--porcelain")
+            if st.returncode != 0:
+                raise OpsError(f"git status failed in {repo_path}: {st.stderr.strip()}")
+            if st.stdout.strip():
+                raise ValueError(f"dirty worktree in {repo_path}:\n{st.stdout.strip()}")
+        hp = git_run(rp, "rev-parse", "--verify", "HEAD^{commit}")
+        if hp.returncode != 0 or not hp.stdout.strip():
+            raise OpsError(f"git rev-parse HEAD failed in {repo_path}: {hp.stderr.strip()}")
+        live_head = hp.stdout.strip()
+        if require_committed:
+            if not base_sha:
+                raise ValueError("committed check requires a non-empty base_sha (refusing implicit working-tree diff)")
+            bp = git_run(rp, "rev-parse", "--verify", f"{base_sha}^{{commit}}")
+            if bp.returncode != 0 or not bp.stdout.strip():
+                raise ValueError(f"base_sha '{base_sha}' is not a valid commit in {repo_path}")
+            resolved_base = bp.stdout.strip()
+            if claimed_head_sha:
+                cp = git_run(rp, "rev-parse", "--verify", f"{claimed_head_sha}^{{commit}}")
+                if cp.returncode != 0 or not cp.stdout.strip():
+                    raise ValueError(f"claimed head_sha '{claimed_head_sha}' is not a valid commit in {repo_path}")
+                resolved_claimed = cp.stdout.strip()
+                if resolved_claimed != live_head:
+                    raise ValueError(f"claimed head_sha ({resolved_claimed}) does not match live HEAD ({live_head}) in {repo_path}")
+            if not allow_empty_range and live_head == resolved_base:
+                raise ValueError(f"no new commits: HEAD ({live_head}) == base_sha ({resolved_base})")
+            anc = git_run(rp, "merge-base", "--is-ancestor", resolved_base, live_head)
+            if anc.returncode != 0:
+                raise ValueError(f"base_sha ({resolved_base}) is not an ancestor of HEAD ({live_head})")
+    elif repo_path and Path(repo_path).is_dir() and is_git_repo(Path(repo_path)):
+        hp = git_run(Path(repo_path), "rev-parse", "--verify", "HEAD^{commit}")
+        if hp.returncode == 0:
+            live_head = hp.stdout.strip()
+
+    return {
+        "ok": True,
+        "bead_id": bead_id,
+        "root_id": root_id,
+        "anchor_id": anchor_id,
+        "namespace": ns,
+        "scope": eff_scope,
+        "repo_path": repo_path,
+        "base_sha": resolved_base or base_sha,
+        "claimed_head_sha": claimed_head_sha,
+        "live_head_sha": live_head,
+        "head_sha": live_head or claimed_head_sha,
+        "artifact_root": artifact_root,
+        "attempt": attempt,
+        "logical_step_key": logical_key,
+    }
+
+
+def cmd_resolve_context(args: argparse.Namespace) -> int:
+    try:
+        ctx = resolve_execution_context(
+            bead_id=args.bead_id or os.environ.get("GC_BEAD_ID", "").strip(),
+            repo_override=args.repo,
+            base_sha_override=args.base_sha,
+            head_sha_override=args.head_sha,
+            artifact_root_override=args.artifact_root,
+            namespace_override=args.namespace,
+            scope=args.scope,
+            fallback_repo=args.fallback_repo,
+            work_dir_keys_csv=args.work_dir_keys,
+            base_sha_keys_csv=args.base_sha_keys,
+            head_sha_keys_csv=args.head_sha_keys,
+            artifact_root_keys_csv=args.artifact_root_keys,
+            require_clean=args.require_clean,
+            require_committed=args.require_committed,
+            allow_empty_range=args.allow_empty_range,
+        )
+    except ValueError as exc:
+        emit_stderr_digest("resolve-context", [str(exc)])
+        return EXIT_FAIL
+    print(json.dumps(ctx, indent=2, sort_keys=True))
     return EXIT_OK
 
 
@@ -4731,6 +5466,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_diff_flags(p)
     p.add_argument("--bundle", choices=("work", "integration", "docs", "all"), default="work")
     p.add_argument("--artifact-root", default="")
+    p.add_argument("--approval", default="")
+    p.add_argument("--expected-sha", default="")
     p.add_argument("--skip-diff-guard", action="store_true")
     p.add_argument("--strict", action="store_true")
     p.set_defaults(func=cmd_gate)
@@ -4782,6 +5519,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--attempt", type=int, default=1)
     p.add_argument("--max-attempts", type=int, default=4)
     p.add_argument("--reviewed-sha", default="")
+    p.add_argument("--require-reviewed-sha", action="store_true")
+    p.add_argument("--lanes-file", default="")
+    p.add_argument("--required-lanes", default="")
     p.add_argument("--mode", choices=("plan", "code"), default="code")
     p.add_argument("--fail-on-blocking", action="store_true")
     p.add_argument("--format", choices=("json", "text"), default="json")
@@ -4819,6 +5559,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("findings-mechanics", help="Validate lane JSON files against findings schema")
     p.add_argument("--input-dir", required=True)
     p.add_argument("--mode", choices=("auto", "code", "plan", "generic"), default="auto")
+    p.add_argument("--lanes-file", default="")
+    p.add_argument("--required-lanes", default="")
     p.add_argument("--format", choices=("json", "text"), default="json")
     p.set_defaults(func=cmd_findings_mechanics)
 
@@ -4869,6 +5611,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verify-json", default="")
     p.add_argument("--tier", default="")
     p.add_argument("--publish-mode", default="ff_local")
+    p.add_argument("--publish-outcome", default="unknown")
+    p.add_argument("--verify-status", default="")
+    p.add_argument("--strict", action="store_true")
     p.add_argument("--workflow-id", default="")
     p.add_argument("--output-json", default="")
     p.add_argument("--output-md", default="")
@@ -4909,6 +5654,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--format", choices=("json", "text"), default="json")
     p.set_defaults(func=cmd_mint_convoy)
+
+    # 33. resolve-context
+    p = sub.add_parser("resolve-context", help="Formula-agnostic fail-closed execution context resolver")
+    p.add_argument("--bead-id", default="")
+    p.add_argument("--repo", default="")
+    p.add_argument("--base-sha", default="")
+    p.add_argument("--head-sha", default="")
+    p.add_argument("--artifact-root", default="")
+    p.add_argument("--namespace", default="")
+    p.add_argument("--scope", choices=("auto", "step", "integration", "root"), default="auto")
+    p.add_argument("--fallback-repo", default="")
+    p.add_argument("--work-dir-keys", default="")
+    p.add_argument("--base-sha-keys", default="")
+    p.add_argument("--head-sha-keys", default="")
+    p.add_argument("--artifact-root-keys", default="")
+    p.add_argument("--require-clean", action="store_true")
+    p.add_argument("--require-committed", action="store_true")
+    p.add_argument("--allow-empty-range", action="store_true")
+    p.set_defaults(func=cmd_resolve_context)
 
     return parser
 

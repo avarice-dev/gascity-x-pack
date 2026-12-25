@@ -15,7 +15,7 @@ Prefer first-class commands over hand-rolled `jq`/`bd`/`herdr` pipelines:
 - **City pack commands:** `gc {{ $b }} --help` (and `gc {{ $b }} <cmd> --help`; implementations in `{{ .ConfigDir }}/commands/`).
 - **Health & custom checks:** `gc doctor` / `gc doctor --verbose` (custom checks in `{{ .ConfigDir }}/doctor/`).
 - **Config, runtime & prompts:** `gc config show --validate` | `--json`, `gc agent list --json`, `gc status --json`, `gc session list --json`, `gc prime --strict <agent>`.
-- **Formulas & orders:** `gc formula list` / `gc formula show <name> --json`, `gc order list` / `gc order check`.
+- **Formulas & orders:** `gc formula catalog` / `gc formula show <name> --json`, `gc order list` / `gc order check`.
 - **Beads JSON (two-step capture — never pipe `2>&1` or `2>/dev/null` directly into `jq`):**
   ```bash
   RAW=$(gc bd [--rig <rig>] show <id> --json 2>/dev/null) || { echo "bd show failed" >&2; exit 1; }

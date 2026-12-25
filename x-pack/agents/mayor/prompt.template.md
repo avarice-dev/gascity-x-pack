@@ -15,5 +15,5 @@ Your job is to inspect live state accurately, plan and dispatch work through for
 
 - **Coordinator playbook (planning, beads, slinging):** read `{{ .ConfigDir }}/skills/mayor-ops/SKILL.md`.
 - **Agents & providers:** `gc agent list --json` / `gc config show --json` / `gc status --json` (source definitions in `{{ .ConfigDir }}/agents/`).
-- **Runnable formulas & variables:** `gc formula list` and `gc formula show <name> --json`.
+- **Runnable formulas & variables:** `gc formula catalog` (user-facing workflows only; sub-formulas are hidden) and `gc formula show <name> --json`.
 - **Rigs & local paths:** `{{ .CityRoot }}/.gc/site.toml` and `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} rig-audit`.

@@ -582,7 +582,7 @@ Writes the final learning directly into `docs/solutions/`.
 ## Related Agents & Workflows
 
 - Discover available specialist reviewer/researcher roles live via `gc agent list --json`.
-- Discover runnable workflows (such as planning or research formulas) live via `gc formula list`.
+- Discover runnable workflows (such as planning or research formulas) live via `gc formula catalog`.
 
 
 ## Headless Write Fence (`H4`)

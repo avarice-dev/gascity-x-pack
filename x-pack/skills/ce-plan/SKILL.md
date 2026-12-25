@@ -373,7 +373,7 @@ Announce the decision and the intent briefly before continuing. Examples:
 
 #### 1.3 External Research (Conditional)
 
-If Step 1.2 indicates external research is useful, run external research by the **intent** classified in Stage 2 (directly when tools are available, or via a research formula/worker discovered via `gc formula list` / `gc config show --json`):
+If Step 1.2 indicates external research is useful, run external research by the **intent** classified in Stage 2 (directly when tools are available, or via a research formula/worker discovered via `gc formula catalog` / `gc config show --json`):
 
 - **Implementation-guidance** — research best practices and official framework/library documentation against the exact frameworks/versions from Phase 1.1 where available.
 - **Landscape / option-discovery** — map external options/prior art without leaking private codebase content. When the request targets projects on a code host (e.g., "competitors on GitHub"), cover: project names and URLs, release recency and activity, CLI/UX shape, install path, docs and examples, plugin/extension surfaces, recurring issue themes, and license — treating star counts as a weak signal only.

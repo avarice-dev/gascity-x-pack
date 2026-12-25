@@ -155,11 +155,16 @@ class BuildArtifactCheck(MockCase):
 
 
 class ImplementationReviewGate(MockCase):
-    def arrange(self, mode="agent", verdict="done", reviewed="abc", head="abc", report="/r.md"):
+    def arrange(self, mode="agent", verdict="done", reviewed="abc", head="abc", report="/r.md", verified="true", verified_sha=None):
         root = {
             "gc.var.review_mode": mode, "gc.build.code_review_sha": reviewed,
             "gc.build.integration_sha": head, "gc.build.code_review_report_path": report,
         }
+        if verified is not None:
+            root["gc.build.integration_verified"] = verified
+        vsha = head if verified_sha is None else verified_sha
+        if vsha is not None:
+            root["gc.build.integration_verified_sha"] = vsha
         rows = [
             bead("dr-check", metadata={"gc.root_bead_id": "dr-root", "gc.attempt": "1", "gc.step_id": "loop"}),
             bead("dr-root", metadata=root),
@@ -183,7 +188,7 @@ class ImplementationReviewGate(MockCase):
 
     def test_report_mode_needs_only_the_report(self):
         report_file = self.mock.root / "review-report.md"
-        report_file.write_text("# Code Review Report\n", encoding="utf-8")
+        report_file.write_text("---\nstatus: changes_required\n---\n# Code Review Report\n", encoding="utf-8")
         self.arrange(mode="report", verdict="", reviewed="", head="", report=str(report_file))
         self.assertExit(self.gate(), 0, "report mode satisfied")
         self.arrange(mode="report", verdict="", report=str(self.mock.root / "missing.md"))
@@ -1891,8 +1896,10 @@ class TransitionSkipAndSetupReviewTests(MockCase):
         arrange("tiny")
         proc = self.check("transition.sh", "dr-check", GC_RIG_ROOT=str(self.mock.root))
         self.assertExit(proc, 0, "matched")
-        for bid in ("dr-exact", "dr-container", "dr-child"):
+        for bid in ("dr-exact", "dr-container"):
             self.assertEqual(self.mock.bead(bid)["status"], "closed", bid)
+        # P2 #9: skip-on-verdict must NEVER close an already-claimed in_progress step.
+        self.assertEqual(self.mock.bead("dr-child")["status"], "in_progress")
         self.assertEqual(self.mock.bead("dr-keep")["status"], "open")
 
 
@@ -2074,6 +2081,329 @@ class ScGx9PortabilityAndFallbackTests(unittest.TestCase):
                         self.assertIn(expected_prefix, cmd)
                         found += 1
         self.assertEqual(found, 5)
+
+
+class FailClosedAuditRegressions(MockCase):
+    """Negative regression tests for follow-up audit P1 #1-#6 and P2 #7-#10."""
+
+    GC_OPS = OVERLAY_SCRIPTS / "gc_ops.py"
+
+    def run_ops(self, *args: str) -> subprocess.CompletedProcess:
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.run(
+            ["python3", str(self.GC_OPS), *args],
+            check=False, capture_output=True, text=True, env=env, timeout=30,
+        )
+
+    def test_p1_1_committed_bugfix_requirements_mutation_and_head_drift_rejected(self):
+        with TempGitRepo() as repo:
+            sha_a = repo.commit({"docs/REQUIREMENTS.md": "# Req\n", "app.py": "x = 1\n"}, "base")
+            sha_b = repo.commit({"app.py": "x = 2\n"}, "clean fix")
+            sha_c = repo.commit({"docs/REQUIREMENTS.md": "# Req mutated\n"}, "unapproved req mutation")
+
+            # Bugfix root keys must be resolved by repo-guard-check.sh and catch mutation at HEAD (C).
+            self.mock.set_beads(
+                bead("bf-step", metadata={"gc.root_bead_id": "bf-root", "gc.guard.mode": "gate", "gc.guard.bundle": "work"}),
+                bead("bf-root", metadata={"gc.work_dir": str(repo.path), "gc.bugfix.base_sha": sha_a, "gc.bugfix.head_sha": sha_c}),
+            )
+            proc = self.check("repo-guard-check.sh", "bf-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(proc, 1, "unapproved_requirements_mutation")
+
+            # Claiming head=B while live HEAD=C must be rejected by worktree-commit-hygiene.sh,
+            # and checkpoint ref must NOT be created on failure.
+            self.mock.set_beads(
+                bead("hy-step", metadata={"gc.root_bead_id": "hy-root", "base_sha": sha_a, "commit_sha": sha_b, "gc.worktree.checkpoint": "true"}),
+                bead("hy-root", metadata={"gc.work_dir": str(repo.path)}),
+            )
+            proc2 = self.check("worktree-commit-hygiene.sh", "hy-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(proc2, 1, "does not match live HEAD")
+            cp = subprocess.run(
+                ["git", "-C", str(repo.path), "show-ref", "--verify", "refs/gc-checkpoints/hy-root/hy-step"],
+                check=False, capture_output=True, text=True,
+            )
+            self.assertNotEqual(cp.returncode, 0, "checkpoint ref must not be created on failed hygiene")
+
+            # Missing base_sha on committed hygiene check must fail closed.
+            self.mock.set_beads(
+                bead("nb-step", metadata={"gc.root_bead_id": "nb-root"}),
+                bead("nb-root", metadata={"gc.work_dir": str(repo.path)}),
+            )
+            proc3 = self.check("worktree-commit-hygiene.sh", "nb-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(proc3, 1, "base_sha")
+
+    def test_p1_2_implementation_review_requires_verification_and_accessible_worktree(self):
+        self.mock.set_beads(
+            bead("dr-check", metadata={"gc.root_bead_id": "dr-root", "gc.attempt": "1", "gc.step_id": "loop"}),
+            bead("dr-root", metadata={
+                "gc.var.review_mode": "agent",
+                "gc.build.code_review_sha": "abc",
+                "gc.build.integration_sha": "abc",
+                "gc.build.integration_worktree": str(self.mock.root / "nonexistent-wt"),
+            }),
+            bead("dr-apply", status="closed", metadata={
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.outcome": "pass", "code_review.verdict": "done",
+            }),
+        )
+        proc = self.check("review-approved.sh", "dr-check", "--kind", "implementation")
+        self.assertExit(proc, 1, "integration_verified")
+
+        # Even with verification flags, nonexistent integration worktree must fail closed.
+        self.mock.set_beads(
+            bead("dr-check", metadata={"gc.root_bead_id": "dr-root", "gc.attempt": "1", "gc.step_id": "loop"}),
+            bead("dr-root", metadata={
+                "gc.var.review_mode": "agent",
+                "gc.build.code_review_sha": "abc",
+                "gc.build.integration_sha": "abc",
+                "gc.build.integration_verified": "true",
+                "gc.build.integration_verified_sha": "abc",
+                "gc.build.integration_worktree": str(self.mock.root / "nonexistent-wt"),
+            }),
+            bead("dr-apply", status="closed", metadata={
+                "gc.root_bead_id": "dr-root", "gc.attempt": "1",
+                "gc.outcome": "pass", "code_review.verdict": "done",
+            }),
+        )
+        proc2 = self.check("review-approved.sh", "dr-check", "--kind", "implementation")
+        self.assertExit(proc2, 1, "does not exist")
+
+    def test_p1_3_review_ledger_carries_forward_blockers_from_missing_lanes(self):
+        tmp = helpers.tmpdir("ledger_cov")
+        self.addCleanup(shutil.rmtree, tmp)
+        iter1 = tmp / "iter-1"
+        iter2 = tmp / "iter-2"
+        iter1.mkdir()
+        iter2.mkdir()
+        ledger = tmp / "ledger.json"
+
+        (iter1 / "coherence.json").write_text(json.dumps({
+            "reviewer": "coherence",
+            "findings": [{
+                "title": "Critical plan gap",
+                "severity": "P0",
+                "confidence": 90,
+                "section": "plan",
+            }],
+        }))
+        (iter1 / "feasibility.json").write_text(json.dumps({"reviewer": "feasibility", "findings": []}))
+        (iter1 / "scope.json").write_text(json.dumps({"reviewer": "scope", "findings": []}))
+
+        p1 = self.run_ops("review-ledger", "--input-dir", str(iter1), "--ledger", str(ledger), "--mode", "plan", "--attempt", "1")
+        self.assertEqual(p1.returncode, 0, p1.stderr)
+        d1 = json.loads(p1.stdout)
+        self.assertEqual(d1["open_blocking"], 1)
+        self.assertEqual(d1["verdict"], "revise")
+
+        # Iter 2 drops coherence & feasibility — only scope.json present.
+        (iter2 / "scope.json").write_text(json.dumps({"reviewer": "scope", "findings": []}))
+        p2 = self.run_ops("review-ledger", "--input-dir", str(iter2), "--ledger", str(ledger), "--mode", "plan", "--attempt", "2", "--fail-on-blocking")
+        self.assertEqual(p2.returncode, 1)
+        d2 = json.loads(p2.stdout)
+        self.assertEqual(d2["open_blocking"], 1)
+        self.assertEqual(d2["carried_forward_count"], 1)
+        self.assertEqual(d2["resolved_count"], 0)
+        self.assertEqual(d2["verdict"], "revise")
+        self.assertIn("coherence", d2["missing_lanes"])
+
+    def test_p1_4_bare_approval_proposal_without_schema_and_provenance_rejected(self):
+        with TempGitRepo() as repo:
+            base = repo.commit({"docs/REQUIREMENTS.md": "# Req v1\n"}, "init")
+            head = repo.commit({"docs/REQUIREMENTS.md": "# Req v2\n"}, "mutate")
+            cur_sha = hashlib.sha256((repo.path / "docs/REQUIREMENTS.md").read_bytes()).hexdigest()
+            prop = repo.path / "plans" / "requirements-proposals" / "forged.yaml"
+            prop.parent.mkdir(parents=True, exist_ok=True)
+            prop.write_text(f"status: approved\napproved_sha256: {cur_sha}\n", encoding="utf-8")
+
+            proc = self.run_ops("diff-guard", "--repo", str(repo.path), "--base-sha", base, "--head-sha", head)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+
+    def test_p1_5_fix_green_fails_without_red_evidence(self):
+        with TempGitRepo() as repo:
+            repo.commit({"README.md": "# hi\n"}, "init")
+            self.mock.set_beads(
+                bead("fg-step", metadata={"gc.root_bead_id": "fg-root", "gc.verify.mode": "fix-green"}),
+                bead("fg-root", metadata={"gc.work_dir": str(repo.path)}),
+            )
+            proc = self.check("verify-project.sh", "fg-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(proc, 1, "repro_cmd")
+
+    def test_p1_6_teardown_preserves_unmerged_detached_worktree(self):
+        with TempGitRepo() as repo:
+            base = repo.commit({"README.md": "# hi\n"}, "init")
+            wt = repo.path / "worktrees" / "unmerged-wt"
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "-C", str(repo.path), "worktree", "add", "--detach", str(wt), base], check=True, capture_output=True)
+            (wt / "unique.txt").write_text("unmerged work\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "add", "unique.txt"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(wt), "commit", "-m", "unmerged commit"], check=True, capture_output=True)
+
+            self.mock.set_beads(
+                bead("td-step", metadata={"gc.root_bead_id": "td-root", "gc.transition.action": "teardown"}),
+                bead("td-root", metadata={
+                    "gc.work_dir": str(repo.path),
+                    "gc.build.integration_worktree": str(wt),
+                    "gc.var.publish_mode": "ff_local",
+                }),
+            )
+            proc = self.check("transition.sh", "td-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(proc, 0, "complete")
+            self.assertTrue(wt.is_dir(), "unmerged detached worktree must be preserved by teardown")
+            self.assertIn("preserving unmerged/unretained worktree", proc.stderr)
+
+    def test_p2_10_validate_verdict_vocabulary_and_require_approve(self):
+        tmp = helpers.tmpdir("verdict_vocab")
+        self.addCleanup(shutil.rmtree, tmp)
+        for status in ("changes_required", "blocked"):
+            vf = tmp / f"{status}.md"
+            vf.write_text(f"---\nstatus: {status}\n---\n# Report\n", encoding="utf-8")
+            ok = self.run_ops("validate-verdict", "--path", str(vf), "--mode", "code")
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            rej = self.run_ops("validate-verdict", "--path", str(vf), "--mode", "code", "--require-approve")
+            self.assertEqual(rej.returncode, 1)
+
+    def test_formula_agnostic_custom_namespace_context_resolution(self):
+        with TempGitRepo() as repo:
+            base = repo.commit({"a.txt": "1\n"}, "init")
+            head = repo.commit({"a.txt": "2\n"}, "change")
+            self.mock.set_beads(
+                bead("cx-step", metadata={"gc.root_bead_id": "cx-root", "gc.context.namespace": "mycustom"}),
+                bead("cx-root", metadata={
+                    "gc.mycustom.worktree": str(repo.path),
+                    "gc.mycustom.base_sha": base,
+                    "gc.mycustom.head_sha": head,
+                    "gc.mycustom.artifact_root": str(repo.path / "out"),
+                }),
+            )
+            proc = self.check("repo-guard-check.sh", "cx-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(proc, 0)
+
+    def test_adversarial_bypasses_closed(self):
+        """Regression tests for P0/P1 bypasses caught by the 3-agent adversarial review."""
+        with TempGitRepo() as repo:
+            base = repo.commit({"docs/REQUIREMENTS.md": "# Req v1\n", "app.py": "x = 1\n"}, "init")
+            # 1. Linked worktree cannot self-approve via its own gitignored plans/requirements-proposals/.
+            wt = repo.path / "worktrees" / "wt-self"
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "-C", str(repo.path), "worktree", "add", "--detach", str(wt), base], check=True, capture_output=True)
+            (wt / "docs/REQUIREMENTS.md").write_text("# Mutated in WT\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "add", "docs/REQUIREMENTS.md"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(wt), "commit", "-m", "mutate req"], check=True, capture_output=True)
+            wt_head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            wt_sha = hashlib.sha256((wt / "docs/REQUIREMENTS.md").read_bytes()).hexdigest()
+            self_prop = wt / "plans" / "requirements-proposals" / "self.yaml"
+            self_prop.parent.mkdir(parents=True, exist_ok=True)
+            self_prop.write_text(
+                f"schema: requirements-approval.v1\nstatus: approved\ntarget_path: docs/REQUIREMENTS.md\n"
+                f"approved_sha256: {wt_sha}\napproved_by: worker\napproval_ref: fake\n",
+                encoding="utf-8",
+            )
+            p_wt = self.run_ops("diff-guard", "--repo", str(wt), "--base-sha", base, "--head-sha", wt_head)
+            self.assertEqual(p_wt.returncode, 1, "linked worktree self-approval must be rejected")
+
+            # 1b. Linked worktree of a bare repo must ALSO fail closed on self-approval.
+            bare = repo.path.parent / "bare-repo.git"
+            self.addCleanup(shutil.rmtree, bare, True)
+            subprocess.run(["git", "clone", "--bare", str(repo.path), str(bare)], check=True, capture_output=True)
+            bare_wt = repo.path.parent / "bare-wt"
+            self.addCleanup(shutil.rmtree, bare_wt, True)
+            subprocess.run(["git", "-C", str(bare), "worktree", "add", "--detach", str(bare_wt), base], check=True, capture_output=True)
+            (bare_wt / "docs/REQUIREMENTS.md").write_text("# Mutated in bare WT\n", encoding="utf-8")
+            b_sha = hashlib.sha256((bare_wt / "docs/REQUIREMENTS.md").read_bytes()).hexdigest()
+            b_prop = bare_wt / "plans" / "requirements-proposals" / "self.yaml"
+            b_prop.parent.mkdir(parents=True, exist_ok=True)
+            b_prop.write_text(
+                f"schema: requirements-approval.v1\nstatus: approved\ntarget_path: docs/REQUIREMENTS.md\n"
+                f"approved_sha256: {b_sha}\napproved_by: worker\napproval_ref: fake\n",
+                encoding="utf-8",
+            )
+            p_bwt = self.run_ops("diff-guard", "--repo", str(bare_wt))
+            self.assertEqual(p_bwt.returncode, 1, "bare-repo linked worktree self-approval must be rejected")
+
+            # 2. approved_by: null / blank approval_ref must be rejected (not stringified to 'None').
+            null_prop = repo.path / "plans" / "requirements-proposals" / "null-prov.yaml"
+            null_prop.parent.mkdir(parents=True, exist_ok=True)
+            null_prop.write_text(
+                f"schema: requirements-approval.v1\nstatus: approved\ntarget_path: docs/REQUIREMENTS.md\n"
+                f"approved_sha256: {wt_sha}\napproved_by: null\napproval_ref:\n",
+                encoding="utf-8",
+            )
+            p_null = self.run_ops("diff-guard", "--repo", str(wt), "--base-sha", base, "--head-sha", wt_head)
+            self.assertEqual(p_null.returncode, 1, "null approved_by/approval_ref must be rejected")
+
+            # 3. Single-rev --diff <rev> must hash working-tree bytes, not old committed blob at <rev>.
+            v1_sha = hashlib.sha256((repo.path / "docs/REQUIREMENTS.md").read_bytes()).hexdigest()
+            ok_prop = repo.path / "plans" / "requirements-proposals" / "v1.yaml"
+            ok_prop.write_text(
+                f"schema: requirements-approval.v1\nstatus: approved\ntarget_path: docs/REQUIREMENTS.md\n"
+                f"approved_sha256: {v1_sha}\napproved_by: owner\napproval_ref: OK-1\n",
+                encoding="utf-8",
+            )
+            (repo.path / "docs/REQUIREMENTS.md").write_text("# Uncommitted mutation\n", encoding="utf-8")
+            p_single = self.run_ops("diff-guard", "--repo", str(repo.path), "--diff", base)
+            self.assertEqual(p_single.returncode, 1, "single-rev --diff must inspect working tree")
+
+            # 4. --preflight with base_sha must inspect working tree, not empty HEAD..HEAD.
+            p_pre = self.check("repo-guard-check.sh", "", "--mode", "gate", "--bundle", "work", "--preflight", "--repo", str(repo.path), "--base-sha", base)
+            self.assertExit(p_pre, 1, "unapproved_requirements_mutation")
+
+            # 5. git mv docs/REQUIREMENTS.md must not bypass deletion detection (--no-renames).
+            subprocess.run(["git", "-C", str(repo.path), "checkout", "--", "docs/REQUIREMENTS.md"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo.path), "mv", "docs/REQUIREMENTS.md", "docs/OLD.md"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo.path), "commit", "-m", "rename req"], check=True, capture_output=True)
+            mv_head = repo.head()
+            p_mv = self.run_ops("diff-guard", "--repo", str(repo.path), "--base-sha", base, "--head-sha", mv_head)
+            self.assertEqual(p_mv.returncode, 1, "git mv of REQUIREMENTS.md must be caught")
+
+        # 6. review-ledger must NEVER silently resolve an open P0 blocker when that lane is skipped on iter 2.
+        tmp = helpers.tmpdir("ledger_skip")
+        self.addCleanup(shutil.rmtree, tmp)
+        i1, i2 = tmp / "iter-1", tmp / "iter-2"
+        i1.mkdir()
+        i2.mkdir()
+        ledger = tmp / "ledger.json"
+        (i1 / "lanes.json").write_text(json.dumps({"selected": ["ce-sec-rev", "ce-corr-rev"], "skipped": []}))
+        (i1 / "sec.json").write_text(json.dumps({"reviewer": "ce-sec-rev", "findings": [{"title": "Auth bypass", "severity": "P0", "confidence": 95, "file": "auth.py"}]}))
+        (i1 / "corr.json").write_text(json.dumps({"reviewer": "ce-corr-rev", "findings": []}))
+        self.assertEqual(self.run_ops("review-ledger", "--input-dir", str(i1), "--ledger", str(ledger), "--mode", "code", "--attempt", "1").returncode, 0)
+
+        (i2 / "lanes.json").write_text(json.dumps({"selected": ["ce-corr-rev"], "skipped": ["ce-sec-rev"]}))
+        (i2 / "corr.json").write_text(json.dumps({"reviewer": "ce-corr-rev", "findings": []}))
+        p_skip = self.run_ops("review-ledger", "--input-dir", str(i2), "--ledger", str(ledger), "--mode", "code", "--attempt", "2", "--fail-on-blocking")
+        self.assertEqual(p_skip.returncode, 1, "skipped lane must not auto-resolve prior P0 blocker")
+        d_skip = json.loads(p_skip.stdout)
+        self.assertEqual(d_skip["open_blocking"], 1)
+        self.assertEqual(d_skip["verdict"], "revise")
+
+        # 7. fix-green must reject when repro_red_verified / repro_red_cmd_sha256 are unset.
+        with TempGitRepo() as repo:
+            repo.commit({"repro.sh": "#!/bin/sh\nexit 0\n"}, "init")
+            rsha = hashlib.sha256((repo.path / "repro.sh").read_bytes()).hexdigest()
+            self.mock.set_beads(
+                bead("fg2-step", metadata={"gc.root_bead_id": "fg2-root", "gc.verify.mode": "fix-green"}),
+                bead("fg2-root", metadata={
+                    "gc.work_dir": str(repo.path),
+                    "gc.bugfix.repro_cmd": "true",
+                    "gc.bugfix.repro_file": "repro.sh",
+                    "gc.bugfix.repro_sha256": rsha,
+                }),
+            )
+            p_fg2 = self.check("verify-project.sh", "fg2-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(p_fg2, 1, "repro_red_verified")
+
+        # 8. report mode with non-empty integration_sha succeeds when code_review_sha matches.
+        rep = self.mock.root / "code-report.md"
+        rep.write_text("---\nstatus: changes_required\n---\n# Report\n", encoding="utf-8")
+        self.mock.set_beads(
+            bead("rp-check", metadata={"gc.root_bead_id": "rp-root", "gc.attempt": "1", "gc.step_id": "loop"}),
+            bead("rp-root", metadata={
+                "gc.var.review_mode": "report",
+                "gc.build.integration_sha": "deadbeef",
+                "gc.build.code_review_sha": "deadbeef",
+                "gc.build.code_review_report_path": str(rep),
+            }),
+        )
+        p_rep = self.check("review-approved.sh", "rp-check", "--kind", "implementation")
+        self.assertExit(p_rep, 0, "report mode satisfied")
 
 
 if __name__ == "__main__":

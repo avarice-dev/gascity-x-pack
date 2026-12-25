@@ -8,9 +8,9 @@ Apply required Compound Engineering code-review findings inside `gc.build.integr
    - Zero interactive human-approval gates (`review_mode` is `agent` or `report`).
 3. If the synthesized report approves with 0 required fixes:
    - Write a no-op apply summary, set `gc.build.code_review_status=approved`, and close with `code_review.verdict=done`.
-4. Otherwise apply fixes in `$INT_WT` on `gc.build.integration_branch`, run `verify-project.sh --mode integration` + `worktree-commit-hygiene.sh`, commit cleanly, update `gc.build.prev_code_review_sha` to the old `gc.build.code_review_sha` and `gc.build.integration_sha`/`gc.build.integration_verified_sha` to `NEW_SHA`, set `gc.build.code_review_status=draft`, and close with `code_review.verdict=iterate`.
+4. Otherwise apply fixes in `$INT_WT` on `gc.build.integration_branch`, commit cleanly, update `gc.build.prev_code_review_sha` to the old `gc.build.code_review_sha` and `gc.build.integration_sha`/`gc.build.integration_verified_sha` to `NEW_SHA`, set `gc.build.code_review_status=draft`, and close with `code_review.verdict=iterate` (the step check `transition.sh --action integrate` executes `verify-project.sh --mode integration` + `repo-guard-check.sh` and re-stamps `integration_verified_sha`).
 5. Re-validate any edited build artifact with `python3` (pure stdlib):
    `python3 "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/validate_build_artifact.py" --schema <schema> --path "<path>"`
 6. Always close with `gc.outcome=pass`, `code_review.report_path=<summary>`, and `code_review.output_path=<summary>`.
 
-Gated by `.gc-scripts/checks/repo-guard-check.sh` (`gc.guard.bundle = "integration"`). Do not invoke provider-native subagents.
+Gated by `.gc-scripts/checks/transition.sh` (`gc.transition.action = "integrate"`, `pre_checks = "verify-project.sh,repo-guard-check.sh"`). Do not invoke provider-native subagents.

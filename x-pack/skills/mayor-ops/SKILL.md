@@ -27,7 +27,7 @@ In commands below, `<binding>` denotes the import binding under which this pack 
    Emit nested `convoys[]`, never `epics[]`.
 3. **Discover & inspect runnable formulas before launching (never guess vars):**
    ```bash
-   gc formula list
+   gc formula catalog
    gc formula show <formula-name> --json
    ```
    Do not pass reserved runtime variables (`convoy_id`, `issue`, `bead_id`).

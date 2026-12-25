@@ -231,10 +231,13 @@ while IFS= read -r rig; do
         NOTE=""
         if [ "$LOGS_UNAVAILABLE" -eq 1 ]; then
             NOTE=" (logs unavailable — ACP or missing transcript; possible readLoop stall)"
+            INSPECT_HINT="gc session list --json (or inspect supervisor/session transcript; plain 'gc session peek' may be empty for ACP)"
+        else
+            INSPECT_HINT="gc session peek $SESSION_ID"
         fi
         MSG="STALLED BEAD: $BEAD_ID (${QUIET_MINS}m quiet)${NOTE}
 Session: $SESSION_ID
-Inspect: gc session peek $SESSION_ID"
+Inspect: $INSPECT_HINT"
 
         if nudge_mayor "$MSG"; then
             STATE="$(printf '%s' "$STATE" | jq \

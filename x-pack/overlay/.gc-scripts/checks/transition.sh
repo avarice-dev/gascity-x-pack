@@ -111,17 +111,32 @@ if [ -z "$REPO_PATH" ]; then
 fi
 
 if [ -z "$ARTIFACT_ROOT" ]; then
-  ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.artifact_root")"
+  ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
+  [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.artifact_root")"
   if [ -z "$ARTIFACT_ROOT" ] && [ -n "$NAMESPACE" ]; then
     ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.artifact_root")"
   fi
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.build.artifact_root")"
+  [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.bugfix.artifact_root")"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
+  [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.research.artifact_root")"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.var.artifact_root")"
 fi
 
 # Optional ordered pre-checks under $SCRIPT_DIR (gc v1.5.1 allows one check per step).
+PRE_HAS_VERIFY=0
+PRE_HAS_REPO_GUARD=0
+GUARD_MODE_META="$(metadata_value "$BEAD_JSON" "gc.guard.mode")"
+[ -n "$GUARD_MODE_META" ] || GUARD_MODE_META="gate"
+GUARD_PREFLIGHT_META="$(metadata_value "$BEAD_JSON" "gc.guard.preflight")"
 if [ -n "$PRE_CHECKS" ]; then
+  _norm_pre="$(printf '%s' "$PRE_CHECKS" | tr -d '[:space:]')"
+  case ",$_norm_pre," in
+    *,verify-project.sh,*) PRE_HAS_VERIFY=1 ;;
+  esac
+  case ",$_norm_pre," in
+    *,repo-guard-check.sh,*) PRE_HAS_REPO_GUARD=1 ;;
+  esac
   IFS=',' read -r -a _pre_list <<< "$PRE_CHECKS"
   for _raw in "${_pre_list[@]}"; do
     _chk="$(printf '%s' "$_raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -138,7 +153,13 @@ if [ -n "$PRE_CHECKS" ]; then
     [ -f "$_chk_path" ] || fail_infra "pre_check script not found: $_chk_path"
     echo "transition: running pre-check $_chk"
     _rc=0
-    if [ -x "$_chk_path" ]; then
+    if [ "$_chk" = "worktree-commit-hygiene.sh" ] && [ "$PRE_HAS_REPO_GUARD" -eq 1 ] && [ "$GUARD_MODE_META" = "gate" ] && [ "$GUARD_PREFLIGHT_META" != "true" ]; then
+      if [ -x "$_chk_path" ]; then
+        GC_HYGIENE_SKIP_GATE=1 "$_chk_path" || _rc=$?
+      else
+        GC_HYGIENE_SKIP_GATE=1 bash "$_chk_path" || _rc=$?
+      fi
+    elif [ -x "$_chk_path" ]; then
       "$_chk_path" || _rc=$?
     else
       bash "$_chk_path" || _rc=$?
@@ -261,16 +282,40 @@ EOF
     ;;
 
   integrate)
-    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
-    [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
-    [ -n "$INT_WT" ] || INT_WT="$REPO_PATH"
-    [ -d "$INT_WT" ] || fail_artifact "integration worktree not found: $INT_WT"
-    INT_SHA="$(git -C "$INT_WT" rev-parse HEAD 2>/dev/null)" || fail_infra "git rev-parse HEAD failed in $INT_WT"
+    [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
+    INT_CTX="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" --scope integration --fallback-repo "$REPO_PATH" --require-clean --require-committed --allow-empty-range)"
+    INT_WT="$(printf '%s' "$INT_CTX" | jq -r '.repo_path // ""')"
+    INT_SHA="$(printf '%s' "$INT_CTX" | jq -r '.live_head_sha // ""')"
+    [ -n "$INT_SHA" ] || fail_artifact "could not resolve verified integration HEAD"
+    # Require real verification evidence matching INT_SHA (verify-integration.json preferred,
+    # or verify-project.sh pre-check when artifact_root is unset).
+    VERIFY_EVIDENCE_OK=0
+    if [ -n "$ARTIFACT_ROOT" ] && [ -f "$ARTIFACT_ROOT/checks/verify-integration.json" ]; then
+      _v_head="$(jq -r '.head_sha // ""' "$ARTIFACT_ROOT/checks/verify-integration.json" 2>/dev/null || true)"
+      _v_status="$(jq -r '.status // ""' "$ARTIFACT_ROOT/checks/verify-integration.json" 2>/dev/null || true)"
+      if [ "$_v_head" = "$INT_SHA" ] && { [ "$_v_status" = "passed" ] || [ "$_v_status" = "no-gates-configured" ]; }; then
+        VERIFY_EVIDENCE_OK=1
+      fi
+    elif [ "$PRE_HAS_VERIFY" -eq 1 ] && [ -z "$ARTIFACT_ROOT" ]; then
+      VERIFY_EVIDENCE_OK=1
+    fi
+    if [ "$VERIFY_EVIDENCE_OK" -ne 1 ]; then
+      fail_artifact "refusing to stamp integration_verified=true without passing verify-integration.json for $INT_SHA"
+    fi
+    # Confirm HEAD did not drift during pre-checks and tree remains clean.
+    FINAL_HEAD="$(git -C "$INT_WT" rev-parse --verify HEAD 2>/dev/null)" || fail_infra "git rev-parse HEAD failed in $INT_WT"
+    if [ "$FINAL_HEAD" != "$INT_SHA" ]; then
+      fail_artifact "integration HEAD drifted during checks ($FINAL_HEAD != $INT_SHA)"
+    fi
+    DIRTY_POST="$(git -C "$INT_WT" status --porcelain 2>/dev/null)" || fail_infra "git status failed in $INT_WT"
+    if [ -n "$DIRTY_POST" ]; then
+      fail_artifact "integration worktree $INT_WT became dirty during checks"
+    fi
     "${GC_BIN:-gc}" bd update "$ROOT_ID" \
       --set-metadata "gc.build.integration_sha=$INT_SHA" \
       --set-metadata "gc.build.integration_verified=true" \
       --set-metadata "gc.build.integration_verified_sha=$INT_SHA" >/dev/null || fail_infra "failed to record integration_sha on $ROOT_ID"
-    echo "transition (integrate): recorded integration_sha=$INT_SHA"
+    echo "transition (integrate): verified and recorded integration_sha=$INT_SHA"
     exit 0
     ;;
 
@@ -402,7 +447,7 @@ $(printf '%s\n' "$GMOL_JSON" | jq -r \
   .[]
   | select(.id != $self and .id != $root)
   | select((.metadata["gc.root_bead_id"] // $root) == $root)
-  | select((.status // "") == "open" or (.status // "") == "in_progress")
+  | select((.status // "") == "open")
   | select((if (.metadata["gc.attempt"] // "") == "" then "1" else .metadata["gc.attempt"] end) == $attempt)
   | (.metadata["gc.step_ref"] // "") as $sr
   | (.metadata["gc.step_id"] // "") as $si
@@ -428,14 +473,29 @@ EOF
         fail_infra "workflow root $ROOT_ID not yet closed (status=$ROOT_STATUS); deferring teardown"
       fi
     fi
+    TEARDOWN_ERR=0
+    BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.build.base_sha")"
+    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.base_sha")"
+    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.bugfix.base_sha")"
+    HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
+    [ -n "$HEAD_SHA" ] || HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.final_sha")"
+    [ -n "$HEAD_SHA" ] || HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.head_sha")"
+    [ -n "$HEAD_SHA" ] || HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.bugfix.head_sha")"
+    PUBLISH_MODE="$(metadata_value "$ROOT_JSON" "gc.var.publish_mode")"
+    [ -n "$PUBLISH_MODE" ] || PUBLISH_MODE="ff_local"
+    PUBLISH_OUTCOME="$(metadata_value "$ROOT_JSON" "gc.publish.outcome")"
+    if [ -z "$PUBLISH_OUTCOME" ]; then
+      case "$(metadata_value "$ROOT_JSON" "gc.build.publish_status")" in
+        published) PUBLISH_OUTCOME="landed" ;;
+        noop) PUBLISH_OUTCOME="skipped" ;;
+        *) PUBLISH_OUTCOME="unknown" ;;
+      esac
+    fi
+
     if [ -f "$GC_OPS" ] && [ -n "$ARTIFACT_ROOT" ]; then
-      PUBLISH_MODE="$(metadata_value "$ROOT_JSON" "gc.var.publish_mode")"
-      [ -n "$PUBLISH_MODE" ] || PUBLISH_MODE="ff_local"
       [ -n "$TIER" ] || TIER="$(metadata_value "$ROOT_JSON" "gc.var.tier")"
       [ -n "$TIER" ] || TIER="standard"
-      BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.build.base_sha")"
-      HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
-      R_ARGS=(receipt --repo "$REPO_PATH" --artifact-root "$ARTIFACT_ROOT" --tier "$TIER" --publish-mode "$PUBLISH_MODE" --workflow-id "$ROOT_ID")
+      R_ARGS=(receipt --repo "$REPO_PATH" --artifact-root "$ARTIFACT_ROOT" --tier "$TIER" --publish-mode "$PUBLISH_MODE" --publish-outcome "$PUBLISH_OUTCOME" --workflow-id "$ROOT_ID")
       [ -n "$BASE_SHA" ] && R_ARGS+=(--base-sha "$BASE_SHA")
       [ -n "$HEAD_SHA" ] && R_ARGS+=(--head-sha "$HEAD_SHA")
       if [ -f "$ARTIFACT_ROOT/code-review/findings-ledger.json" ]; then
@@ -443,22 +503,86 @@ EOF
       elif [ -f "$ARTIFACT_ROOT/code-review/ledger-summary.json" ]; then
         R_ARGS+=(--ledger "$ARTIFACT_ROOT/code-review/ledger-summary.json")
       fi
+      for _vf in "$ARTIFACT_ROOT/checks/verify-integration.json" "$ARTIFACT_ROOT/checks/verify-item.json" "$ARTIFACT_ROOT/checks/verify-fix-green.json"; do
+        if [ -f "$_vf" ]; then
+          R_ARGS+=(--verify-json "$_vf")
+          break
+        fi
+      done
       R_OUT=""
       R_RC=0
       R_OUT="$(run_py "$GC_OPS" "${R_ARGS[@]}" 2>&1)" || R_RC=$?
       if [ "$R_RC" -ne 0 ]; then
         echo "transition (teardown): gc_ops.py receipt failed (exit $R_RC): $(printf '%s' "$R_OUT" | tail -c 400 | tr '\n' ' ')" >&2
+        TEARDOWN_ERR=1
       fi
     fi
-    # Remove clean, already-registered worktree directory if distinct from rig root.
-    INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_worktree")"
-    [ -n "$INT_WT" ] || INT_WT="$(metadata_value "$ROOT_JSON" "gc.build.integration_work_dir")"
-    if [ -n "$INT_WT" ] && [ -d "$INT_WT" ] && [ "$INT_WT" != "$REPO_PATH" ]; then
-      if [ -z "$(git -C "$INT_WT" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
-        git -C "$REPO_PATH" worktree remove "$INT_WT" >/dev/null 2>&1 || true
+
+    # Conservative worktree cleanup: only remove registered linked worktrees distinct from
+    # launcher that have verified clean status AND whose HEAD is reachable from a landed/retained ref.
+    CAND_WTS=()
+    for _wk in "gc.build.integration_worktree" "gc.build.integration_work_dir" "gc.build.shared_worktree" "gc.docs_sweep.worktree"; do
+      _wv="$(metadata_value "$ROOT_JSON" "$_wk")"
+      [ -n "$_wv" ] && CAND_WTS+=("$_wv")
+    done
+    CANON_REPO="$(cd "$REPO_PATH" 2>/dev/null && pwd -P || printf '%s' "$REPO_PATH")"
+    WT_LIST=""
+    while IFS= read -r _wl; do
+      [ -n "$_wl" ] || continue
+      _cwl="$(cd "$_wl" 2>/dev/null && pwd -P || printf '%s' "$_wl")"
+      WT_LIST="${WT_LIST}${_cwl}"$'\n'
+    done < <(git -C "$REPO_PATH" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10)}' || true)
+    DEFAULT_BRANCH="$(metadata_value "$ROOT_JSON" "gc.build.default_branch")"
+    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.base_branch")"
+    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="$(metadata_value "$ROOT_JSON" "gc.var.base_ref")"
+    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="$(git -C "$REPO_PATH" symbolic-ref --short HEAD 2>/dev/null || true)"
+    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="main"
+
+    for _wt in "${CAND_WTS[@]+"${CAND_WTS[@]}"}"; do
+      [ -d "$_wt" ] || continue
+      _canon_wt="$(cd "$_wt" 2>/dev/null && pwd -P || printf '%s' "$_wt")"
+      if [ "$_canon_wt" = "$CANON_REPO" ]; then
+        continue
       fi
+      if ! grep -Fxq "$_canon_wt" <<< "$WT_LIST"; then
+        echo "transition (teardown): preserving unregistered directory $_wt" >&2
+        continue
+      fi
+      _st_out=""
+      if ! _st_out="$(git -C "$_wt" status --porcelain --untracked-files=all 2>&1)"; then
+        echo "transition (teardown): preserving $_wt (git status failed)" >&2
+        continue
+      fi
+      if [ -n "$_st_out" ]; then
+        echo "transition (teardown): preserving dirty worktree $_wt" >&2
+        continue
+      fi
+      _wt_head=""
+      if ! _wt_head="$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)"; then
+        echo "transition (teardown): preserving $_wt (cannot resolve HEAD)" >&2
+        continue
+      fi
+      _retained=0
+      if git -C "$REPO_PATH" merge-base --is-ancestor "$_wt_head" "$DEFAULT_BRANCH" 2>/dev/null; then
+        _retained=1
+      elif [ "$PUBLISH_MODE" = "branch" ] && [ -n "$(git -C "$REPO_PATH" for-each-ref --points-at "$_wt_head" refs/heads/ 2>/dev/null || true)" ]; then
+        _retained=1
+      fi
+      if [ "$_retained" -ne 1 ]; then
+        echo "transition (teardown): preserving unmerged/unretained worktree $_wt (HEAD=$_wt_head)" >&2
+        continue
+      fi
+      if ! git -C "$REPO_PATH" worktree remove "$_wt" >/dev/null 2>&1; then
+        echo "transition (teardown): failed to remove worktree $_wt; preserved" >&2
+        TEARDOWN_ERR=1
+      fi
+    done
+
+    if [ "$TEARDOWN_ERR" -ne 0 ]; then
+      echo "transition (teardown): completed with warnings/errors for $ROOT_ID" >&2
+    else
+      echo "transition (teardown): complete for $ROOT_ID"
     fi
-    echo "transition (teardown): complete for $ROOT_ID"
     exit 0
     ;;
 esac

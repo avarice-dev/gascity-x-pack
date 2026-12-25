@@ -174,7 +174,7 @@ id = "implement-tiny"
 title = "Implement tiny change directly in isolated worktree"
 needs = ["prepare"]
 condition = "{{tier}} == tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.guard.mode" = "diff-guard" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration" }
 description_file = "../assets/workflows/compound-build/implement-tiny.md"
 
 [steps.check]
@@ -182,7 +182,7 @@ max_attempts = 1
 
 [steps.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/repo-guard-check.sh"
+path = ".gc-scripts/checks/transition.sh"
 timeout = "10m"
 
 [[steps]]
@@ -226,7 +226,7 @@ id = "integrate-implementation"
 title = "Integrate implementation commits and run combined verification"
 needs = ["implement", "implement-same-session"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.guard.mode" = "diff-guard" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration" }
 description_file = "../assets/workflows/compound-build/integrate-implementation.md"
 
 [steps.check]
@@ -234,7 +234,7 @@ max_attempts = 1
 
 [steps.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/repo-guard-check.sh"
+path = ".gc-scripts/checks/transition.sh"
 timeout = "10m"
 
 [[steps]]

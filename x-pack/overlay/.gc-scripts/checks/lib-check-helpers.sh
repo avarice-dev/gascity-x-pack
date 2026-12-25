@@ -140,15 +140,17 @@ run_check_validator() {
   esac
 }
 
-# Write full output to $ARTIFACT_ROOT/checks/<name>-iter<N>.log and emit a
+# Write full output to $ARTIFACT_ROOT/checks/<name>-<bead>-iter<N>.log and emit a
 # <= 3,500 byte digest to stderr (staying safely under v1.5.1 MaxOutputBytes=4096).
 emit_digest_and_fail() {
   local name="$1" full_text="$2" exit_code="${3:-1}"
   local attempt="${GC_ITERATION:-${ATTEMPT:-0}}"
+  local subj="${GC_BEAD_ID:-local}"
+  subj="${subj//[^A-Za-z0-9._-]/_}"
   local log_dir="${ARTIFACT_ROOT:-${TMPDIR:-/tmp}}/checks"
   local log_file=""
   mkdir -p "$log_dir" 2>/dev/null || log_dir="${TMPDIR:-/tmp}"
-  log_file="${log_dir}/${name}-iter${attempt}.log"
+  log_file="${log_dir}/${name}-${subj}-iter${attempt}.log"
   printf '%s\n' "$full_text" > "$log_file" 2>/dev/null || log_file=""
 
   local byte_len header="" footer="" budget="$DIGEST_MAX_BYTES"
@@ -276,60 +278,125 @@ gmol_ready() {
   return "$rc"
 }
 
+# Resolve execution context via the single formula-agnostic gc_ops.py resolve-context helper.
+# Separates stderr from stdout so Python warnings never corrupt JSON stdout, and maps
+# unexpected exit codes (e.g. argparse exit 2) to EX_TEMPFAIL (75).
+# Usage: resolve_context_json "$GC_OPS" [resolve-context args...]
+resolve_context_json() {
+  local gc_ops="$1"
+  shift
+  local err_file out="" rc=0
+  err_file="$(mktemp)"
+  out="$(run_py "$gc_ops" resolve-context "$@" 2>"$err_file")" || rc=$?
+  local err_msg=""
+  [ -s "$err_file" ] && err_msg="$(head -c 500 "$err_file" | tr '\n' ' ')"
+  rm -f "$err_file"
+  case "$rc" in
+    0)
+      printf '%s\n' "$out"
+      return 0
+      ;;
+    1)
+      fail_artifact "${err_msg:-$(printf '%s' "$out" | head -c 500)}"
+      ;;
+    "$EX_TEMPFAIL")
+      fail_infra "resolve-context infra error: ${err_msg:-$(printf '%s' "$out" | head -c 500)}"
+      ;;
+    *)
+      fail_infra "resolve-context unexpected exit $rc: ${err_msg:-$(printf '%s' "$out" | head -c 500)}"
+      ;;
+  esac
+}
+
 # Safely skip one or more step beads without triggering worker scale-up or leaving
 # stray hold:mayor labels (doctor_hold_label_routed_to.go safe).
+# Runs in a subshell to avoid clobbering caller EXIT traps, preserves pre-existing
+# hold:mayor labels, and avoids leaving gc.outcome=pass on a failed close.
 # Optional caller env: BATCH_SKIP_META_ARGS (newline-separated key=value pairs).
 # Usage: batch_skip_beads "<reason>" <bead_id> [<bead_id>...]
 batch_skip_beads() {
   local reason="$1"
   shift
   [ "$#" -gt 0 ] || return 0
-  local gc_bin="${GC_BIN:-gc}"
-  local held_ids=()
-  local id kv
+  (
+    set -euo pipefail
+    local gc_bin="${GC_BIN:-gc}"
+    local held_ids=()
+    local id kv show_out has_hold release_failed=0
 
-  _batch_skip_release_holds() {
-    local hid attempt
-    for hid in "${held_ids[@]+"${held_ids[@]}"}"; do
-      for attempt in 1 2 3; do
-        if "$gc_bin" bd update "$hid" --remove-label "hold:mayor" >/dev/null 2>&1; then
-          break
+    _batch_skip_release_holds() {
+      local hid attempt released
+      for hid in "${held_ids[@]+"${held_ids[@]}"}"; do
+        released=0
+        for attempt in 1 2 3; do
+          if "$gc_bin" bd update "$hid" --remove-label "hold:mayor" >/dev/null 2>&1; then
+            released=1
+            break
+          fi
+          [ "$attempt" -eq 3 ] || sleep 1
+        done
+        if [ "$released" -ne 1 ]; then
+          echo "${CHECK_NAME}: batch_skip_beads: failed to release hold:mayor on $hid after 3 attempts" >&2
+          release_failed=1
         fi
-        [ "$attempt" -eq 3 ] || sleep 1
       done
+    }
+    trap '_batch_skip_release_holds' EXIT
+    trap '_batch_skip_release_holds; exit 130' INT
+    trap '_batch_skip_release_holds; exit 143' TERM
+    trap '_batch_skip_release_holds; exit 129' HUP
+
+    local extra_meta=()
+    if [ -n "${BATCH_SKIP_META_ARGS:-}" ]; then
+      while IFS= read -r kv; do
+        [ -n "$kv" ] && extra_meta+=(--set-metadata "$kv")
+      done <<< "$BATCH_SKIP_META_ARGS"
+    fi
+
+    local rc=0
+    for id in "$@"; do
+      [ -n "$id" ] || continue
+      has_hold=0
+      if ! show_out="$("$gc_bin" bd show "$id" --json 2>/dev/null)" || [ -z "$show_out" ]; then
+        echo "${CHECK_NAME}: batch_skip_beads: failed to inspect existing labels on $id" >&2
+        rc=1
+        continue
+      fi
+      if printf '%s' "$show_out" | jq -e '
+        (if type == "array" then .[0] else . end)
+        | (.labels // []) | index("hold:mayor") != null
+      ' >/dev/null 2>&1; then
+        has_hold=1
+      fi
+      if [ "$has_hold" -eq 0 ]; then
+        if "$gc_bin" bd update "$id" --add-label "hold:mayor" >/dev/null; then
+          held_ids+=("$id")
+        else
+          echo "${CHECK_NAME}: batch_skip_beads: failed to add hold:mayor on $id" >&2
+          rc=1
+          continue
+        fi
+      fi
+      if ! "$gc_bin" bd close "$id" --force --reason "$reason" >/dev/null; then
+        echo "${CHECK_NAME}: batch_skip_beads: failed to close $id" >&2
+        rc=1
+        continue
+      fi
+      if ! "$gc_bin" bd update "$id" \
+          --set-metadata "gc.outcome=pass" \
+          --set-metadata "gc.skip_reason=${reason:0:500}" \
+          "${extra_meta[@]+"${extra_meta[@]}"}" >/dev/null; then
+        echo "${CHECK_NAME}: batch_skip_beads: failed to stamp outcome on closed $id" >&2
+        rc=1
+      fi
     done
-  }
-  trap '_batch_skip_release_holds' EXIT INT TERM
 
-  local extra_meta=()
-  if [ -n "${BATCH_SKIP_META_ARGS:-}" ]; then
-    while IFS= read -r kv; do
-      [ -n "$kv" ] && extra_meta+=(--set-metadata "$kv")
-    done <<< "$BATCH_SKIP_META_ARGS"
-  fi
-
-  local rc=0
-  for id in "$@"; do
-    [ -n "$id" ] || continue
-    if "$gc_bin" bd update "$id" \
-        --add-label "hold:mayor" \
-        --set-metadata "gc.outcome=pass" \
-        --set-metadata "gc.skip_reason=${reason:0:500}" \
-        "${extra_meta[@]+"${extra_meta[@]}"}" >/dev/null; then
-      held_ids+=("$id")
-    else
-      echo "${CHECK_NAME}: batch_skip_beads: failed to hold/stamp $id" >&2
-      rc=1
-      continue
+    _batch_skip_release_holds
+    held_ids=()
+    trap - EXIT INT TERM
+    if [ "$release_failed" -ne 0 ]; then
+      exit 1
     fi
-    if ! "$gc_bin" bd close "$id" --force --reason "$reason" >/dev/null; then
-      echo "${CHECK_NAME}: batch_skip_beads: failed to close $id" >&2
-      rc=1
-    fi
-  done
-
-  _batch_skip_release_holds
-  held_ids=()
-  trap - EXIT INT TERM
-  return "$rc"
+    exit "$rc"
+  )
 }
