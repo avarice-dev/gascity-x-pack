@@ -52,7 +52,7 @@ description_file = "../assets/workflows/compound-work/prepare-worktree.md"
 id = "implement"
 title = "Implement work item, verify gates, and close anchor"
 needs = ["prepare-worktree"]
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.build.artifact_schema" = "gc.build.implementation-summary.v1", "gc.build.artifact_path_keys" = "gc.implementation.summary_path,gc.build.implementation_summary_path,gc.var.summary_path", "gc.verify.mode" = "item", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.build.artifact_schema" = "gc.build.implementation-summary.v1", "gc.build.artifact_path_keys" = "gc.implementation.summary_path,gc.build.implementation_summary_path,gc.var.summary_path", "gc.verify.mode" = "item", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "build" }
 description_file = "../assets/workflows/compound-work/implement.md"
 
 [steps.check]

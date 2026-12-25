@@ -254,5 +254,13 @@ metadata = { "gc.kind" = "scope", "gc.scope_name" = "research", "gc.scope_role" 
 id = "teardown"
 title = "Post-settlement teardown and receipt"
 needs = ["body"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown", "gc.transition.wait_root" = "true" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown" }
 description_file = "../assets/workflows/research/teardown.md"
+
+[steps.check]
+max_attempts = 4
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "5m"

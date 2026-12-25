@@ -14,6 +14,13 @@ set -euo pipefail
 # the shared base validator. All failures print machine-readable lines on
 # stderr; the dispatcher records them in gc.attempt_log as repair context for
 # the next bounded producer attempt. This gate never prompts.
+#
+# The artifact must also belong to this run: workflow.id, producer.stage,
+# producer.attempt, and reviewed_sha/head_sha are compared with the values
+# gc_ops.py resolve-context reports for the step, unless given as flags.
+#
+# Usage: build-artifact-valid.sh [--workflow-id ID] [--stage NAME] [--attempt N]
+#                                [--expected-sha SHA] [--allow-non-passing]
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC2034
@@ -24,6 +31,26 @@ CHECK_NAME="build-artifact-check"
 fail() {
   fail_artifact "$@"
 }
+
+WORKFLOW_ID=""
+STAGE=""
+ATTEMPT=""
+EXPECTED_SHA=""
+ALLOW_NON_PASSING=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --workflow-id) WORKFLOW_ID="${2:-}"; shift 2 ;;
+    --stage) STAGE="${2:-}"; shift 2 ;;
+    --attempt) ATTEMPT="${2:-}"; shift 2 ;;
+    --expected-sha) EXPECTED_SHA="${2:-}"; shift 2 ;;
+    --allow-non-passing) ALLOW_NON_PASSING=1; shift ;;
+    -h|--help)
+      echo "Usage: build-artifact-valid.sh [--workflow-id ID] [--stage NAME] [--attempt N] [--expected-sha SHA] [--allow-non-passing]"
+      exit 0
+      ;;
+    *) fail_infra "unknown argument: $1" ;;
+  esac
+done
 
 BEAD_ID="${GC_BEAD_ID:-}"
 require_check_env gc python3 jq
@@ -91,6 +118,35 @@ esac
 VALIDATOR="$SCRIPT_DIR/../validate_build_artifact.py"
 [ -f "$VALIDATOR" ] || fail_infra "validate_build_artifact.py not found at $VALIDATOR"
 
-run_check_validator "$VALIDATOR" --schema "$SCHEMA" --path "$ARTIFACT_PATH" ||
+CTX_JSON="$(resolve_context_json "$SCRIPT_DIR/../gc_ops.py" --bead-id "$BEAD_ID")"
+CTX_STAGE="$(printf '%s' "$CTX_JSON" | jq -r '.stage // ""')"
+if [ -z "$STAGE" ] && [ "$SCHEMA" = "gc.build.plan.v1" ] && [ -n "$CTX_STAGE" ] && [ "$CTX_STAGE" != "plan" ]; then
+  # plan-review re-validates the plan stage's artifact, so its own stage and attempt do not apply.
+  STAGE="plan"
+else
+  [ -n "$STAGE" ] || STAGE="$CTX_STAGE"
+  [ -n "$ATTEMPT" ] || ATTEMPT="$(printf '%s' "$CTX_JSON" | jq -r '.attempt // ""')"
+fi
+[ -n "$WORKFLOW_ID" ] || WORKFLOW_ID="$(printf '%s' "$CTX_JSON" | jq -r '.root_id // ""')"
+[ -n "$EXPECTED_SHA" ] || EXPECTED_SHA="$(printf '%s' "$CTX_JSON" | jq -r '.claimed_head_sha // ""')"
+# A read-only report run finishes by recording its findings, not by clearing them.
+if [ "$SCHEMA" = "gc.build.review.v2" ] && [ "$(metadata_value "$ROOT_JSON" "gc.var.review_mode")" = "report" ]; then
+  ALLOW_NON_PASSING=1
+fi
+
+if [ "$SCHEMA" = "gc.build.review.v2" ] && [ -z "$EXPECTED_SHA" ]; then
+  fail "schema=$SCHEMA requires a recorded head SHA to bind reviewed_sha to (none resolved for $BEAD_ID)"
+fi
+# Every engine-run step carries gc.step_id, so a missing stage means the bead cannot be bound.
+[ -n "$STAGE" ] || fail "cannot resolve the producer stage for $BEAD_ID (no gc.step_id or gc.step_ref); refusing to skip the producer.stage check"
+
+VALIDATOR_ARGS=(--schema "$SCHEMA" --path "$ARTIFACT_PATH")
+[ -n "$WORKFLOW_ID" ] && VALIDATOR_ARGS+=(--workflow-id "$WORKFLOW_ID")
+VALIDATOR_ARGS+=(--stage "$STAGE")
+[ -n "$ATTEMPT" ] && VALIDATOR_ARGS+=(--attempt "$ATTEMPT")
+[ -n "$EXPECTED_SHA" ] && VALIDATOR_ARGS+=(--expected-sha "$EXPECTED_SHA")
+[ "$ALLOW_NON_PASSING" -eq 1 ] && VALIDATOR_ARGS+=(--allow-non-passing)
+
+run_check_validator "$VALIDATOR" "${VALIDATOR_ARGS[@]}" ||
   fail "schema=$SCHEMA path=$ARTIFACT_PATH failed validation"
 echo "build artifact valid: schema=$SCHEMA path=$ARTIFACT_PATH"

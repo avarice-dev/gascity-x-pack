@@ -174,7 +174,7 @@ id = "implement-tiny"
 title = "Implement tiny change directly in isolated worktree"
 needs = ["prepare"]
 condition = "{{tier}} == tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-build/implement-tiny.md"
 
 [steps.check]
@@ -226,7 +226,7 @@ id = "integrate-implementation"
 title = "Integrate implementation commits and run combined verification"
 needs = ["implement", "implement-same-session"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-build/integrate-implementation.md"
 
 [steps.check]
@@ -256,7 +256,7 @@ timeout = "5m"
 id = "review"
 title = "Compound code review"
 needs = ["summarize-implementation"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.build.artifact_schema" = "gc.build.review.v1", "gc.build.artifact_path_keys" = "gc.build.review_report_path" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.build.artifact_schema" = "gc.build.review.v2", "gc.build.artifact_path_keys" = "gc.build.review_report_path" }
 expand = "compound-code-review"
 expand_vars = { binding_prefix = "{{binding_prefix}}", artifact_root = "{{artifact_root}}", implementation_target = "{{implementation_target}}", review_mode = "{{review_mode}}", artifact_path_keys = "gc.build.review_report_path" }
 description_file = "../assets/workflows/compound-build/review.md"
@@ -288,5 +288,13 @@ metadata = { "gc.kind" = "scope", "gc.scope_name" = "compound-build", "gc.scope_
 id = "teardown"
 title = "Post-settlement teardown and receipt"
 needs = ["body"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown", "gc.transition.wait_root" = "true" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown" }
 description_file = "../assets/workflows/compound-build/teardown.md"
+
+[steps.check]
+max_attempts = 4
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
+timeout = "5m"

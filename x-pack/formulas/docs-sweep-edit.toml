@@ -30,7 +30,7 @@ description_file = "../assets/workflows/docs-sweep-edit/prepare-worktree.md"
 id = "edit-docs"
 title = "Edit assigned 1-2 docs, verify boundary and hygiene, and close anchor"
 needs = ["prepare-worktree"]
-metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.docs_sweep.schema" = "docs-sweep.edit.v1", "gc.guard.mode" = "gate", "gc.guard.bundle" = "docs", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "docs-sweep-check.sh,repo-guard-check.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.docs_sweep.schema" = "docs-sweep.edit.v1", "gc.guard.mode" = "gate", "gc.guard.bundle" = "docs", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "docs-sweep-check.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "docs-sweep" }
 description_file = "../assets/workflows/docs-sweep-edit/edit-docs.md"
 
 [steps.check]

@@ -18,10 +18,12 @@ Deep research review lane: audit `"$ARTIFACT_ROOT/dossier.md"` for topic fidelit
    ```bash
    DOSSIER_SHA=$(sha256sum "$ARTIFACT_ROOT/dossier.md" | awk '{print $1}')
    ```
-6. Write `"$ARTIFACT_ROOT/review-adversarial.md"` conforming strictly to `research.review.v1`:
+6. Write `"$ARTIFACT_ROOT/review-adversarial.md"` conforming strictly to `research.review.v1`. `workflow_id` is the workflow root ID and `attempt` is the integer from `python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt` (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"`); the step check rejects any other value.
    ```yaml
    ---
    schema: research.review.v1
+   workflow_id: <ROOT_ID>
+   attempt: <ATTEMPT>
    stage: adversarial-critique
    status: approved # or gaps_found
    dossier_sha256: "<64-char sha256>"

@@ -524,7 +524,7 @@ def parse_flags(args: list[str], valued: set[str], boolean: set[str]) -> tuple[l
 BD_FLAGS = {
     "show": (set(), {"--json"}),
     "list": (
-        {"--status", "--assignee", "--metadata-field", "--has-metadata-key", "--exclude-type", "--limit"},
+        {"--status", "--assignee", "--metadata-field", "--has-metadata-key", "--exclude-type", "--limit", "--parent"},
         {"--json", "--include-ephemeral", "--all"},
     ),
     "ready": (
@@ -571,6 +571,8 @@ class Shim:
     @staticmethod
     def matches(record: dict, flags: dict) -> bool:
         metadata = record.get("metadata") or {}
+        if "--parent" in flags and record.get("parent") not in flags["--parent"]:
+            return False
         for pair in flags.get("--metadata-field", []):
             key, has_value, value = pair.partition("=")
             if (metadata.get(key) != value) if has_value else not metadata.get(key):
@@ -580,6 +582,8 @@ class Shim:
         if "--status" in flags and record.get("status") not in flags["--status"]:
             return False
         if "--assignee" in flags and record.get("assignee") not in flags["--assignee"]:
+            return False
+        if "--parent" in flags and record.get("parent") not in flags["--parent"]:
             return False
         if "--unassigned" in flags and record.get("assignee"):
             return False

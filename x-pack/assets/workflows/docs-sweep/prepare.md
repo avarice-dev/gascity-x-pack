@@ -35,7 +35,7 @@ Prepare the documentation sweep baseline, inventory, deterministic `doc-prescan`
 4. Run deterministic pre-scan and full stale-reference audit:
    ```bash
    python3 "$S/gc_ops.py" doc-prescan --repo "$LAUNCHER_ROOT" --output "$ARTIFACT_ROOT/pre-scan.json" --format json &&
-   python3 "$S/gc_ops.py" stale-refs --repo "$LAUNCHER_ROOT" --full --format json > "$ARTIFACT_ROOT/stale-refs.json" || true
+   python3 "$S/gc_ops.py" stale-refs --repo "$LAUNCHER_ROOT" --full --output "$ARTIFACT_ROOT/stale-refs.json" --no-fail-on-findings
    ```
 5. Inventory scoped `*.md` files (excluding `.git/`, `.beads/`, `.gc/`, `plans/`, `worktrees/`, `node_modules/`, `vendor/`, `.venv/`). **Exclude `docs/REQUIREMENTS.md` and root `REQUIREMENTS.md` from editable inventory** (authoritative read-only input, never scheduled for `EDIT-NN`!). Separate `docs/archive/` unless `INCLUDE_ARCHIVE == "true"`.
 6. Write `$ARTIFACT_ROOT/inventory.md` with `## Target Bead Instructions`, editable docs table, `pre-scan.json` / `stale-refs.json` summary, and `discover-gates` output. Record `gc.docs_sweep.inventory_path=$ARTIFACT_ROOT/inventory.md` and close via `"$S/finish-work" --outcome pass "Inventory and pre-scan written"`.

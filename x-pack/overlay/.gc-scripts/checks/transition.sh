@@ -5,9 +5,9 @@
 #
 # Usage:
 #   transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown
-#                 [--mode auto|generic|<preset>] [--namespace STR] [--plan PATH]
-#                 [--items-key KEY] [--pre-checks CSV] [--repo PATH]
-#                 [--artifact-root PATH] [--tier tiny|standard|deep] [--wait-root]
+#                 [--mode build|docs-sweep] [--plan PATH]
+#                 [--pre-checks CSV] [--repo PATH]
+#                 [--artifact-root PATH] [--tier tiny|standard|deep]
 #                 [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV]
 set -euo pipefail
 
@@ -19,14 +19,11 @@ source "$SCRIPT_DIR/lib-check-helpers.sh"
 
 ACTION=""
 MINT_MODE=""
-NAMESPACE=""
 PLAN_ARG=""
-ITEMS_KEY=""
 PRE_CHECKS=""
 REPO_PATH=""
 ARTIFACT_ROOT=""
 TIER=""
-WAIT_ROOT=0
 VERDICT_KEY=""
 SKIP_VALUES=""
 SKIP_STEP_REF=""
@@ -37,12 +34,8 @@ while [ "$#" -gt 0 ]; do
     --action=*) ACTION="${1#--action=}"; shift ;;
     --mode) MINT_MODE="${2:-}"; shift 2 ;;
     --mode=*) MINT_MODE="${1#--mode=}"; shift ;;
-    --namespace) NAMESPACE="${2:-}"; shift 2 ;;
-    --namespace=*) NAMESPACE="${1#--namespace=}"; shift ;;
     --plan) PLAN_ARG="${2:-}"; shift 2 ;;
     --plan=*) PLAN_ARG="${1#--plan=}"; shift ;;
-    --items-key) ITEMS_KEY="${2:-}"; shift 2 ;;
-    --items-key=*) ITEMS_KEY="${1#--items-key=}"; shift ;;
     --pre-checks) PRE_CHECKS="${2:-}"; shift 2 ;;
     --pre-checks=*) PRE_CHECKS="${1#--pre-checks=}"; shift ;;
     --repo) REPO_PATH="${2:-}"; shift 2 ;;
@@ -57,19 +50,13 @@ while [ "$#" -gt 0 ]; do
     --skip-values=*) SKIP_VALUES="${1#--skip-values=}"; shift ;;
     --skip-step-ref) SKIP_STEP_REF="${2:-}"; shift 2 ;;
     --skip-step-ref=*) SKIP_STEP_REF="${1#--skip-step-ref=}"; shift ;;
-    --wait-root) WAIT_ROOT=1; shift ;;
     -h|--help)
-      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown [--mode auto|generic|<preset>] [--namespace STR] [--plan PATH] [--items-key KEY] [--pre-checks CSV] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV] [--wait-root]"
+      echo "Usage: transition.sh --action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown [--mode build|docs-sweep] [--plan PATH] [--pre-checks CSV] [--repo PATH] [--artifact-root PATH] [--tier tiny|standard|deep] [--verdict-key KEY] [--skip-values CSV] [--skip-step-ref CSV]"
       exit 0
       ;;
     *) fail_infra "unknown argument: $1" ;;
   esac
 done
-
-if [ -z "${GC_BEAD_ID:-}" ] && [ "$ACTION" = "teardown" ] && [ -x "$SCRIPT_DIR/../current-bead" ]; then
-  GC_BEAD_ID="$("$SCRIPT_DIR/../current-bead" --id 2>/dev/null || true)"
-  export GC_BEAD_ID
-fi
 
 require_check_env gc jq
 GC_OPS="$SCRIPT_DIR/../gc_ops.py"
@@ -81,18 +68,20 @@ BEAD_JSON="$(fetch_bead_json "$GC_BEAD_ID" "$GC_ERR")"
 # Fall back to step bead metadata when CLI flags are omitted (gc v1.5.1 [steps.check.check] has no args/env).
 [ -n "$ACTION" ] || ACTION="$(metadata_value "$BEAD_JSON" "gc.transition.action")"
 [ -n "$MINT_MODE" ] || MINT_MODE="$(metadata_value "$BEAD_JSON" "gc.transition.mode")"
-[ -n "$NAMESPACE" ] || NAMESPACE="$(metadata_value "$BEAD_JSON" "gc.transition.namespace")"
 [ -n "$PLAN_ARG" ] || PLAN_ARG="$(metadata_value "$BEAD_JSON" "gc.transition.plan")"
-[ -n "$ITEMS_KEY" ] || ITEMS_KEY="$(metadata_value "$BEAD_JSON" "gc.transition.items_key")"
-[ -n "$PRE_CHECKS" ] || PRE_CHECKS="$(metadata_value "$BEAD_JSON" "gc.transition.pre_checks")"
+# Inspect the raw key: an empty or non-string value must not pass for an absent one.
+PRE_META_STATE="$(jq -ers '.[0] | if type == "array" then .[0] else . end | .metadata // {}
+  | if has("gc.transition.pre_checks") | not then "absent"
+    else .["gc.transition.pre_checks"]
+      | if type != "string" then "non-string" elif test("[\r\n]") then "multi-line"
+        elif test("^[\\s,]*$") then "empty" else "present" end
+    end' <<< "$BEAD_JSON")" || fail_infra "cannot inspect gc.transition.pre_checks on $GC_BEAD_ID"
+if [ "$PRE_META_STATE" = "present" ] && [ -z "$PRE_CHECKS" ]; then
+  PRE_CHECKS="$(metadata_value "$BEAD_JSON" "gc.transition.pre_checks")"
+fi
 [ -n "$VERDICT_KEY" ] || VERDICT_KEY="$(metadata_value "$BEAD_JSON" "gc.transition.verdict_key")"
 [ -n "$SKIP_VALUES" ] || SKIP_VALUES="$(metadata_value "$BEAD_JSON" "gc.transition.skip_values")"
 [ -n "$SKIP_STEP_REF" ] || SKIP_STEP_REF="$(metadata_value "$BEAD_JSON" "gc.transition.skip_step_ref")"
-if [ "$WAIT_ROOT" -eq 0 ]; then
-  _meta_wr="$(metadata_value "$BEAD_JSON" "gc.transition.wait_root")"
-  [ "$_meta_wr" = "true" ] && WAIT_ROOT=1
-fi
-
 case "$ACTION" in
   mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown) ;;
   *) fail_infra "invalid or missing --action / gc.transition.action '$ACTION'" ;;
@@ -110,12 +99,10 @@ if [ -z "$REPO_PATH" ]; then
   [ -n "$REPO_PATH" ] || REPO_PATH="$(resolve_rig_root "$SCRIPT_DIR")"
 fi
 
+ARTIFACT_ROOT_ARG="$ARTIFACT_ROOT"
 if [ -z "$ARTIFACT_ROOT" ]; then
   ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.artifact_root")"
-  if [ -z "$ARTIFACT_ROOT" ] && [ -n "$NAMESPACE" ]; then
-    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.artifact_root")"
-  fi
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.build.artifact_root")"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.bugfix.artifact_root")"
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
@@ -123,17 +110,109 @@ if [ -z "$ARTIFACT_ROOT" ]; then
   [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.var.artifact_root")"
 fi
 
+# Attempt of the loop enclosing this check, from resolve-context. Sets ATTEMPT.
+resolve_attempt() {
+  local ctx
+  ctx="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID")"
+  ATTEMPT="$(printf '%s' "$ctx" | jq -r '.attempt // ""')"
+  [ -n "$ATTEMPT" ] || fail_artifact "resolve-context returned no attempt for $GC_BEAD_ID"
+}
+
+# Ids of the sibling steps named by a JSON array of step names, bound by exact gc.step_ref next to
+# this step's own ref. Inside a review loop the siblings must also share its gc.scope_ref and attempt.
+# A step with its own check or retry is matched together with its first iteration/attempt bead.
+# Usage: sibling_step_ids <members-json> <names-json> <attempt>
+sibling_step_ids() {
+  local members="$1" names="$2" attempt="$3" own_ref own_step own_scope
+  own_ref="$(metadata_value "$BEAD_JSON" "gc.step_ref")"
+  own_step="$(metadata_value "$BEAD_JSON" "gc.step_id")"
+  own_scope="$(metadata_value "$BEAD_JSON" "gc.scope_ref")"
+  if [ -z "$own_ref" ] || [ -z "$own_step" ]; then
+    fail_artifact "$GC_BEAD_ID has no gc.step_ref / gc.step_id; cannot bind sibling steps"
+  fi
+  printf '%s' "$members" | jq -r --arg self "$GC_BEAD_ID" --arg root "$ROOT_ID" --arg attempt "$attempt" \
+    --arg own_ref "$own_ref" --arg own_step "$own_step" --arg scope "$own_scope" --argjson names "$names" '
+    ($scope | test("\\.iteration\\.[0-9]+")) as $loop
+    | ($own_ref | sub("\\.(iteration|attempt)\\.[0-9]+$"; "")) as $ref
+    | ($own_step | split(".") | last) as $leaf
+    | if ($ref == $leaf or ($ref | endswith("." + $leaf))) then . else error("gc.step_ref does not end with its step name") end
+    | ($ref[0:(($ref | length) - ($leaf | length))]) as $base
+    | [ $names[] | $base + . ] as $direct
+    | [ $names[] | ($base + ., (if $loop then empty else . end)) | . + ".iteration.1", . + ".attempt.1" ] as $wrapped
+    | (if $loop then $attempt else "1" end) as $want
+    | [ .[]
+        | select(.id != $self and .id != $root and .metadata["gc.root_bead_id"] == $root)
+        | (.metadata["gc.step_ref"] // "") as $sr
+        | if any($wrapped[]; . == $sr) then {id, order: 0}
+          elif any($direct[]; . == $sr)
+            and (($loop | not) or (.metadata["gc.scope_ref"] // "") == $scope)
+            and ((.metadata["gc.attempt"] // "") as $a | $a == $want or ($a == "" and $want == "1"))
+          then {id, order: 1}
+          else empty end
+      ]
+    | sort_by(.order, .id) | .[].id
+  '
+}
+
+# Drop any earlier verification stamp before re-checking, so a failed attempt never leaves a stale pass.
+if [ "$ACTION" = "integrate" ]; then
+  "${GC_BIN:-gc}" bd update "$ROOT_ID" \
+    --set-metadata "gc.build.integration_verified=false" \
+    --set-metadata "gc.build.integration_verified_sha=" >/dev/null || fail_infra "failed to clear integration verification on $ROOT_ID"
+fi
+
+# Checks each action may never run without, in this order. Step metadata can only add to them.
+REQUIRED_CHECKS=""
+case "$ACTION" in
+  close-anchor)
+    case "$MINT_MODE" in
+      build) REQUIRED_CHECKS="build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh" ;;
+      docs-sweep) REQUIRED_CHECKS="docs-sweep-check.sh,repo-guard-check.sh" ;;
+      *) fail_artifact "close-anchor requires gc.transition.mode=build|docs-sweep (got '${MINT_MODE:-<unset>}')" ;;
+    esac
+    ;;
+  integrate) REQUIRED_CHECKS="worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh" ;;
+esac
+if [ -n "$REQUIRED_CHECKS" ]; then
+  case "$PRE_META_STATE" in
+    absent|present) ;;
+    *) fail_artifact "gc.transition.pre_checks is $PRE_META_STATE; refusing $ACTION" ;;
+  esac
+  [ -n "$PRE_CHECKS" ] || PRE_CHECKS="$REQUIRED_CHECKS"
+  case "$PRE_CHECKS" in
+    *$'\n'*|*$'\r'*) fail_artifact "pre-checks list is multi-line; refusing $ACTION" ;;
+  esac
+  IFS=',' read -r -a _listed <<< "$PRE_CHECKS"
+  IFS=',' read -r -a _required <<< "$REQUIRED_CHECKS"
+  _last=-1
+  for _need in "${_required[@]}"; do
+    _at=-1
+    for _i in "${!_listed[@]}"; do
+      if [ "${_listed[$_i]//[[:space:]]/}" = "$_need" ]; then
+        _at="$_i"
+        break
+      fi
+    done
+    [ "$_at" -ge 0 ] || fail_artifact "pre-checks omit mandatory $_need for $ACTION"
+    [ "$_at" -gt "$_last" ] || fail_artifact "pre-checks alter the mandatory order for $ACTION ($_need runs too early)"
+    _last="$_at"
+  done
+fi
+
+if [ "$ACTION" = "integrate" ]; then
+  [ -n "$ARTIFACT_ROOT" ] || fail_artifact "integrate requires a non-empty artifact_root to hold verification evidence"
+  STEP_CTX="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" --scope integration --artifact-root "$ARTIFACT_ROOT" --fallback-repo "$REPO_PATH")"
+  ARTIFACT_ROOT="$(printf '%s' "$STEP_CTX" | jq -r '.artifact_root // ""')"
+  STEP_ATTEMPT="$(printf '%s' "$STEP_CTX" | jq -r '.attempt // "1"')"
+fi
+
 # Optional ordered pre-checks under $SCRIPT_DIR (gc v1.5.1 allows one check per step).
-PRE_HAS_VERIFY=0
 PRE_HAS_REPO_GUARD=0
 GUARD_MODE_META="$(metadata_value "$BEAD_JSON" "gc.guard.mode")"
 [ -n "$GUARD_MODE_META" ] || GUARD_MODE_META="gate"
 GUARD_PREFLIGHT_META="$(metadata_value "$BEAD_JSON" "gc.guard.preflight")"
 if [ -n "$PRE_CHECKS" ]; then
   _norm_pre="$(printf '%s' "$PRE_CHECKS" | tr -d '[:space:]')"
-  case ",$_norm_pre," in
-    *,verify-project.sh,*) PRE_HAS_VERIFY=1 ;;
-  esac
   case ",$_norm_pre," in
     *,repo-guard-check.sh,*) PRE_HAS_REPO_GUARD=1 ;;
   esac
@@ -174,9 +253,10 @@ fi
 case "$ACTION" in
   mint-convoy)
     [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
-    if [ -z "$MINT_MODE" ]; then
-      MINT_MODE="auto"
-    fi
+    case "$MINT_MODE" in
+      build|docs-sweep) ;;
+      *) fail_artifact "mint-convoy requires gc.transition.mode=build|docs-sweep (got '${MINT_MODE:-<unset>}')" ;;
+    esac
 
     # Mode-specific plan/decomposition discovery: explicit --plan first, then mode-appropriate
     # artifact keys so gc.var.plan_path never overrides gc.build.decomposition_path in build mode.
@@ -187,10 +267,6 @@ case "$ACTION" in
           PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
-          if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
-            PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
-            [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
-          fi
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.plan_path")"
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
           ;;
@@ -198,24 +274,8 @@ case "$ACTION" in
           PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.plan_path")"
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
-          if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
-            PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
-            [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
-          fi
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
           [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
-          ;;
-        *)
-          PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
-          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
-          if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
-            PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
-            [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
-          fi
-          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
-          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.plan_path")"
-          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
-          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.plan_path")"
           ;;
       esac
     fi
@@ -223,8 +283,6 @@ case "$ACTION" in
     PLAN_PATH="$(resolve_artifact_path "$PLAN_PATH" "$REPO_PATH")"
 
     MC_ARGS=(mint-convoy --root "$ROOT_ID" --plan "$PLAN_PATH" --mode "$MINT_MODE" --format json)
-    [ -n "$NAMESPACE" ] && MC_ARGS+=(--namespace "$NAMESPACE")
-    [ -n "$ITEMS_KEY" ] && MC_ARGS+=(--items-key "$ITEMS_KEY")
     [ -n "$ARTIFACT_ROOT" ] && MC_ARGS+=(--artifact-root "$ARTIFACT_ROOT")
     MC_OUT=""
     MC_RC=0
@@ -248,7 +306,9 @@ $(printf '%s\n' "$GMOL_JSON" | jq -r --arg self "$GC_BEAD_ID" --arg root "$ROOT_
   | select((.metadata["gc.root_bead_id"] // $root) == $root)
   | select((.status // "") != "closed")
   | select((.metadata["gc.scope_role"] // "") != "teardown")
-  | select(((.metadata["gc.kind"] // "") as $k | ["workflow","cleanup","workflow-finalize","scope","scope-check","ralph","retry","drain","spec"] | index($k)) == null)
+  # Only the docs-sweep body steps. Loop refs carry the formula prefix from iteration 2 on.
+  | select((.metadata["gc.step_ref"] // "") | sub("^docs-sweep\\."; "")
+      | test("^(apply-edits|integrate-edits|finalize(\\.iteration\\.[0-9]+)?|review-loop(\\.iteration\\.[0-9]+\\.(fact-check|loss-and-style-check|synthesize-review|fix-findings)(\\.iteration\\.[0-9]+)?)?)$"))
   | .id
 ')
 EOF
@@ -265,28 +325,41 @@ EOF
     ;;
 
   close-anchor)
-    ANCHOR_ID="$(metadata_value "$ROOT_JSON" "gc.source_anchor_id")"
-    if [ -z "$ANCHOR_ID" ]; then
-      INPUT_CONVOY="$(metadata_value "$ROOT_JSON" "gc.input_convoy_id")"
-      if [ -n "$INPUT_CONVOY" ]; then
-        CONVOY_JSON="$(fetch_bead_json "$INPUT_CONVOY" "$GC_ERR")"
-        SYNTH_KIND="$(metadata_value "$CONVOY_JSON" "gc.synthetic_kind")"
-        if [ "$SYNTH_KIND" = "drain-unit-convoy" ]; then
-          ANCHOR_ID="$(metadata_value "$CONVOY_JSON" "gc.drain_member_id")"
-        else
-          ANCHOR_ID="$INPUT_CONVOY"
-        fi
-      fi
+    [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
+    CA_ARGS=(--bead-id "$GC_BEAD_ID" --scope anchor --require-clean --require-committed --allow-empty-range)
+    [ -n "$ARTIFACT_ROOT_ARG" ] && CA_ARGS+=(--artifact-root "$ARTIFACT_ROOT_ARG")
+    CA_CTX="$(resolve_context_json "$GC_OPS" "${CA_ARGS[@]}")"
+    ANCHOR_ID="$(printf '%s' "$CA_CTX" | jq -r '.anchor_id // ""')"
+    CANDIDATE_SHA="$(printf '%s' "$CA_CTX" | jq -r '.live_head_sha // ""')"
+    STEP_ATTEMPT="$(printf '%s' "$CA_CTX" | jq -r '.attempt // "1"')"
+    ANCHOR_ART="$(printf '%s' "$CA_CTX" | jq -r '.artifact_root // ""')"
+    [ -n "$ANCHOR_ART" ] || fail_artifact "close-anchor requires a non-empty artifact_root to hold completion evidence"
+    SAFE_STEP="${GC_BEAD_ID//[^A-Za-z0-9._-]/_}"
+    if [ "$MINT_MODE" = "build" ]; then
+      EVIDENCE="$ANCHOR_ART/evidence/checks/verify-item-${SAFE_STEP}-attempt-${STEP_ATTEMPT}.json"
+    else
+      # Docs edits run no project gates; record which checks passed for which anchor commit.
+      EVIDENCE="$ANCHOR_ART/evidence/checks/anchor-${SAFE_STEP}-attempt-${STEP_ATTEMPT}.json"
+      mkdir -p "$ANCHOR_ART/evidence/checks" || fail_infra "cannot create $ANCHOR_ART/evidence/checks"
+      EV_TMP="$(mktemp "$ANCHOR_ART/evidence/checks/.anchor.XXXXXX")" || fail_infra "cannot stage anchor evidence"
+      jq -n \
+        --arg workflow_id "$ROOT_ID" --arg step_id "$GC_BEAD_ID" --argjson attempt "$STEP_ATTEMPT" \
+        --arg anchor "$ANCHOR_ID" --arg candidate "$CANDIDATE_SHA" --arg checks "$PRE_CHECKS" \
+        --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        '{schema:"gc.evidence.anchor_checks.v1", workflow_id:$workflow_id, step_id:$step_id, attempt:$attempt,
+          anchor_id:$anchor, candidate_sha:$candidate, pre_checks:($checks | split(",")), recorded_at:$now}' > "$EV_TMP" &&
+        mv -f "$EV_TMP" "$EVIDENCE" || { rm -f "$EV_TMP"; fail_infra "failed to write anchor evidence"; }
     fi
-    [ -n "$ANCHOR_ID" ] || { echo "transition (close-anchor): no anchor bead configured"; exit 0; }
-    ANCHOR_JSON="$(fetch_bead_json "$ANCHOR_ID" "$GC_ERR")"
-    ANCHOR_STATUS="$(printf '%s' "$ANCHOR_JSON" | jq -r 'if type == "array" then .[0].status else .status end // ""')"
-    if [ "$ANCHOR_STATUS" = "closed" ]; then
-      echo "transition (close-anchor): anchor $ANCHOR_ID already closed"
-      exit 0
+    CA_OUT=""
+    CA_RC=0
+    CA_OUT="$(run_py "$GC_OPS" complete-anchor --anchor-id "$ANCHOR_ID" --root-id "$ROOT_ID" --step-id "$GC_BEAD_ID" \
+      --mode "$MINT_MODE" --candidate-sha "$CANDIDATE_SHA" --evidence "$EVIDENCE" 2>&1)" || CA_RC=$?
+    if [ "$CA_RC" -eq "$EX_TEMPFAIL" ]; then
+      fail_infra "complete-anchor infra error: $(printf '%s' "$CA_OUT" | head -c 400)"
+    elif [ "$CA_RC" -ne 0 ]; then
+      fail_artifact "$(printf '%s' "$CA_OUT" | head -c 600)"
     fi
-    BATCH_SKIP_OUTCOME=pass \
-      batch_skip_beads "Closed via transition.sh piggyback after verified step $GC_BEAD_ID" "$ANCHOR_ID"
+    printf '%s\n' "$CA_OUT"
     echo "transition (close-anchor): closed $ANCHOR_ID"
     exit 0
     ;;
@@ -296,43 +369,17 @@ EOF
     INT_CTX="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" --scope integration --fallback-repo "$REPO_PATH" --require-clean --require-committed --allow-empty-range)"
     INT_WT="$(printf '%s' "$INT_CTX" | jq -r '.repo_path // ""')"
     INT_SHA="$(printf '%s' "$INT_CTX" | jq -r '.live_head_sha // ""')"
-    [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(printf '%s' "$INT_CTX" | jq -r '.artifact_root // ""')"
     [ -n "$INT_SHA" ] || fail_artifact "could not resolve verified integration HEAD"
     CANON_INT_WT="$(cd "$INT_WT" 2>/dev/null && pwd -P)" || fail_infra "cannot resolve integration worktree path: $INT_WT"
-    # Require real verification evidence matching INT_SHA (verify-integration.json preferred,
-    # or verify-project.sh pre-check with gc.verify.mode=integration when artifact_root is unset).
-    if [ -n "$ARTIFACT_ROOT" ]; then
-      VERIFY_JSON="$ARTIFACT_ROOT/checks/verify-integration.json"
-      [ -f "$VERIFY_JSON" ] || fail_artifact "refusing to stamp integration_verified=true without passing verify-integration.json for $INT_SHA"
-      jq -e 'type == "object"' >/dev/null 2>&1 < "$VERIFY_JSON" || \
-        fail_artifact "verify-integration.json is malformed or not a JSON object: $VERIFY_JSON"
-      _v_schema="$(jq -r 'if (.schema | type) == "string" then .schema else "" end' "$VERIFY_JSON")"
-      _v_mode="$(jq -r 'if (.mode | type) == "string" then .mode else "" end' "$VERIFY_JSON")"
-      _v_head="$(jq -r 'if (.head_sha | type) == "string" then .head_sha else "" end' "$VERIFY_JSON")"
-      _v_status="$(jq -r 'if (.status | type) == "string" then .status else "" end' "$VERIFY_JSON")"
-      _v_repo="$(jq -r 'if (.repo | type) == "string" then .repo else "" end' "$VERIFY_JSON")"
-      if [ "$_v_schema" != "gc.verify_result.v1" ]; then
-        fail_artifact "verify-integration.json invalid schema '${_v_schema:-<missing>}' (expected gc.verify_result.v1)"
-      fi
-      if [ "$_v_mode" != "integration" ]; then
-        fail_artifact "verify-integration.json invalid mode '${_v_mode:-<missing>}' (expected integration)"
-      fi
-      if [ "$_v_status" != "passed" ] && [ "$_v_status" != "no-gates-configured" ]; then
-        fail_artifact "verify-integration.json status '${_v_status:-<missing>}' is not passing"
-      fi
-      if [ "$_v_head" != "$INT_SHA" ]; then
-        fail_artifact "verify-integration.json head_sha '${_v_head:-<missing>}' != integration HEAD $INT_SHA"
-      fi
-      [ -n "$_v_repo" ] || fail_artifact "verify-integration.json missing repo field"
-      _v_canon_repo="$(cd "$_v_repo" 2>/dev/null && pwd -P || true)"
-      if [ -z "$_v_canon_repo" ] || [ "$_v_canon_repo" != "$CANON_INT_WT" ]; then
-        fail_artifact "verify-integration.json repo '$_v_repo' does not match integration worktree '$CANON_INT_WT'"
-      fi
-    else
-      VERIFY_MODE_META="$(metadata_value "$BEAD_JSON" "gc.verify.mode")"
-      if [ "$PRE_HAS_VERIFY" -ne 1 ] || [ "$VERIFY_MODE_META" != "integration" ]; then
-        fail_artifact "refusing to stamp integration_verified=true with empty artifact_root without verify-project.sh pre-check (gc.verify.mode=integration) for $INT_SHA"
-      fi
+    VE_OUT=""
+    VE_RC=0
+    VE_OUT="$(run_py "$GC_OPS" validate-verify-evidence --artifact-root "$ARTIFACT_ROOT" \
+      --workflow-id "$ROOT_ID" --step-id "$GC_BEAD_ID" --attempt "$STEP_ATTEMPT" --mode integration \
+      --repo "$CANON_INT_WT" --candidate-sha "$INT_SHA" 2>&1)" || VE_RC=$?
+    if [ "$VE_RC" -eq "$EX_TEMPFAIL" ]; then
+      fail_infra "validate-verify-evidence infra error: $(printf '%s' "$VE_OUT" | head -c 400)"
+    elif [ "$VE_RC" -ne 0 ]; then
+      fail_artifact "refusing to stamp integration_verified=true for $INT_SHA: $(printf '%s' "$VE_OUT" | head -c 600)"
     fi
     # Confirm HEAD did not drift during pre-checks and tree remains clean.
     FINAL_HEAD="$(git -C "$INT_WT" rev-parse --verify HEAD 2>/dev/null)" || fail_infra "git rev-parse HEAD failed in $INT_WT"
@@ -353,86 +400,59 @@ EOF
 
   setup-review)
     [ -f "$GC_OPS" ] || fail_infra "gc_ops.py missing: $GC_OPS"
-    ATTEMPT="${GC_ITERATION:-$(metadata_value "$BEAD_JSON" "gc.attempt")}"
-    [ -n "$ATTEMPT" ] || ATTEMPT="1"
+    resolve_attempt
     [ -n "$TIER" ] || TIER="$(metadata_value "$ROOT_JSON" "gc.var.tier")"
     [ -n "$TIER" ] || TIER="standard"
+    REVIEW_MODE="$(metadata_value "$BEAD_JSON" "gc.var.review_mode")"
+    [ -n "$REVIEW_MODE" ] || REVIEW_MODE="$(metadata_value "$ROOT_JSON" "gc.var.review_mode")"
+    REVIEW_KIND="implementation"
+    if [ "$REVIEW_MODE" = "report" ]; then REVIEW_KIND="report"; fi
 
-    REV_DIR="${ARTIFACT_ROOT:-$REPO_PATH/plans}/code-review/iter-${ATTEMPT}"
-    mkdir -p "$REV_DIR"
+    [ -n "$ARTIFACT_ROOT" ] || fail_artifact "setup-review requires an artifact_root"
+    ARTIFACT_ROOT="$(resolve_artifact_path "$ARTIFACT_ROOT" "$REPO_PATH")"
+    REV_DIR="$ARTIFACT_ROOT/evidence/review/$REVIEW_KIND/attempt-${ATTEMPT}"
 
     BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.build.prev_code_review_sha")"
     [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.build.base_sha")"
     HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
-    [ -n "$HEAD_SHA" ] || HEAD_SHA="$(git -C "$REPO_PATH" rev-parse HEAD 2>/dev/null || true)"
-
-    if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$BASE_SHA" != "$HEAD_SHA" ]; then
-      git -C "$REPO_PATH" diff "${BASE_SHA}..${HEAD_SHA}" > "$REV_DIR/delta.diff" 2>/dev/null || true
+    if [ -z "$HEAD_SHA" ]; then
+      HEAD_SHA="$(git -C "$REPO_PATH" rev-parse --verify HEAD 2>/dev/null)" || \
+        fail_artifact "cannot resolve the commit under review in $REPO_PATH"
     fi
 
-    SL_ARGS=(select-lanes --repo "$REPO_PATH" --tier "$TIER" --output "$REV_DIR/lanes.json" --format json)
-    if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-      SL_ARGS+=(--base-sha "$BASE_SHA" --head-sha "$HEAD_SHA")
+    # select-lanes first: it refuses a directory holding another attempt's or commit's files.
+    SL_ARGS=(select-lanes --repo "$REPO_PATH" --tier "$TIER" --kind "$REVIEW_KIND" --workflow-id "$ROOT_ID"
+      --attempt "$ATTEMPT" --artifact-root "$ARTIFACT_ROOT" --head-sha "$HEAD_SHA" --format json)
+    [ -n "$BASE_SHA" ] && SL_ARGS+=(--base-sha "$BASE_SHA")
+    SL_RC=0
+    SL_OUT="$(run_py "$GC_OPS" "${SL_ARGS[@]}" 2>"$GC_ERR")" || SL_RC=$?
+    if [ "$SL_RC" -eq 1 ]; then
+      fail_artifact "select-lanes rejected: $(head -c 600 "$GC_ERR")"
+    elif [ "$SL_RC" -ne 0 ]; then
+      fail_infra "select-lanes failed: $(head -c 400 "$GC_ERR")"
     fi
-    SL_OUT="$(run_py "$GC_OPS" "${SL_ARGS[@]}" 2>&1)" || fail_infra "select-lanes failed: $(printf '%s' "$SL_OUT" | head -c 400)"
+    if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "$HEAD_SHA" ]; then
+      git -C "$REPO_PATH" diff "${BASE_SHA}..${HEAD_SHA}" > "$REV_DIR/delta.diff" 2>"$GC_ERR" || \
+        fail_artifact "git diff ${BASE_SHA}..${HEAD_SHA} failed: $(head -c 400 "$GC_ERR")"
+    fi
 
-    SKIPPED_CSV="$(jq -r '(.skipped // []) | map(if type == "string" then . else (.lane // .name // empty) end) | join(",")' "$REV_DIR/lanes.json" 2>/dev/null || true)"
+    SKIPPED_STEPS="$(printf '%s' "$SL_OUT" | jq -c '.skipped_steps')" || fail_infra "select-lanes printed no JSON"
+    SKIPPED_CSV="$(printf '%s' "$SL_OUT" | jq -r '.skipped_lanes | join(",")')"
     if [ -n "$SKIPPED_CSV" ]; then
       GMOL_JSON="$(gmol_ready "$ROOT_ID")" || fail_infra "gmol_ready failed for $ROOT_ID"
+      OPEN_JSON="$(printf '%s' "$GMOL_JSON" | jq -c 'map(select((.status // "") != "closed"))')"
+      SIBLINGS="$(sibling_step_ids "$OPEN_JSON" "$SKIPPED_STEPS" "$ATTEMPT")" || \
+        fail_artifact "cannot bind the skipped review lanes to step beads"
       SKIP_IDS=()
-      IFS=',' read -r -a SKIP_LANES <<< "$SKIPPED_CSV"
-      for lane in "${SKIP_LANES[@]}"; do
-        [ -n "$lane" ] || continue
-        LANE_KEY="$lane"
-        ALT_KEYS_JSON="[]"
-        case "$lane" in
-          ce-maint-rev)  LANE_KEY="maintainability" ;;
-          ce-adv-rev)    LANE_KEY="adversarial" ;;
-          ce-sec-rev)    LANE_KEY="security" ;;
-          ce-perf-rev)   LANE_KEY="performance" ;;
-          ce-rel-rev)    LANE_KEY="reliability" ;;
-          ce-api-rev)    LANE_KEY="api-contract"; ALT_KEYS_JSON='["api-contracts"]' ;;
-          ce-mig-rev)    LANE_KEY="data-migration"; ALT_KEYS_JSON='["data-migrations"]' ;;
-          ce-deploy-ver) LANE_KEY="deployment-verification"; ALT_KEYS_JSON='["deployment"]' ;;
-          ce-fe-race-rev) LANE_KEY="julik-frontend-races"; ALT_KEYS_JSON='["frontend-races"]' ;;
-          ce-test-rev)   LANE_KEY="testing" ;;
-          ce-agent-rev)  LANE_KEY="agent-native" ;;
-          ce-learnings)  LANE_KEY="learnings" ;;
-          ce-std-rev)    LANE_KEY="standards" ;;
-          ce-corr-rev)   LANE_KEY="correctness" ;;
-        esac
-        LANE_ID="$(printf '%s\n' "$GMOL_JSON" | jq -r \
-          --arg lane "$lane" \
-          --arg lane_key "$LANE_KEY" \
-          --argjson alt_keys "$ALT_KEYS_JSON" \
-          --arg attempt "$ATTEMPT" '
-          .[]
-          | select((.status // "") != "closed")
-          | select((.metadata["ce.review_key"] // "") != "gap-analysis")
-          | select((.metadata["ce.review_key"] // "") != "gap-analysis-review")
-          | select(((.metadata["gc.step_ref"] // "") | test("gap-analysis-review")) | not)
-          | (.metadata["ce.review_key"] // "") as $rk
-          | (.metadata["gc.run_target"] // "") as $rt
-          | select(
-              ($rk == $lane_key)
-              or ($rk == $lane)
-              or (($alt_keys | index($rk)) != null)
-              or ($rt == $lane)
-              or ($rt | endswith("/" + $lane))
-              or ($rt | endswith("." + $lane))
-              or ($rt | endswith(":" + $lane))
-            )
-          | select(($attempt == "") or ((if (.metadata["gc.attempt"] // "") == "" then "1" else .metadata["gc.attempt"] end) == $attempt))
-          | .id
-        ' | head -n 1 || true)"
-        [ -n "$LANE_ID" ] && SKIP_IDS+=("$LANE_ID")
-      done
+      while IFS= read -r sid; do
+        [ -n "$sid" ] && SKIP_IDS+=("$sid")
+      done <<< "$SIBLINGS"
       if [ "${#SKIP_IDS[@]}" -gt 0 ]; then
         BATCH_SKIP_META_ARGS="code_review.gate_decision=skipped" \
-          batch_skip_beads "Skipped by deterministic select-lanes (tier=$TIER, iter=$ATTEMPT)" "${SKIP_IDS[@]}"
+          batch_skip_beads "Skipped by deterministic select-lanes (tier=$TIER, attempt=$ATTEMPT)" "${SKIP_IDS[@]}"
       fi
     fi
-    echo "transition (setup-review): iter-$ATTEMPT ready (skipped=${SKIPPED_CSV:-none})"
+    echo "transition (setup-review): attempt-$ATTEMPT ready (skipped=${SKIPPED_CSV:-none})"
     exit 0
     ;;
 
@@ -461,36 +481,18 @@ EOF
       exit 0
     fi
 
-    ATTEMPT="${GC_ITERATION:-$(metadata_value "$BEAD_JSON" "gc.attempt")}"
-    [ -n "$ATTEMPT" ] || ATTEMPT="1"
-
+    resolve_attempt
     REFS_JSON="$(printf '%s' "$SKIP_STEP_REF" \
       | jq -Rsc 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))')"
     GMOL_JSON="$(gmol_ready "$ROOT_ID")" || fail_infra "gmol_ready failed for skip-on-verdict under $ROOT_ID"
+    # Never close a step a worker already claimed.
+    OPEN_JSON="$(printf '%s' "$GMOL_JSON" | jq -c 'map(select((.status // "") == "open"))')"
+    SIBLINGS="$(sibling_step_ids "$OPEN_JSON" "$REFS_JSON" "$ATTEMPT")" || \
+      fail_artifact "cannot bind skip_step_ref to step beads"
     SKIP_IDS=()
     while IFS= read -r sid; do
       [ -n "$sid" ] && SKIP_IDS+=("$sid")
-    done <<EOF
-$(printf '%s\n' "$GMOL_JSON" | jq -r \
-  --arg self "$GC_BEAD_ID" \
-  --arg root "$ROOT_ID" \
-  --arg attempt "$ATTEMPT" \
-  --argjson refs "$REFS_JSON" '
-  .[]
-  | select(.id != $self and .id != $root)
-  | select((.metadata["gc.root_bead_id"] // $root) == $root)
-  | select((.status // "") == "open")
-  | select((if (.metadata["gc.attempt"] // "") == "" then "1" else .metadata["gc.attempt"] end) == $attempt)
-  | (.metadata["gc.step_ref"] // "") as $sr
-  | (.metadata["gc.step_id"] // "") as $si
-  | select(any($refs[];
-      . as $ref
-      | ($sr == $ref) or ($sr | endswith("." + $ref)) or ($sr | startswith($ref + "."))
-      or ($si == $ref) or ($si | endswith("." + $ref)) or ($si | startswith($ref + "."))
-    ))
-  | .id
-')
-EOF
+    done <<< "$SIBLINGS"
     if [ "${#SKIP_IDS[@]}" -gt 0 ]; then
       batch_skip_beads "Skipped by transition.sh skip-on-verdict ($VERDICT_KEY=$VERDICT_VAL, attempt=$ATTEMPT)" "${SKIP_IDS[@]}"
     fi
@@ -499,150 +501,9 @@ EOF
     ;;
 
   teardown)
-    if [ "$WAIT_ROOT" -eq 1 ]; then
-      ROOT_STATUS="$(printf '%s' "$ROOT_JSON" | jq -r 'if type == "array" then .[0].status else .status end // ""')"
-      if [ "$ROOT_STATUS" != "closed" ]; then
-        fail_infra "workflow root $ROOT_ID not yet closed (status=$ROOT_STATUS); deferring teardown"
-      fi
-    fi
-    TEARDOWN_ERR=0
-    BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.build.base_sha")"
-    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.base_sha")"
-    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.bugfix.base_sha")"
-    HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
-    [ -n "$HEAD_SHA" ] || HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.final_sha")"
-    [ -n "$HEAD_SHA" ] || HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.head_sha")"
-    [ -n "$HEAD_SHA" ] || HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.bugfix.head_sha")"
-    PUBLISH_MODE="$(metadata_value "$ROOT_JSON" "gc.var.publish_mode")"
-    [ -n "$PUBLISH_MODE" ] || PUBLISH_MODE="ff_local"
-    PUBLISH_OUTCOME="$(metadata_value "$ROOT_JSON" "gc.publish.outcome")"
-    if [ -z "$PUBLISH_OUTCOME" ]; then
-      case "$(metadata_value "$ROOT_JSON" "gc.build.publish_status")" in
-        published) PUBLISH_OUTCOME="landed" ;;
-        noop) PUBLISH_OUTCOME="skipped" ;;
-        *) PUBLISH_OUTCOME="unknown" ;;
-      esac
-    fi
-
-    if [ -f "$GC_OPS" ] && [ -n "$ARTIFACT_ROOT" ]; then
-      [ -n "$TIER" ] || TIER="$(metadata_value "$ROOT_JSON" "gc.var.tier")"
-      [ -n "$TIER" ] || TIER="standard"
-      R_ARGS=(receipt --repo "$REPO_PATH" --artifact-root "$ARTIFACT_ROOT" --tier "$TIER" --publish-mode "$PUBLISH_MODE" --publish-outcome "$PUBLISH_OUTCOME" --workflow-id "$ROOT_ID")
-      [ -n "$BASE_SHA" ] && R_ARGS+=(--base-sha "$BASE_SHA")
-      [ -n "$HEAD_SHA" ] && R_ARGS+=(--head-sha "$HEAD_SHA")
-      if [ -f "$ARTIFACT_ROOT/code-review/findings-ledger.json" ]; then
-        R_ARGS+=(--ledger "$ARTIFACT_ROOT/code-review/findings-ledger.json")
-      elif [ -f "$ARTIFACT_ROOT/code-review/ledger-summary.json" ]; then
-        R_ARGS+=(--ledger "$ARTIFACT_ROOT/code-review/ledger-summary.json")
-      fi
-      for _vf in "$ARTIFACT_ROOT/checks/verify-integration.json" "$ARTIFACT_ROOT/checks/verify-item.json" "$ARTIFACT_ROOT/checks/verify-fix-green.json"; do
-        if [ -f "$_vf" ]; then
-          R_ARGS+=(--verify-json "$_vf")
-          break
-        fi
-      done
-      R_OUT=""
-      R_RC=0
-      R_OUT="$(run_py "$GC_OPS" "${R_ARGS[@]}" 2>&1)" || R_RC=$?
-      if [ "$R_RC" -ne 0 ]; then
-        echo "transition (teardown): gc_ops.py receipt failed (exit $R_RC): $(printf '%s' "$R_OUT" | tail -c 400 | tr '\n' ' ')" >&2
-        TEARDOWN_ERR=1
-      fi
-    fi
-
-    # Conservative worktree cleanup: only remove registered linked worktrees distinct from
-    # launcher that have verified clean status AND whose HEAD is reachable from a landed/retained ref.
-    CAND_WTS=()
-    for _wk in "gc.build.integration_worktree" "gc.build.integration_work_dir" "gc.build.shared_worktree" "gc.docs_sweep.worktree"; do
-      _wv="$(metadata_value "$ROOT_JSON" "$_wk")"
-      [ -n "$_wv" ] && CAND_WTS+=("$_wv")
-    done
-    CONVOY_IDS=()
-    for _ck in "gc.build.implementation_convoy_id" "gc.docs_sweep.edit_convoy_id" "gc.input_convoy_id"; do
-      _cv="$(metadata_value "$ROOT_JSON" "$_ck")"
-      [ -n "$_cv" ] && CONVOY_IDS+=("$_cv")
-    done
-    if [ "${#CONVOY_IDS[@]}" -gt 0 ]; then
-      for _cid in "${CONVOY_IDS[@]}"; do
-        _children_json="$("${GC_BIN:-gc}" bd list --parent "$_cid" --all --json --limit 0 2>/dev/null || true)"
-        if [ -n "$_children_json" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "$_children_json"; then
-          while IFS= read -r _cwt; do
-            [ -n "$_cwt" ] && CAND_WTS+=("$_cwt")
-          done < <(printf '%s' "$_children_json" | jq -r '.[] | (.metadata["gc.work_dir"] // .metadata.work_dir // empty)')
-        fi
-      done
-      for _mf_key in "gc.build.root_bead_id" "gc.docs_sweep.root_bead_id"; do
-        _ready_json="$("${GC_BIN:-gc}" ready --metadata-field "${_mf_key}=${ROOT_ID}" --status closed --limit 0 --json 2>/dev/null || true)"
-        if [ -n "$_ready_json" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "$_ready_json"; then
-          while IFS= read -r _cwt; do
-            [ -n "$_cwt" ] && CAND_WTS+=("$_cwt")
-          done < <(printf '%s' "$_ready_json" | jq -r '.[] | (.metadata["gc.work_dir"] // .metadata.work_dir // empty)')
-        fi
-      done
-    fi
-    SEEN_WTS=""
-    CANON_REPO="$(cd "$REPO_PATH" 2>/dev/null && pwd -P || printf '%s' "$REPO_PATH")"
-    WT_LIST=""
-    while IFS= read -r _wl; do
-      [ -n "$_wl" ] || continue
-      _cwl="$(cd "$_wl" 2>/dev/null && pwd -P || printf '%s' "$_wl")"
-      WT_LIST="${WT_LIST}${_cwl}"$'\n'
-    done < <(git -C "$REPO_PATH" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10)}' || true)
-    DEFAULT_BRANCH="$(metadata_value "$ROOT_JSON" "gc.build.default_branch")"
-    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.base_branch")"
-    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="$(metadata_value "$ROOT_JSON" "gc.var.base_ref")"
-    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="$(git -C "$REPO_PATH" symbolic-ref --short HEAD 2>/dev/null || true)"
-    [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="main"
-
-    for _wt in "${CAND_WTS[@]+"${CAND_WTS[@]}"}"; do
-      [ -d "$_wt" ] || continue
-      _canon_wt="$(cd "$_wt" 2>/dev/null && pwd -P || printf '%s' "$_wt")"
-      if [ "$_canon_wt" = "$CANON_REPO" ]; then
-        continue
-      fi
-      if grep -Fxq "$_canon_wt" <<< "$SEEN_WTS"; then
-        continue
-      fi
-      SEEN_WTS="${SEEN_WTS}${_canon_wt}"$'\n'
-      if ! grep -Fxq "$_canon_wt" <<< "$WT_LIST"; then
-        echo "transition (teardown): preserving unregistered directory $_wt" >&2
-        continue
-      fi
-      _st_out=""
-      if ! _st_out="$(git -C "$_wt" status --porcelain --untracked-files=all 2>&1)"; then
-        echo "transition (teardown): preserving $_wt (git status failed)" >&2
-        continue
-      fi
-      if [ -n "$_st_out" ]; then
-        echo "transition (teardown): preserving dirty worktree $_wt" >&2
-        continue
-      fi
-      _wt_head=""
-      if ! _wt_head="$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)"; then
-        echo "transition (teardown): preserving $_wt (cannot resolve HEAD)" >&2
-        continue
-      fi
-      _retained=0
-      if git -C "$REPO_PATH" merge-base --is-ancestor "$_wt_head" "$DEFAULT_BRANCH" 2>/dev/null; then
-        _retained=1
-      elif [ "$PUBLISH_MODE" = "branch" ] && [ -n "$(git -C "$REPO_PATH" for-each-ref --points-at "$_wt_head" refs/heads/ 2>/dev/null || true)" ]; then
-        _retained=1
-      fi
-      if [ "$_retained" -ne 1 ]; then
-        echo "transition (teardown): preserving unmerged/unretained worktree $_wt (HEAD=$_wt_head)" >&2
-        continue
-      fi
-      if ! git -C "$REPO_PATH" worktree remove "$_wt" >/dev/null 2>&1; then
-        echo "transition (teardown): failed to remove worktree $_wt; preserved" >&2
-        TEARDOWN_ERR=1
-      fi
-    done
-
-    if [ "$TEARDOWN_ERR" -ne 0 ]; then
-      echo "transition (teardown): completed with warnings/errors for $ROOT_ID" >&2
-    else
-      echo "transition (teardown): complete for $ROOT_ID"
-    fi
-    exit 0
+    LAUNCHER="$(resolve_rig_root "$SCRIPT_DIR")"
+    run_py "$GC_OPS" teardown --root-id "$ROOT_ID" --launcher "$LAUNCHER" \
+      --artifact-root "$ARTIFACT_ROOT" --tier "$TIER"
+    exit $?
     ;;
 esac

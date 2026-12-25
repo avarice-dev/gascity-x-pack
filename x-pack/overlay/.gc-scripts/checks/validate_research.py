@@ -343,7 +343,19 @@ def validate_spike(path: Path, scope_path: str) -> list[str]:
     return errors
 
 
-def validate_gap_fill(path: Path) -> list[str]:
+def _binding_errors(fm: dict[str, Any], workflow_id: str, attempt: int) -> list[str]:
+    """Deep-review artifacts count only for the workflow and attempt they name."""
+    errors: list[str] = []
+    got_workflow = fm.get("workflow_id")
+    if not is_nonempty_str(got_workflow) or got_workflow != workflow_id:
+        errors.append(f"workflow_id {got_workflow!r} does not match {workflow_id!r}")
+    got_attempt = fm.get("attempt")
+    if not is_strict_int(got_attempt) or got_attempt < 1 or got_attempt != attempt:
+        errors.append(f"attempt {got_attempt!r} does not match the current attempt {attempt}")
+    return errors
+
+
+def validate_gap_fill(path: Path, dossier_path: str, workflow_id: str, attempt: int) -> list[str]:
     errors: list[str] = []
     try:
         fm, body = parse_frontmatter(path)
@@ -369,6 +381,15 @@ def validate_gap_fill(path: Path) -> list[str]:
         )
     if status == "skipped" and (gaps or claims):
         errors.append("when status is 'skipped', gaps_addressed and claims must be empty []")
+
+    errors.extend(_binding_errors(fm, workflow_id, attempt))
+    if status == "skipped":
+        # Skipping is allowed only when both reviews approved exactly this dossier in this attempt.
+        for stage, name in (("fact-check", "review-fact-check.md"), ("adversarial-critique", "review-adversarial.md")):
+            errors.extend(
+                f"skipped gap-fill needs an approved {name}: {err}"
+                for err in validate_review(path.parent / name, stage, True, dossier_path, workflow_id, attempt)
+            )
 
     if len(body.strip()) < 20:
         errors.append("gap-fill body must be at least 20 characters of markdown")
@@ -467,6 +488,8 @@ def validate_review(
     expected_stage: str,
     require_approved: bool,
     dossier_path: str,
+    workflow_id: str,
+    attempt: int,
 ) -> list[str]:
     errors: list[str] = []
     try:
@@ -483,6 +506,7 @@ def validate_review(
     elif expected_stage and stage != expected_stage:
         errors.append(f"stage mismatch: expected {expected_stage!r}, got {stage!r}")
 
+    errors.extend(_binding_errors(fm, workflow_id, attempt))
     status = fm.get("status")
     if status not in ("approved", "gaps_found"):
         errors.append(f"status must be approved|gaps_found, got {status!r}")
@@ -538,6 +562,8 @@ def main() -> int:
     parser.add_argument("--scope-path", default="")
     parser.add_argument("--dossier-path", default="")
     parser.add_argument("--require-approved", action="store_true")
+    parser.add_argument("--workflow-id", default="")
+    parser.add_argument("--attempt", type=int, default=0)
     args = parser.parse_args()
 
     artifact = Path(args.artifact)
@@ -552,12 +578,12 @@ def main() -> int:
     elif schema == "research.spike.v1":
         errors = validate_spike(artifact, args.scope_path)
     elif schema == "research.gap_fill.v1":
-        errors = validate_gap_fill(artifact)
+        errors = validate_gap_fill(artifact, args.dossier_path, args.workflow_id, args.attempt)
     elif schema == "research.dossier.v1":
         errors = validate_dossier(artifact, args.depth, args.slug, args.output_mode)
     elif schema == "research.review.v1":
         errors = validate_review(
-            artifact, args.stage, args.require_approved, args.dossier_path
+            artifact, args.stage, args.require_approved, args.dossier_path, args.workflow_id, args.attempt
         )
     else:
         print(f"ERROR: unsupported schema: {schema}", file=sys.stderr)

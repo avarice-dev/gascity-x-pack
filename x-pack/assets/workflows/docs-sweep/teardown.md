@@ -1,9 +1,5 @@
-Post-settlement teardown step (`gc.scope_role = "teardown"`, `gc.kind = "cleanup"`). Its outcome never re-grades the workflow root.
+Post-settlement docs-sweep teardown step (`gc.scope_role = "teardown"`, `gc.kind = "cleanup"`). Its outcome never re-grades the workflow root.
 
-1. Run the idempotent teardown runner:
-   ```bash
-   S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"
-   GC_BEAD_ID="$("$S/current-bead" --id)" "$S/checks/transition.sh" --action teardown
-   ```
-   (Removes clean, already-merged temporary sweep worktrees distinct from the rig root and writes `<artifact_root>/receipt.json` + `<artifact_root>/receipt.md` when available. Dirty or unmerged worktrees are preserved.)
-2. Close via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "docs-sweep teardown complete"`.
+Do not run the teardown yourself and do not remove any worktree. This step's `[steps.check]` runs `transition.sh --action teardown` after you close: it waits (exit 75) for the workflow root to close, writes `<artifact_root>/receipt.{json,md}`, and removes only this workflow's clean, landed, unused worktrees.
+
+Confirm your step bead's `gc.root_bead_id` is readable, then close via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "Ready for post-settlement teardown check"`.

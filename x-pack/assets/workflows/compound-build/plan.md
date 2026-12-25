@@ -15,4 +15,8 @@ If a planned change conflicts with Rank 1, do **NOT** edit `REQUIREMENTS.md`, se
 
 Update workflow root metadata: `gc.build.plan_path`, `gc.build.plan_status=approved|draft|failed`, `gc.build.plan_summary`. Never ask questions in `autonomous`/`headless` mode. Do not invoke provider-native subagents.
 
+Give every implementation unit a stable ID in its own heading (`### U1: <title>`, `### U2: ...`); decomposition is rejected when the approved plan defines no units.
+
+Front matter must name this run exactly: `workflow.id` = workflow root ID, `producer.stage: plan`, `producer.attempt` = `gc_ops.py resolve-context` `.attempt` (the gate rejects any mismatch).
+
 Gated by `.gc-scripts/checks/build-artifact-valid.sh` (`gc.build.plan.v1`). On `gc.attempt > 1`, read `gc.attempt_log` and repair in place.

@@ -11,7 +11,7 @@ Prepare the research workflow baseline and validate all launch inputs.
 2. Validate inputs (fail fast via `"$S/block-work" "<reason>"; exit 0`):
    - `DEPTH` in `light|deep`; `OUTPUT_MODE` in `report|grill-me`; `RUN_SPIKE` in `auto|always|never`; `PUBLISH_MODE` in `branch|ff_local|push`.
    - Reject `DEPTH == "light"` with `RUN_SPIKE == "always"`.
-   - Require non-detached `BASE_BRANCH`, clean staged index (`git -C "$LAUNCHER_ROOT" diff --cached --quiet`), and record `BASE_SHA="$(git -C "$LAUNCHER_ROOT" rev-parse HEAD)"` and `HAS_ORIGIN` (`true|false`).
+   - Require non-detached `BASE_BRANCH`, clean staged index (`git -C "$LAUNCHER_ROOT" diff --cached --quiet`), and record `BASE_SHA="$(git -C "$LAUNCHER_ROOT" rev-parse HEAD)"`.
 3. Derive/validate `SLUG` (`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`) and `OUTPUT_PATH` (relative, under `docs/research/`, ends with `.md`, no `..` or `.git/`).
 4. Resolve `ARTIFACT_ROOT` (`$RAW_ART` anchored to `$LAUNCHER_ROOT`, else `$LAUNCHER_ROOT/plans/research-${ROOT_ID}`) and `mkdir -p "$ARTIFACT_ROOT"`.
 5. If `RAW_CTX` is non-empty, resolve relative paths against `$LAUNCHER_ROOT` (never `$(pwd)`), verify regular readable file, and copy to `$ARTIFACT_ROOT/context-input.md`.
@@ -29,7 +29,6 @@ Prepare the research workflow baseline and validate all launch inputs.
      "gc.research.run_spike=$RUN_SPIKE" \
      "gc.research.base_sha=$BASE_SHA" \
      "gc.research.base_branch=$BASE_BRANCH" \
-     "gc.research.has_origin=$HAS_ORIGIN" \
      "gc.research.publish_mode=$PUBLISH_MODE" \
      "gc.research.context_path=$CONTEXT_COPY"
    ```

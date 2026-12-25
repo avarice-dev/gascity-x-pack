@@ -200,7 +200,7 @@ id = "{target}.apply-review-findings"
 title = "Apply Compound Engineering review findings"
 needs = ["{target}.synthesize-code-review"]
 condition = "{{review_mode}} != report"
-metadata = { "gc.run_target" = "{binding_prefix}{implementation_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration" }
+metadata = { "gc.run_target" = "{binding_prefix}{implementation_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-code-review/{target}.apply-review-findings.md"
 
 [template.children.check]
@@ -215,7 +215,7 @@ timeout = "10m"
 id = "{target}"
 title = "Finalize approved Compound Engineering code review"
 needs = ["{target}.compound-code-review-loop"]
-metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.build.artifact_schema" = "gc.build.review.v1", "gc.build.artifact_path_keys" = "{artifact_path_keys}" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.build.artifact_schema" = "gc.build.review.v2", "gc.build.artifact_path_keys" = "{artifact_path_keys}" }
 description_file = "../assets/workflows/compound-code-review/{target}.md"
 
 [template.check]

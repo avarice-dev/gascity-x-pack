@@ -48,29 +48,22 @@ case "$SCHEMA" in
     [ -n "$ARTIFACT_PATH" ] || fail "missing $PATH_KEY on workflow root ${ROOT_ID:-$BEAD_ID}"
     ARTIFACT_PATH="$(resolve_artifact_path "$ARTIFACT_PATH" "$REPO_ROOT")"
     INCLUDE_ARCHIVE="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.include_archive")"
-    [ -n "$INCLUDE_ARCHIVE" ] || INCLUDE_ARCHIVE="false"
+    SCOPE="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.scope")"
+    # The scans an empty plan is checked against sit beside the plan unless an artifact root is recorded.
+    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
+    if [ -n "$ARTIFACT_ROOT" ]; then
+      SCAN_DIR="$(resolve_artifact_path "$ARTIFACT_ROOT" "$REPO_ROOT")"
+    else
+      SCAN_DIR="$(dirname "$ARTIFACT_PATH")"
+    fi
     run_check_validator "$VALIDATOR" \
       --schema "$SCHEMA" \
       --artifact "$ARTIFACT_PATH" \
       --repo-root "$REPO_ROOT" \
-      --include-archive "$INCLUDE_ARCHIVE"
-    # Block empty edit_units: [] when pre-scan.json reports unjustified errors.
-    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
-    PRESCAN_PATH=""
-    if [ -n "$ARTIFACT_ROOT" ]; then
-      PRESCAN_PATH="$(resolve_artifact_path "$ARTIFACT_ROOT/pre-scan.json" "$REPO_ROOT")"
-    elif [ -f "$(dirname "$ARTIFACT_PATH")/pre-scan.json" ]; then
-      PRESCAN_PATH="$(dirname "$ARTIFACT_PATH")/pre-scan.json"
-    fi
-    if [ -n "$PRESCAN_PATH" ] && [ -f "$PRESCAN_PATH" ]; then
-      EDIT_COUNT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.edit_count")"
-      UNJUSTIFIED_ERRORS="$(jq -r '.unjustified_error_count // ((.unjustified_errors // .errors // []) | if type == "array" then length elif type == "number" then . else 0 end) // .error_count // 0' "$PRESCAN_PATH" 2>/dev/null || echo 0)"
-      if { [ "$EDIT_COUNT" = "0" ] || [ -z "$EDIT_COUNT" ]; } && [ "${UNJUSTIFIED_ERRORS:-0}" -gt 0 ]; then
-        if grep -qE '^edit_units:[[:space:]]*\[\]' "$ARTIFACT_PATH" 2>/dev/null; then
-          fail "plan declares edit_units: [] while pre-scan.json ($PRESCAN_PATH) reports $UNJUSTIFIED_ERRORS unjustified error(s)"
-        fi
-      fi
-    fi
+      --include-archive "${INCLUDE_ARCHIVE:-false}" \
+      --scope "${SCOPE:-all}" \
+      --scan "$SCAN_DIR/pre-scan.json" \
+      --scan "$SCAN_DIR/stale-refs.json"
     ;;
 
   docs-sweep.edit.v1)
@@ -90,16 +83,16 @@ case "$SCHEMA" in
     OWNED_FILES="$(metadata_value "$ANCHOR_JSON" "owned_files")"
     COMMIT_SHA="$(metadata_value "$ANCHOR_JSON" "commit_sha")"
     SUMMARY_PATH="$(metadata_value "$ANCHOR_JSON" "summary_path")"
-    BASE_SHA="$(metadata_value "$ANCHOR_JSON" "base_sha")"
-    if [ -z "$BASE_SHA" ]; then
-      PARENT_ID="$(metadata_value "$ANCHOR_JSON" "gc.docs_sweep.root_bead_id")"
-      if [ -n "$PARENT_ID" ]; then
-        PARENT_JSON="$(fetch_bead_json "$PARENT_ID" "$GC_ERR")"
-        BASE_SHA="$(metadata_value "$PARENT_JSON" "gc.docs_sweep.base_sha")"
-      else
-        BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.base_sha")"
-      fi
+    # Scope, archive policy and the fallback base belong to the sweep that minted the anchor.
+    SWEEP_JSON="$ROOT_JSON"
+    PARENT_ID="$(metadata_value "$ANCHOR_JSON" "gc.docs_sweep.root_bead_id")"
+    if [ -n "$PARENT_ID" ]; then
+      SWEEP_JSON="$(fetch_bead_json "$PARENT_ID" "$GC_ERR")"
     fi
+    INCLUDE_ARCHIVE="$(metadata_value "$SWEEP_JSON" "gc.docs_sweep.include_archive")"
+    SCOPE="$(metadata_value "$SWEEP_JSON" "gc.docs_sweep.scope")"
+    BASE_SHA="$(metadata_value "$ANCHOR_JSON" "base_sha")"
+    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$SWEEP_JSON" "gc.docs_sweep.base_sha")"
     [ -n "$BASE_SHA" ] || fail "missing base_sha for source anchor $ANCHOR_ID"
     [ -n "$WORK_DIR" ] || fail "missing work_dir on source anchor $ANCHOR_ID"
     [ -n "$OWNED_FILES" ] || fail "missing owned_files on source anchor $ANCHOR_ID"
@@ -112,7 +105,9 @@ case "$SCHEMA" in
       --work-dir "$WORK_DIR" \
       --owned-files "$OWNED_FILES" \
       --commit-sha "$COMMIT_SHA" \
-      --base-sha "$BASE_SHA"
+      --base-sha "$BASE_SHA" \
+      --include-archive "${INCLUDE_ARCHIVE:-false}" \
+      --scope "${SCOPE:-all}"
     ;;
 
   docs-sweep.review.v1)
@@ -127,11 +122,23 @@ case "$SCHEMA" in
       ROOT_VERDICT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.review_verdict")"
       [ -n "$ROOT_VERDICT" ] || fail "missing gc.docs_sweep.review_verdict on workflow root ${ROOT_ID:-$BEAD_ID}"
     fi
-    run_check_validator "$VALIDATOR" \
-      --schema "$SCHEMA" \
-      --artifact "$ARTIFACT_PATH" \
-      --stage "$STAGE" \
-      --root-verdict "$ROOT_VERDICT"
+    # Reviews are bound to the sweep worktree's live HEAD, never the launcher checkout.
+    SWEEP_WT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.worktree")"
+    [ -n "$SWEEP_WT" ] && [ -d "$SWEEP_WT" ] || fail "gc.docs_sweep.worktree is not a directory: ${SWEEP_WT:-<unset>}"
+    REVIEWED_SHA="$(git -C "$SWEEP_WT" rev-parse --verify HEAD 2>/dev/null)" || \
+      fail "cannot resolve live HEAD in $SWEEP_WT"
+    CTX="$(resolve_context_json "$SCRIPT_DIR/../gc_ops.py" --bead-id "$BEAD_ID")"
+    REVIEW_ARGS=(--schema "$SCHEMA" --artifact "$ARTIFACT_PATH" --stage "$STAGE" --root-verdict "$ROOT_VERDICT"
+      --workflow-id "${ROOT_ID:-$BEAD_ID}" --attempt "$(printf '%s' "$CTX" | jq -r '.attempt // "0"')"
+      --reviewed-sha "$REVIEWED_SHA")
+    if [ "$STAGE" = "synthesize-review" ]; then
+      for _key in gc.docs_sweep.fact_check_path gc.docs_sweep.loss_style_path; do
+        _input="$(metadata_value "$ROOT_JSON" "$_key")"
+        [ -n "$_input" ] || fail "missing $_key on workflow root ${ROOT_ID:-$BEAD_ID}"
+        REVIEW_ARGS+=(--inputs "$(resolve_artifact_path "$_input" "$REPO_ROOT")")
+      done
+    fi
+    run_check_validator "$VALIDATOR" "${REVIEW_ARGS[@]}"
     ;;
 
   *)

@@ -20,6 +20,8 @@ Perform fact-checking, citation verification, and topic-fidelity review of the l
    ```yaml
    ---
    schema: research.review.v1
+   workflow_id: <ROOT_ID>
+   attempt: <ATTEMPT>
    stage: light-verify
    status: approved
    dossier_sha256: "<64-char sha256>"
@@ -28,6 +30,8 @@ Perform fact-checking, citation verification, and topic-fidelity review of the l
    ---
    ```
    Follow with concise markdown (`>= 20` chars) summarizing what was spot-checked and any corrections or demotions applied.
+`workflow_id` is the workflow root ID; `attempt` is `python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt` (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"`). This single-pass review is exempt from two-reviewer separation; the step check records `evidence/review/research/attempt-1/approval.json`.
+
 7. Persist the approved dossier SHA-256 on the workflow root and close this step:
    ```bash
    [ -n "$DOSSIER_SHA" ] &&

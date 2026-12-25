@@ -67,7 +67,7 @@ timeout = "10m"
 id = "fix"
 title = "Fix root cause with frozen reproducer and confirm Green gates"
 needs = ["reproduce"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-bugfix/fix.md"
 
 [steps.check]

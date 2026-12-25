@@ -1,5 +1,7 @@
 Finalize the Compound Engineering code-review expansion.
 
+The terminal report at `gc.build.review_report_path` is `gc.build.review.v2`. Copy the synthesized body unchanged and set its front matter to this step: `workflow.id` = workflow root ID, `producer.stage: review`, `producer.attempt` = this step's `gc_ops.py resolve-context` `.attempt`, and `reviewed_sha` = the full 40-hex `gc.build.integration_sha`. Never change `status` or findings while copying.
+
 **Report-only path (`gc.var.review_mode=report`):**
 - Do not require `apply-review-findings` or edits. Confirm `gc.build.code_review_report_path` exists and passes `gc_ops.py validate-verdict --mode code`.
 - Copy synthesized report to `gc.build.review_report_path` if paths differ, record `gc.build.code_review_status=reported`, and close with `gc.outcome=pass`, `code_review.verdict=reported`, and `code_review.report_path=<report path>`.

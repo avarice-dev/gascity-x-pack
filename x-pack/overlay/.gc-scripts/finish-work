@@ -153,46 +153,72 @@ if [ -z "$BEAD_ID" ]; then
   exit 1
 fi
 
-# Enforce clean git working tree for commit-owning implementation roles
-ROLE_ID="${GC_TEMPLATE:-${GC_AGENT:-${GC_ALIAS:-}}}"
+# The step declares the checks it must pass before closing: gc.step.required_checks=clean_git,hygiene_gate
 REQUIRE_CLEAN_GIT=0
-case "$ROLE_ID" in
-  *ce-work*|*implementer*|*worker*|"")
-    REQUIRE_CLEAN_GIT=1
-    ;;
-esac
+REQUIRE_HYGIENE=0
+REQUIRED_CHECKS=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["gc.step.required_checks"] // ""')
+IFS=',' read -r -d '' -a _required <<< "$REQUIRED_CHECKS" || true
+for token in "${_required[@]}"; do
+  token="${token//[[:space:]]/}"
+  case "$token" in
+    "") ;;
+    clean_git) REQUIRE_CLEAN_GIT=1 ;;
+    hygiene_gate) REQUIRE_HYGIENE=1 ;;
+    *)
+      echo "ERROR: unknown gc.step.required_checks token '$token' on $BEAD_ID (allowed: clean_git, hygiene_gate)" >&2
+      exit 1
+      ;;
+  esac
+done
 
-if [ "$ALLOW_DIRTY" -eq 0 ] && [ "$REQUIRE_CLEAN_GIT" -eq 1 ]; then
-  STEP_WORK_DIR=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["gc.work_dir"] // .metadata.work_dir // empty')
-  if [ -n "$STEP_WORK_DIR" ] && [ -d "$STEP_WORK_DIR" ]; then
-    CHECK_DIR="$STEP_WORK_DIR"
-  elif [ -n "${GC_WORK_DIR:-}" ] && [ -d "${GC_WORK_DIR}" ]; then
-    CHECK_DIR="$GC_WORK_DIR"
-  elif [ -n "${GC_RIG_ROOT:-}" ] && [ -d "${GC_RIG_ROOT}" ]; then
-    CHECK_DIR="$GC_RIG_ROOT"
-  elif [ -n "${GC_DIR:-}" ] && [ -d "${GC_DIR}" ]; then
-    CHECK_DIR="$GC_DIR"
-  else
-    echo "ERROR: could not resolve worktree directory (gc.work_dir/work_dir/GC_WORK_DIR/GC_RIG_ROOT unset)" >&2
+if [ "$ALLOW_DIRTY" -eq 0 ] && { [ "$REQUIRE_CLEAN_GIT" -eq 1 ] || [ "$REQUIRE_HYGIENE" -eq 1 ]; }; then
+  CHECK_DIR=""
+  CTX_BASE_SHA=""
+  if [ -f "$SCRIPT_DIR/gc_ops.py" ] && command -v python3 >/dev/null 2>&1; then
+    _ctx_out=""
+    _ctx_rc=0
+    _ctx_out="$(PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/gc_ops.py" resolve-context --bead-id "$BEAD_ID" 2>/dev/null)" || _ctx_rc=$?
+    if [ "$_ctx_rc" -eq 0 ] && [ -n "$_ctx_out" ]; then
+      CHECK_DIR="$(printf '%s' "$_ctx_out" | jq -r '.repo_path // empty')"
+      CTX_BASE_SHA="$(printf '%s' "$_ctx_out" | jq -r '.base_sha // empty')"
+    fi
+  fi
+  if [ -z "$CHECK_DIR" ]; then
+    STEP_WORK_DIR=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["gc.work_dir"] // .metadata.work_dir // empty')
+    if [ -n "$STEP_WORK_DIR" ] && [ -d "$STEP_WORK_DIR" ]; then
+      CHECK_DIR="$STEP_WORK_DIR"
+    elif [ -n "${GC_WORK_DIR:-}" ] && [ -d "${GC_WORK_DIR}" ]; then
+      CHECK_DIR="$GC_WORK_DIR"
+    elif [ -n "${GC_RIG_ROOT:-}" ] && [ -d "${GC_RIG_ROOT}" ]; then
+      CHECK_DIR="$GC_RIG_ROOT"
+    elif [ -n "${GC_DIR:-}" ] && [ -d "${GC_DIR}" ]; then
+      CHECK_DIR="$GC_DIR"
+    else
+      echo "ERROR: could not resolve worktree directory (gc.work_dir/work_dir/GC_WORK_DIR/GC_RIG_ROOT unset)" >&2
+      exit 1
+    fi
+  elif [ ! -d "$CHECK_DIR" ]; then
+    echo "ERROR: resolved worktree directory does not exist: $CHECK_DIR" >&2
     exit 1
   fi
   if ! git -C "$CHECK_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo "ERROR: finish-work must be run inside a git worktree for commit-owning roles (or pass --allow-dirty)" >&2
+    echo "ERROR: finish-work must be run inside a git worktree for this step (or pass --allow-dirty)" >&2
     exit 1
   fi
   if ! GIT_STATUS="$(git -C "$CHECK_DIR" status --porcelain)"; then
     echo "ERROR: git status failed in $CHECK_DIR; cannot verify clean working tree before finish-work" >&2
     exit 1
   fi
-  if [ -n "$GIT_STATUS" ]; then
+  if [ "$REQUIRE_CLEAN_GIT" -eq 1 ] && [ -n "$GIT_STATUS" ]; then
     echo "ERROR: uncommitted changes remain in $CHECK_DIR -- commit your work before running finish-work" >&2
     git -C "$CHECK_DIR" status --short >&2
     exit 1
   fi
 
   # Pre-close repository hygiene & REQUIREMENTS.md immutability gate (owner override: GC_SKIP_HYGIENE=1).
-  if [ "${GC_SKIP_HYGIENE:-0}" != "1" ] && [ -f "$SCRIPT_DIR/gc_ops.py" ] && command -v python3 >/dev/null 2>&1; then
-    BASE_SHA=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["base_sha"] // .metadata["gc.build.base_sha"] // empty')
+  if [ "$REQUIRE_HYGIENE" -eq 1 ] && [ "${GC_SKIP_HYGIENE:-0}" != "1" ] && [ -f "$SCRIPT_DIR/gc_ops.py" ] && command -v python3 >/dev/null 2>&1; then
+    BASE_SHA="${CTX_BASE_SHA:-}"
+    [ -n "$BASE_SHA" ] || BASE_SHA=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["base_sha"] // .metadata["gc.build.base_sha"] // empty')
     if [ -n "$BASE_SHA" ]; then
       HYGIENE_OUT=""
       HYGIENE_RC=0
@@ -220,6 +246,7 @@ if [ "$ALLOW_DIRTY" -eq 0 ] && [ "$REQUIRE_CLEAN_GIT" -eq 1 ]; then
 fi
 
 # Batch all metadata updates into a single gc_bd update call (gc.outcome included atomically).
+# gc.outcome is stamped BEFORE the close: gc v1.5.1 reads it as soon as a step is closed.
 UPDATE_ARGS=()
 for kv in "${META_ARGS[@]}"; do
   [ -n "$kv" ] || continue

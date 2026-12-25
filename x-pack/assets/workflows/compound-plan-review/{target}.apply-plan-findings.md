@@ -1,6 +1,6 @@
 Apply required Compound Engineering plan-review findings to `requirements.md` / `implementation-plan.md` inside `{artifact_root}/`.
 
-1. Read `gc.build.plan_review_report_path`. Write summary to `gc.build.plan_review_apply_summary_path`.
+1. Read `gc.build.plan_review_report_path` (in `evidence/review/design/attempt-<N>/`, whose `ledger.json` decides approval: `design_review.verdict=done` with open blocking findings there is rejected). Write summary to `gc.build.plan_review_apply_summary_path`.
 2. **HARD RULES:**
    - **NEVER** edit `docs/REQUIREMENTS.md` or root `REQUIREMENTS.md` to clear a finding. On a Rank-1 conflict, write `plans/requirements-proposals/<slug>.yaml` and fail closed (`gc.failure_class=hard`; no mail, no human gate).
    - **Traceability boundary (H1):** Keep `REQ-*`, `US-*`, `OQ-*`, bead, and workflow IDs strictly inside `{artifact_root}/` — never propose putting them in tracked source, tests, or commit messages.

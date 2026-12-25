@@ -385,6 +385,14 @@ class WorkflowCleanup(CommandCase):
         self.assertTrue((self.rig / "worktrees" / "ab-123.9").exists())
         self.assertTrue((self.rig / "worktrees" / "ab-500").exists())
 
+    def test_closed_bead_worktrees_under_the_git_common_dir_are_cleaned(self):
+        self.scenario()
+        moved = self.rig / ".git" / "gc-worktrees" / "compound-work-ab-123"
+        self.repo.add_worktree(moved)
+        self.report("workflow-cleanup", "--apply", code=1)
+        self.assertFalse(moved.exists())
+        self.assertFalse((self.rig / "worktrees" / "ab-123").exists(), "the old location is still scanned")
+
     def test_stopped_controller_disables_worktree_and_wisp_cleanup(self):
         self.scenario()
         self.mock.set_state(status={"schema_version": "1", "ok": True, "city_path": str(self.city),

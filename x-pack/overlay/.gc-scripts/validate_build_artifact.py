@@ -19,6 +19,8 @@ from gc_ops import YamlError, parse_yaml_strict  # noqa: E402
 
 FRONT_MATTER_RE = re.compile(r"\A---\n(?P<front>.*?)\n---(?:\n|\Z)(?P<body>.*)\Z", re.DOTALL)
 SCHEMA_ROOT = Path(__file__).resolve().parent / "schemas" / "build"
+# Valid outcomes of a stage that ran, but not outcomes a gate may accept as done.
+NON_PASSING_STATUSES = {"changes_required", "blocked"}
 FORBIDDEN_REQUIRED_FIELD_NAMES = {"owner", "stage-owner", "stage_owner", "persona", "role"}
 
 
@@ -38,14 +40,28 @@ class BuildArtifact:
     coverage: list[dict[str, Any]]
 
 
-def validate_artifact_text(text: str, *, expected_schema: str = "") -> BuildArtifact:
+@dataclass(frozen=True)
+class LiveContext:
+    """Values the artifact must agree with; an empty field is not checked."""
+
+    workflow_id: str = ""
+    stage: str = ""
+    attempt: int | None = None
+    expected_sha: str = ""
+    allow_non_passing: bool = False
+
+
+def validate_artifact_text(text: str, *, expected_schema: str = "", context: LiveContext | None = None) -> BuildArtifact:
     schema_id, front_matter, body = parse_front_matter(text)
     if expected_schema and schema_id != expected_schema:
         raise ValidationError(f"schema must be {expected_schema!r}, got {schema_id!r}")
 
     schema = load_schema(schema_id)
     validate_required_front_matter(front_matter, schema)
+    validate_field_patterns(front_matter, schema)
     validate_status(front_matter, schema)
+    if context is not None:
+        validate_live_context(front_matter, context)
     trace = validate_trace(front_matter)
     upstream = validate_upstream(trace)
     coverage = validate_coverage(trace, schema)
@@ -128,6 +144,34 @@ def validate_required_front_matter(front_matter: dict[str, Any], schema: dict[st
     attempt = get_path(front_matter, "producer.attempt")
     if not isinstance(attempt, int) or attempt < 1:
         raise ValidationError("producer.attempt must be a positive integer")
+
+
+def validate_field_patterns(front_matter: dict[str, Any], schema: dict[str, Any]) -> None:
+    patterns = schema.get("field_patterns") or {}
+    if not isinstance(patterns, dict):
+        raise ValidationError(f"schema {schema.get('schema_id', '<unknown>')}: field_patterns must be a mapping")
+    for field, pattern in patterns.items():
+        value = get_path(front_matter, str(field))
+        if not isinstance(value, str) or not re.fullmatch(str(pattern), value):
+            raise ValidationError(f"front matter field {field} must match {pattern}, got {value!r}")
+
+
+def validate_live_context(front_matter: dict[str, Any], context: LiveContext) -> None:
+    for field, expected in (
+        ("workflow.id", context.workflow_id),
+        ("producer.stage", context.stage),
+        ("producer.attempt", context.attempt),
+    ):
+        actual = get_path(front_matter, field)
+        if expected and actual != expected:
+            raise ValidationError(f"{field} {actual!r} does not match the live workflow value {expected!r}")
+    if context.expected_sha:
+        for field in ("reviewed_sha", "head_sha"):
+            actual = front_matter.get(field)
+            if actual is not None and actual != context.expected_sha:
+                raise ValidationError(f"{field} {actual!r} does not match the live commit {context.expected_sha!r}")
+    if front_matter.get("status") in NON_PASSING_STATUSES and not context.allow_non_passing:
+        raise ValidationError(f"status {front_matter['status']!r} is not passing")
 
 
 def validate_status(front_matter: dict[str, Any], schema: dict[str, Any]) -> None:
@@ -302,13 +346,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Validate a gc build artifact")
     parser.add_argument("--schema", required=True, help="Expected schema id")
     parser.add_argument("--path", required=True, type=Path, help="Artifact markdown path")
+    parser.add_argument("--workflow-id", default="", help="Required workflow.id")
+    parser.add_argument("--stage", default="", help="Required producer.stage")
+    parser.add_argument("--attempt", type=int, default=None, help="Required producer.attempt")
+    parser.add_argument("--expected-sha", default="", help="Commit that reviewed_sha/head_sha must equal")
+    parser.add_argument("--allow-non-passing", action="store_true", help="Accept changes_required and blocked")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
     try:
-        artifact = validate_artifact_text(args.path.read_text(encoding="utf-8"), expected_schema=args.schema)
+        artifact = validate_artifact_text(
+            args.path.read_text(encoding="utf-8"),
+            expected_schema=args.schema,
+            context=LiveContext(args.workflow_id, args.stage, args.attempt, args.expected_sha, args.allow_non_passing),
+        )
     except CLI_ERROR_TYPES as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -21,7 +21,7 @@ Review the bugfix diff for correctness and reproducer integrity, generate the lo
      --artifact-root "$ARTIFACT_ROOT" \
      --base-sha "$BASE_SHA" \
      --head-sha "$HEAD_SHA" \
-     --verify-json "$ARTIFACT_ROOT/checks/verify-fix-green.json" \
+     --verify-mode fix-green \
      --tier tiny \
      --publish-mode "$PUBLISH_MODE" \
      --publish-outcome "$PUBLISH_OUTCOME" \

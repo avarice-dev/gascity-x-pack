@@ -6,7 +6,7 @@ Implement the scoped `tier=tiny` change directly inside an isolated worktree, ve
    - `ARTIFACT_ROOT`, `BASE_SHA` (`gc.build.base_sha`), `gc.build.user_request_path`.
 2. Create or reuse isolated worktree and branch (never edit the launcher checkout directly):
    - `BRANCH="compound-build/$ROOT_ID"`
-   - `INT_WT="$LAUNCHER_ROOT/worktrees/compound-build-$ROOT_ID"`
+   - `INT_WT="$(git -C "$LAUNCHER_ROOT" rev-parse --path-format=absolute --git-common-dir)/gc-worktrees/compound-build-$ROOT_ID"`
    - If `$INT_WT` does not exist, create it at `$BASE_SHA` on `$BRANCH`:
      `git -C "$LAUNCHER_ROOT" worktree add -B "$BRANCH" "$INT_WT" "$BASE_SHA"`
 3. Implement the requested change cleanly inside `$INT_WT` following `ce-work` and repository conventions. Keep changes minimal and strictly scoped to `gc.build.user_request_path`. Never edit `REQUIREMENTS.md` to clear a finding. Keep `REQ-*`, `TASK-*`, `plans/`, bead, and workflow IDs strictly inside `{artifact_root}/`.

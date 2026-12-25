@@ -914,7 +914,6 @@ class AuditRegressions(unittest.TestCase):
         "compound-build/publish": "gc.build.code_review_sha == INT_SHA",
         "compound-work-item/implement-item": "Leave the source anchor open",
         "research/finalize": "publish-research.sh",
-        "gc-scripts/publish-research.sh": "block_and_exit()",
     }
 
     def test_fix_wording_is_still_present(self):

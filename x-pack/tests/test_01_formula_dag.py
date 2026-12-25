@@ -228,29 +228,21 @@ class FormulaGraphs(unittest.TestCase):
         self.problems(check)
 
     def test_source_anchors_close_only_after_validated_work(self):
-        closers = re.compile(r'bd close "?<source-anchor-id>"?')
+        raw_close = re.compile(r"\bbd\s+close\b[^\n`]*source[-_ ]?anchor", re.I)
 
         def check(name, variables, graph):
-            needs: dict[str, set] = {}
-            for dep in graph["deps"]:
-                needs.setdefault(dep["step_id"], set()).add(dep["depends_on_id"])
             for step in steps_of(graph):
                 unit = helpers.prompt_unit(step.get("description", ""))
-                if not unit or not closers.search(helpers.pack_units()[unit]):
-                    continue
-                if unit.endswith(("close-edit-anchor", "close-source-anchor")):
-                    seen, queue = set(), [step["id"]]
-                    while queue:
-                        for parent in needs.get(queue.pop(), ()):
-                            if parent not in seen:
-                                seen.add(parent)
-                                queue.append(parent)
-                    gated = [s for s in graph["steps"] if s["id"] in seen
-                             and (s.get("metadata") or {}).get("gc.check_path")]
-                    if not gated:
-                        yield f"{name}: {unit} can close the anchor without a passed check"
-                else:
-                    yield f"{name}: {unit} closes a source anchor outside a close-anchor step"
+                if unit and raw_close.search(helpers.pack_units()[unit]):
+                    yield f"{unit}: prompt runs a raw bd close on a source anchor"
+            if name not in ("compound-work", "compound-work-item", "docs-sweep-edit"):
+                return
+            closers = [
+                meta for meta in (s.get("metadata") or {} for s in steps_of(graph))
+                if meta.get("gc.transition.action") == "close-anchor" and meta.get("gc.check_path")
+            ]
+            if [m["gc.check_path"] for m in closers] != [".gc-scripts/checks/transition.sh"]:
+                yield f"{name}: the anchor is not closed by exactly one transition.sh close-anchor check"
 
         self.problems(check)
 

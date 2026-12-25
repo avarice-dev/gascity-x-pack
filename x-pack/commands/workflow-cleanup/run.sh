@@ -361,9 +361,16 @@ for sname, spath in scopes:
             actions.append(act)
 
         # 3. Closed-bead worktrees
-        wt_root = spath / "worktrees"
-        if census_ok and sname != "hq" and wt_root.is_dir():
-            wt_dirs = sorted(p for p in wt_root.iterdir() if p.is_dir())
+        if census_ok and sname != "hq":
+            # <git-common-dir>/gc-worktrees, plus the older <rig>/worktrees location.
+            wt_roots = [spath / "worktrees"]
+            common = subprocess.run(
+                ["git", "-C", str(spath), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                capture_output=True, text=True,
+            )
+            if common.returncode == 0:
+                wt_roots.append(Path(common.stdout.strip()) / "gc-worktrees")
+            wt_dirs = sorted(p for root in wt_roots if root.is_dir() for p in root.iterdir() if p.is_dir())
             if wt_dirs:
                 closed_ids = [r["id"] for r in across_tables(host, port, db, "id", "status = 'closed'")]
                 live_ids = [r["id"] for r in across_tables(host, port, db, "id", "status != 'closed'")]

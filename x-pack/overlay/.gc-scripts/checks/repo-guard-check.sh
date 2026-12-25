@@ -132,6 +132,10 @@ if [ -n "${GC_BEAD_ID:-}" ] || [ -n "$BASE_SHA" ] || [ -n "$HEAD_SHA" ]; then
     _ctx_base="$(printf '%s' "$CTX_JSON" | jq -r '.base_sha // ""')"
     _ctx_claimed_head="$(printf '%s' "$CTX_JSON" | jq -r '.claimed_head_sha // ""')"
     if [ -n "$_ctx_base" ] || [ -n "$_ctx_claimed_head" ]; then
+      if [ -z "$_ctx_claimed_head" ]; then
+        # Baseline steps run before anything is committed, so the live HEAD is the only head to guard.
+        CTX_ARGS+=(--head-sha "$(printf '%s' "$CTX_JSON" | jq -r '.live_head_sha // ""')")
+      fi
       CTX_JSON="$(resolve_context_json "$GC_OPS" "${CTX_ARGS[@]}" --require-committed --allow-empty-range)"
     fi
   fi

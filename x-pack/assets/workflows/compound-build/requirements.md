@@ -16,4 +16,6 @@ If the request conflicts with Rank 1 (`REQUIREMENTS.md`), do **NOT** edit `REQUI
 
 Update workflow root metadata: `gc.build.requirements_path`, `gc.build.requirements_status=approved|draft|failed`, `gc.build.requirements_summary`. Never ask questions in `autonomous`/`headless` mode; record assumptions explicitly. Do not invoke provider-native subagents.
 
+Front matter must name this run exactly: `workflow.id` = workflow root ID, `producer.stage: requirements`, `producer.attempt` = `gc_ops.py resolve-context` `.attempt` (the gate rejects any mismatch).
+
 Gated by `.gc-scripts/checks/build-artifact-valid.sh` (`gc.build.requirements.v1`). On `gc.attempt > 1`, read `gc.attempt_log` and repair in place.
