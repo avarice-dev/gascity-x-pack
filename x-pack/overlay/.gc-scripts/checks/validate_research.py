@@ -24,7 +24,7 @@ _PARENT_DIR = str(Path(__file__).resolve().parent.parent)
 if _PARENT_DIR not in sys.path:
     sys.path.insert(0, _PARENT_DIR)
 
-from gc_ops import YamlError, parse_yaml_strict
+from gc_ops import YamlError, parse_frontmatter_strict
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 CITATION_RE = re.compile(
@@ -75,26 +75,10 @@ def is_nonempty_str(val: Any) -> bool:
 def parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     if not path.is_file():
         raise ValueError(f"{path}: artifact file does not exist")
-    text = path.read_text(encoding="utf-8")
-    if not text.startswith("---\n") and not text.startswith("---\r\n"):
-        raise ValueError(f"{path}: missing opening YAML frontmatter delimiter '---'")
-    lines = text.splitlines()
-    end_idx = None
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-    if end_idx is None:
-        raise ValueError(f"{path}: missing closing YAML frontmatter delimiter '---'")
-    fm_raw = "\n".join(lines[1:end_idx])
-    body = "\n".join(lines[end_idx + 1 :])
     try:
-        data = parse_yaml_strict(fm_raw)
+        return parse_frontmatter_strict(path.read_text(encoding="utf-8"))
     except YamlError as exc:
-        raise ValueError(f"{path}: invalid YAML frontmatter: {exc}") from exc
-    if not isinstance(data, dict):
-        raise TypeError(f"{path}: YAML frontmatter must be a mapping")
-    return data, body
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 def extract_h2_sections(body: str) -> dict[str, str]:
