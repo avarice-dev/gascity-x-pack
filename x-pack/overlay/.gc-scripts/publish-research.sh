@@ -79,15 +79,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$VALIDATOR" \
   --output-mode "$OUTPUT_MODE" \
   --slug "$SLUG"
 
-# 2. Verify approved dossier digest (required for deep research; verified whenever present).
-if [ "$DEPTH" = "deep" ] && [ -z "$APPROVED_SHA256" ]; then
-  block_and_exit "Missing required gc.research.approved_dossier_sha256 for deep research publication"
+# 2. Verify approved dossier digest (required for both light and deep research).
+if [ -z "$APPROVED_SHA256" ]; then
+  block_and_exit "Missing required gc.research.approved_dossier_sha256 for ${DEPTH} research publication"
 fi
-if [ -n "$APPROVED_SHA256" ]; then
-  ACTUAL_SHA256="$(sha256sum "$DOSSIER" | awk '{print $1}')"
-  if [ "$ACTUAL_SHA256" != "$APPROVED_SHA256" ]; then
-    block_and_exit "Dossier digest mismatch: current $ACTUAL_SHA256 != approved $APPROVED_SHA256"
-  fi
+ACTUAL_SHA256="$(sha256sum "$DOSSIER" | awk '{print $1}')"
+if [ "$ACTUAL_SHA256" != "$APPROVED_SHA256" ]; then
+  block_and_exit "Dossier digest mismatch: current $ACTUAL_SHA256 != approved $APPROVED_SHA256"
 fi
 
 # 3. Guard against unexpected tracked or untracked changes at destination in launcher checkout.
@@ -209,34 +207,37 @@ else
   COMMITTED=true
 fi
 
-# 6. Push idempotently ONLY when PUSH=true and HAS_ORIGIN=true.
-if [ "$PUSH" = "true" ] && [ "$HAS_ORIGIN" = "true" ]; then
-  if ! git -C "$PUB_WT" fetch origin "$BASE_BRANCH"; then
-    block_and_exit "git fetch origin $BASE_BRANCH failed before research push"
-  fi
-  if git -C "$PUB_WT" merge-base --is-ancestor "$FINAL_SHA" "origin/$BASE_BRANCH"; then
+# 6. Push idempotently when PUSH=true; record failure (never silent pass) while preserving recovery branch.
+PUSHED=false
+PUBLISH_FAIL_REASON=""
+if [ "$PUSH" = "true" ]; then
+  if [ "$HAS_ORIGIN" != "true" ]; then
+    PUBLISH_FAIL_REASON="Requested push failed: origin remote is unavailable (has_origin=${HAS_ORIGIN:-false})"
+  elif ! git -C "$PUB_WT" fetch origin "$BASE_BRANCH"; then
+    PUBLISH_FAIL_REASON="Requested push failed: git fetch origin $BASE_BRANCH failed"
+  elif git -C "$PUB_WT" merge-base --is-ancestor "$FINAL_SHA" "origin/$BASE_BRANCH"; then
     PUSHED=true
   elif ! git -C "$PUB_WT" merge-base --is-ancestor "origin/$BASE_BRANCH" "$FINAL_SHA"; then
-    block_and_exit "origin/$BASE_BRANCH diverged during research run; refusing non-fast-forward push"
+    PUBLISH_FAIL_REASON="Requested push failed: origin/$BASE_BRANCH diverged during research run; refusing non-fast-forward push"
   else
     UNPUSHED="$(git -C "$PUB_WT" rev-list "origin/${BASE_BRANCH}..${FINAL_SHA}")"
     if [ -z "$UNPUSHED" ]; then
       PUSHED=true
     elif [ "$UNPUSHED" = "$FINAL_SHA" ]; then
-      if ! git -C "$PUB_WT" push origin "${FINAL_SHA}:refs/heads/${BASE_BRANCH}"; then
-        block_and_exit "git push origin ${FINAL_SHA}:refs/heads/${BASE_BRANCH} failed"
+      if git -C "$PUB_WT" push origin "${FINAL_SHA}:refs/heads/${BASE_BRANCH}"; then
+        PUSHED=true
+      else
+        PUBLISH_FAIL_REASON="Requested push failed: git push origin ${FINAL_SHA}:refs/heads/${BASE_BRANCH} failed"
       fi
-      PUSHED=true
     else
-      block_and_exit "Refusing to push multiple or unrelated commits on ${BASE_BRANCH}: $UNPUSHED"
+      PUBLISH_FAIL_REASON="Requested push failed: refusing to push multiple or unrelated commits on ${BASE_BRANCH}: $UNPUSHED"
     fi
   fi
-else
-  PUSHED=false
 fi
 
 # 7. Preserve commit on local retention branch (compare-and-swap, never branch -f) when not pushed.
 FF_LOCAL=false
+RET_REF=""
 if [ "$PUSHED" = "false" ]; then
   RET_REF="refs/heads/research/${SLUG}-${ROOT_ID}"
   if git -C "$PUB_WT" show-ref --verify --quiet "$RET_REF"; then
@@ -251,15 +252,20 @@ if [ "$PUSHED" = "false" ]; then
   else
     git -C "$PUB_WT" update-ref "$RET_REF" "$FINAL_SHA" "0000000000000000000000000000000000000000"
   fi
-  # In ff_local mode, fast-forward local launcher branch when it is an ancestor of FINAL_SHA.
+  # In ff_local mode, fast-forward local launcher branch when safe; fail closed otherwise.
   if [ "$PUBLISH_MODE" = "ff_local" ]; then
     CUR_LOCAL_BRANCH="$(git -C "$LAUNCHER_ROOT" symbolic-ref -q --short HEAD 2>/dev/null || true)"
-    if [ "$CUR_LOCAL_BRANCH" = "$BASE_BRANCH" ] && \
-       git -C "$LAUNCHER_ROOT" merge-base --is-ancestor HEAD "$FINAL_SHA" 2>/dev/null && \
-       [ -z "$(git -C "$LAUNCHER_ROOT" status --porcelain --untracked-files=all)" ]; then
-      if git -C "$LAUNCHER_ROOT" merge --ff-only "$FINAL_SHA"; then
-        FF_LOCAL=true
-      fi
+    LAUNCHER_STATUS=""
+    if [ "$CUR_LOCAL_BRANCH" != "$BASE_BRANCH" ]; then
+      PUBLISH_FAIL_REASON="Requested ff_local failed: launcher is on '${CUR_LOCAL_BRANCH:-detached}', expected '$BASE_BRANCH'"
+    elif ! LAUNCHER_STATUS="$(git -C "$LAUNCHER_ROOT" status --porcelain --untracked-files=all 2>&1)" || [ -n "$LAUNCHER_STATUS" ]; then
+      PUBLISH_FAIL_REASON="Requested ff_local failed: launcher checkout is dirty or unreadable"
+    elif ! git -C "$LAUNCHER_ROOT" merge-base --is-ancestor HEAD "$FINAL_SHA" 2>/dev/null; then
+      PUBLISH_FAIL_REASON="Requested ff_local failed: launcher branch '$BASE_BRANCH' diverged from $FINAL_SHA"
+    elif git -C "$LAUNCHER_ROOT" merge --ff-only "$FINAL_SHA"; then
+      FF_LOCAL=true
+    else
+      PUBLISH_FAIL_REASON="Requested ff_local failed: git merge --ff-only $FINAL_SHA failed"
     fi
   fi
 fi
@@ -270,13 +276,20 @@ if [ -n "$(git -C "$PUB_WT" status --porcelain --untracked-files=all)" ]; then
 fi
 git -C "$LAUNCHER_ROOT" worktree remove "$PUB_WT"
 
-# 9. Record final metadata and close step.
-"$WORKFLOW_META" set \
-  "gc.research.committed=$COMMITTED" \
-  "gc.research.pushed=$PUSHED" \
-  "gc.research.ff_local=$FF_LOCAL" \
-  "gc.research.publish_mode=$PUBLISH_MODE" \
-  "gc.research.final_sha=$FINAL_SHA" \
+# 9. Record final metadata and close step with the actual outcome.
+META_UPDATES=(
+  "gc.research.committed=$COMMITTED"
+  "gc.research.pushed=$PUSHED"
+  "gc.research.ff_local=$FF_LOCAL"
+  "gc.research.publish_mode=$PUBLISH_MODE"
+  "gc.research.final_sha=$FINAL_SHA"
   "gc.research.final_output_path=$OUTPUT_PATH"
-
-"$FINISH_WORK" --outcome pass "Published $OUTPUT_PATH at $FINAL_SHA (mode=$PUBLISH_MODE, committed=$COMMITTED, pushed=$PUSHED, ff_local=$FF_LOCAL)"
+)
+if [ -n "$PUBLISH_FAIL_REASON" ]; then
+  META_UPDATES+=("gc.research.publish_error=$PUBLISH_FAIL_REASON")
+  "$WORKFLOW_META" set "${META_UPDATES[@]}"
+  "$FINISH_WORK" --allow-dirty --outcome fail "${PUBLISH_FAIL_REASON} (recovery branch preserved: ${RET_REF:-none}, commit=$FINAL_SHA)"
+else
+  "$WORKFLOW_META" set "${META_UPDATES[@]}"
+  "$FINISH_WORK" --outcome pass "Published $OUTPUT_PATH at $FINAL_SHA (mode=$PUBLISH_MODE, committed=$COMMITTED, pushed=$PUSHED, ff_local=$FF_LOCAL)"
+fi

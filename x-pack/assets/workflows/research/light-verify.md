@@ -28,7 +28,9 @@ Perform fact-checking, citation verification, and topic-fidelity review of the l
    ---
    ```
    Follow with concise markdown (`>= 20` chars) summarizing what was spot-checked and any corrections or demotions applied.
-7. Close this step:
+7. Persist the approved dossier SHA-256 on the workflow root and close this step:
    ```bash
+   [ -n "$DOSSIER_SHA" ] &&
+   "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" set "gc.research.approved_dossier_sha256=$DOSSIER_SHA" &&
    "${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "Verified light dossier (sha256=$DOSSIER_SHA) and wrote $ARTIFACT_ROOT/review-light.md"
    ```

@@ -1,6 +1,6 @@
 Prepare per-iteration code-review context inside `code-review/iter-<N>/`, including `delta.diff` and active `REQUIREMENTS.md` context. (Deterministic lane routing and batch-skipping of unselected siblings run automatically in this step's `[steps.check]` via `transition.sh` -> `gc.transition.action = "setup-review"` -> `gc_ops.py select-lanes`.)
 
-1. Read `ATTEMPT="${GC_ITERATION:-1}"` and workflow root metadata via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && "$S/workflow-meta" dump`. Fail closed if `gc.build.integration_sha` or `gc.build.integration_verified=true` is missing.
+1. Resolve `ATTEMPT` via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && ATTEMPT="$(python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er '.attempt')"` (resolves enclosing scope attempt, `GC_ITERATION`, `gc.attempt`, else `1`) and read workflow root metadata via `"$S/workflow-meta" dump`. Fail closed if `gc.build.integration_sha` or `gc.build.integration_verified=true` is missing.
 2. Create `$ARTIFACT_ROOT/code-review/iter-${ATTEMPT}/` (always rebuild fresh — never reuse a prior iteration's context).
 3. Query active `REQUIREMENTS.md` rules scoped to changed files:
    `python3 "$S/gc_ops.py" query --repo "$INT_WT" --diff "${BASE_SHA}..${INT_SHA}" --compact`

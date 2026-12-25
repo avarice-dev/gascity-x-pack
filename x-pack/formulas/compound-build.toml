@@ -150,7 +150,7 @@ needs = ["plan"]
 condition = "{{tier}} != tiny"
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-pr-synth" }
 expand = "compound-plan-review"
-expand_vars = { binding_prefix = "{{binding_prefix}}" }
+expand_vars = { binding_prefix = "{{binding_prefix}}", tier = "{{tier}}" }
 description_file = "../assets/workflows/compound-build/plan-review.md"
 
 [[steps]]
@@ -188,7 +188,7 @@ timeout = "10m"
 [[steps]]
 id = "prepare-shared-worktree"
 title = "Prepare shared worktree for same-session drain"
-needs = ["decompose"]
+needs = ["prepare", "decompose"]
 condition = "{{drain_policy}} == same-session"
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/compound-build/prepare-shared-worktree.md"
@@ -196,7 +196,7 @@ description_file = "../assets/workflows/compound-build/prepare-shared-worktree.m
 [[steps]]
 id = "implement"
 title = "Drain work items in separate worktrees"
-needs = ["decompose"]
+needs = ["prepare", "decompose"]
 condition = "{{drain_policy}} == separate"
 description_file = "../assets/workflows/compound-build/implement.md"
 

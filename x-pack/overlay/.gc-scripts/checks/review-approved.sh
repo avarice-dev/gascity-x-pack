@@ -284,6 +284,39 @@ if [ -n "$VERDICT_NOTE" ]; then
   echo "${CHECK_NAME}: [attempt=${ATTEMPT:-unset} candidates=${CANDIDATE_COUNT:-0}] $VERDICT_NOTE" >&2
 fi
 
+verify_code_review_ledger() {
+  local expected_sha="$1"
+  local iter_dir ledger_file l_schema l_sha l_verdict l_blocking l_cov_len
+  iter_dir="$(metadata_value "$ROOT_JSON" "gc.build.code_review_iter_dir")"
+  [ -n "$iter_dir" ] || return 0
+  ledger_file="${iter_dir%/}/ledger-summary.json"
+  if [ ! -f "$ledger_file" ] || [ ! -s "$ledger_file" ]; then
+    fail_artifact "missing or empty code-review ledger-summary.json in gc.build.code_review_iter_dir: $ledger_file"
+  fi
+  jq -e 'type == "object"' >/dev/null 2>&1 < "$ledger_file" || \
+    fail_artifact "ledger-summary.json is malformed or not a JSON object: $ledger_file"
+  l_schema="$(jq -r 'if (.schema | type) == "string" then .schema else "" end' "$ledger_file")"
+  l_sha="$(jq -r 'if (.reviewed_sha | type) == "string" then .reviewed_sha else "" end' "$ledger_file")"
+  l_verdict="$(jq -r 'if (.verdict | type) == "string" then (.verdict | ascii_downcase) else "" end' "$ledger_file")"
+  l_blocking="$(jq -r 'if (.open_blocking | type) == "number" and .open_blocking == 0 and (.open_blocking | floor) == 0 then "0" else (if .open_blocking == null then "MISSING" else (.open_blocking | tostring) end) end' "$ledger_file")"
+  l_cov_len="$(jq -r 'if (.coverage_errors | type) == "array" then (.coverage_errors | length | tostring) else "INVALID" end' "$ledger_file")"
+  if [ "$l_schema" != "gc.review_ledger.v1" ]; then
+    fail_artifact "ledger-summary.json invalid schema '${l_schema:-<missing>}' (expected gc.review_ledger.v1)"
+  fi
+  if [ -z "$expected_sha" ] || [ "$l_sha" != "$expected_sha" ]; then
+    fail_artifact "ledger-summary.json reviewed_sha '${l_sha:-<missing>}' != integration_sha '${expected_sha:-<missing>}'"
+  fi
+  if [ "$l_cov_len" != "0" ]; then
+    fail_artifact "ledger-summary.json has coverage_errors (count=$l_cov_len): $ledger_file"
+  fi
+  if [ "$l_blocking" != "0" ]; then
+    fail_artifact "ledger-summary.json has open_blocking=$l_blocking: $ledger_file"
+  fi
+  if ! is_approved "$l_verdict"; then
+    fail_artifact "ledger-summary.json verdict '${l_verdict:-<missing>}' is not approving: $ledger_file"
+  fi
+}
+
 # Implementation report-mode branch (handles report mode even without an approval verdict).
 if [ "$KIND" = "implementation" ]; then
   REVIEW_MODE="$(metadata_value "$BEAD_JSON" "gc.var.review_mode")"
@@ -341,6 +374,7 @@ if [ "$KIND" = "implementation" ]; then
         fail_artifact "unsupported report mode file extension: $REPORT_MODE_PATH"
         ;;
     esac
+    verify_code_review_ledger "$INT_SHA"
     echo "Implementation review report mode satisfied: $REPORT_MODE_PATH"
     exit 0
   fi
@@ -407,6 +441,7 @@ case "$KIND" in
         fail_artifact "integration worktree $INT_WT is dirty"
       fi
     fi
+    verify_code_review_ledger "$INT_SHA"
     echo "Implementation review approved"
     exit 0
     ;;

@@ -57,7 +57,7 @@ consumers = ["gc-scripts/skip-conditional-review-gate.sh"]
 [keys."ce.review_key"]
 scope = "step"
 producers = ["formulas/compound-code-review.toml"]
-consumers = ["gc-scripts/checks/transition.sh", "gc-scripts/skip-conditional-review-gate.sh"]
+consumers = ["gc-scripts/checks/transition.sh", "gc-scripts/skip-conditional-review-gate.sh", "template-fragments/ce-json-reviewer.template.md"]
 optional = ["gc-scripts/checks/transition.sh"]
 
 [keys."code_review.gate_decision"]
@@ -296,9 +296,9 @@ mentions = ["agents/ce-cr-selector/prompt.template.md"]
 
 [keys."gc.build.code_review_iter_dir"]
 scope = "root"
-terminal = true
-producers = ["compound-code-review/apply-review-findings", "compound-code-review/setup-compound-code-review", "compound-code-review/synthesize-code-review", "compound-resolution/review-resolution"]
-consumers = []
+producers = ["compound-code-review/apply-review-findings", "compound-code-review/setup-compound-code-review", "compound-code-review/synthesize-code-review"]
+consumers = ["gc-scripts/checks/review-approved.sh"]
+optional = ["gc-scripts/checks/review-approved.sh"]
 
 [keys."gc.build.code_review_report_path"]
 scope = "root"
@@ -346,8 +346,15 @@ mentions = ["formulas/compound-build.toml", "formulas/compound-resolution.toml"]
 [keys."gc.build.implementation_convoy_id"]
 scope = "root"
 producers = ["compound-build/decompose"]
-consumers = ["assets/cleanup_stores.py", "commands/workflow-status", "compound-build/integrate-implementation", "gc-scripts/gc_ops.py"]
-optional = ["compound-build/integrate-implementation", "gc-scripts/gc_ops.py"]
+consumers = ["assets/cleanup_stores.py", "commands/workflow-status", "compound-build/integrate-implementation", "gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py"]
+optional = ["compound-build/integrate-implementation", "gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py"]
+
+[keys."gc.build.root_bead_id"]
+scope = "anchor"
+optional_input = true
+producers = []
+consumers = ["gc-scripts/checks/transition.sh"]
+optional = ["gc-scripts/checks/transition.sh"]
 
 [keys."gc.build.implementation_summary_path"]
 scope = "root"
@@ -636,9 +643,8 @@ optional = ["gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py"]
 
 [keys."gc.docs_sweep.base_branch"]
 scope = "root"
-terminal = true
 producers = ["docs-sweep/prepare"]
-consumers = ["gc-scripts/checks/transition.sh"]
+consumers = ["docs-sweep/finalize", "gc-scripts/checks/transition.sh"]
 optional = ["gc-scripts/checks/transition.sh"]
 
 [keys."gc.docs_sweep.base_sha"]
@@ -661,8 +667,8 @@ consumers = []
 scope = "root"
 optional_input = true
 producers = []
-consumers = ["assets/cleanup_stores.py", "docs-sweep/integrate-edits", "gc-scripts/gc_ops.py"]
-optional = ["gc-scripts/gc_ops.py"]
+consumers = ["assets/cleanup_stores.py", "docs-sweep/integrate-edits", "gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py"]
+optional = ["gc-scripts/checks/transition.sh", "gc-scripts/gc_ops.py"]
 
 [keys."gc.docs_sweep.edit_count"]
 scope = "root"
@@ -745,10 +751,11 @@ mentions = ["formulas/docs-sweep.toml"]
 [keys."gc.docs_sweep.review_verdict"]
 scope = "root"
 producers = ["docs-sweep/synthesize-review"]
-consumers = ["docs-sweep/fix-findings", "gc-scripts/checks/docs-sweep-check.sh"]
+consumers = ["docs-sweep/finalize", "docs-sweep/fix-findings", "gc-scripts/checks/docs-sweep-check.sh"]
 mentions = ["formulas/docs-sweep.toml", "gc-scripts/checks/validate_docs_sweep.py"]
 enum = ["pass", "needs-fixes"]
 [keys."gc.docs_sweep.review_verdict".partial]
+"docs-sweep/finalize" = ["pass"]
 "docs-sweep/fix-findings" = ["pass"]
 "gc-scripts/checks/docs-sweep-check.sh" = []
 [keys."gc.docs_sweep.review_verdict".guards]
@@ -758,7 +765,14 @@ enum = ["pass", "needs-fixes"]
 scope = "anchor"
 optional_input = true
 producers = []
-consumers = ["gc-scripts/checks/docs-sweep-check.sh"]
+consumers = ["gc-scripts/checks/docs-sweep-check.sh", "gc-scripts/checks/transition.sh"]
+optional = ["gc-scripts/checks/transition.sh"]
+
+[keys."gc.research.publish_error"]
+scope = "root"
+terminal = true
+producers = ["gc-scripts/publish-research.sh"]
+consumers = []
 
 [keys."gc.docs_sweep.schema"]
 scope = "step"
@@ -934,7 +948,7 @@ consumers = ["gc-scripts/checks/research-check.sh"]
 
 [keys."gc.research.approved_dossier_sha256"]
 scope = "root"
-producers = ["research-deep-review/revise-dossier"]
+producers = ["research-deep-review/revise-dossier", "research/light-verify"]
 consumers = ["gc-scripts/checks/review-approved.sh", "gc-scripts/publish-research.sh", "research/finalize"]
 optional = ["gc-scripts/checks/review-approved.sh", "gc-scripts/publish-research.sh", "research/finalize"]
 
@@ -1369,7 +1383,7 @@ reads = ["gc.build.code_review_sha", "gc.build.code_review_status", "gc.build.in
 writes = ["gc.build.publish_action", "gc.build.publish_artifact_path", "gc.build.publish_reason", "gc.build.publish_recorded_at", "gc.build.publish_remote_status", "gc.build.publish_status"]
 
 [step_contracts."compound-code-review/apply-review-findings"]
-mutates_git = false
+mutates_git = true
 reads = ["gc.build.code_review_report_path", "gc.build.code_review_sha", "gc.build.integration_branch", "gc.build.integration_worktree", "gc.build.review_fix_summary_path"]
 writes = ["code_review.output_path", "code_review.report_path", "code_review.verdict", "gc.build.code_review_iter_dir", "gc.build.code_review_status", "gc.build.integration_sha", "gc.build.integration_verified", "gc.build.integration_verified_sha", "gc.build.prev_code_review_sha", "gc.transition.action"]
 
@@ -1381,7 +1395,7 @@ writes = ["code_review.report_path", "code_review.verdict", "gc.build.code_revie
 [step_contracts."compound-resolution/review-resolution"]
 mutates_git = false
 reads = ["gc.build.code_review_sha", "gc.build.code_review_status", "gc.build.integration_sha", "gc.build.integration_verified", "gc.build.integration_worktree"]
-writes = ["gc.build.code_review_iter_dir"]
+writes = []
 
 [step_contracts."compound-resolution/verify-resolution-report"]
 mutates_git = false

@@ -18,6 +18,7 @@ import contextlib
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -2835,7 +2836,8 @@ def discover_gates_for_repo(repo: Path, components: list[str] | None = None) -> 
                         _add_gate(gates, cat, item.strip(), ".gc-verify.toml")
             locked.add(cat)
 
-    # Priority 2: REQUIREMENTS.md verify commands
+    # Priority 2: REQUIREMENTS.md verify commands (always additive/mandatory; never suppressed by locks)
+    req_gates: list[tuple[str, str, str]] = []
     req_state = resolve_requirements_state(repo)
     if req_state["path"] and req_state["status"] not in ("conflict", "schema_invalid", "symlink_escape"):
         try:
@@ -2847,24 +2849,27 @@ def discover_gates_for_repo(repo: Path, components: list[str] | None = None) -> 
                         continue
                     if not isinstance(cfg, dict):
                         continue
+                    src = f"{req_state['rel_path']}:{name}"
                     verify = cfg.get("verify")
                     if isinstance(verify, str) and verify.strip():
-                        add_if_unlocked("test", verify.strip(), f"{req_state['rel_path']}:{name}")
+                        req_gates.append(("test", verify.strip(), src))
                     elif isinstance(verify, list):
                         for cmd in verify:
                             if isinstance(cmd, str) and cmd.strip():
-                                add_if_unlocked("test", cmd.strip(), f"{req_state['rel_path']}:{name}")
+                                req_gates.append(("test", cmd.strip(), src))
                     elif isinstance(verify, dict):
                         for cat in GATE_CATEGORIES:
                             cv = verify.get(cat)
                             if isinstance(cv, str) and cv.strip():
-                                add_if_unlocked(cat, cv.strip(), f"{req_state['rel_path']}:{name}")
+                                req_gates.append((cat, cv.strip(), src))
                             elif isinstance(cv, list):
                                 for cmd in cv:
                                     if isinstance(cmd, str) and cmd.strip():
-                                        add_if_unlocked(cat, cmd.strip(), f"{req_state['rel_path']}:{name}")
+                                        req_gates.append((cat, cmd.strip(), src))
         except (OSError, YamlError):
             pass
+    for cat, cmd, src in req_gates:
+        _add_gate(gates, cat, cmd, src)
     lock_covered()
 
     # Priority 3: AGENTS.md / CLAUDE.md / README.md
@@ -2935,7 +2940,7 @@ def discover_gates_for_repo(repo: Path, components: list[str] | None = None) -> 
         add_if_unlocked("test", "cargo test", "Cargo.toml")
 
     if (repo / "go.mod").is_file():
-        add_if_unlocked("format", "gofmt -l .", "go.mod")
+        add_if_unlocked("format", 'test -z "$(gofmt -l .)"', "go.mod")
         add_if_unlocked("lint", "go vet ./...", "go.mod")
         add_if_unlocked("test", "go test ./...", "go.mod")
         add_if_unlocked("coverage", "go test -cover ./...", "go.mod")
@@ -3922,6 +3927,32 @@ def _canonical_lane_id(raw: str) -> str:
     return norm
 
 
+def _lane_identity(data: Mapping[str, Any], fallback_stem: str) -> tuple[str, str, str, str]:
+    """Return (logical_name, canonical_id, review_key, agent_template) for a lane JSON payload."""
+    raw_review_key = data.get("review_key")
+    raw_lane = data.get("lane")
+    logical_key = ""
+    if isinstance(raw_review_key, str) and raw_review_key.strip():
+        logical_key = raw_review_key.strip()
+    elif isinstance(raw_lane, str) and raw_lane.strip():
+        logical_key = raw_lane.strip()
+
+    raw_reviewer = data.get("reviewer")
+    reviewer_str = raw_reviewer.strip() if isinstance(raw_reviewer, str) else ""
+    logical_name = logical_key or reviewer_str or fallback_stem
+    cid = _canonical_lane_id(logical_name)
+
+    agent = ""
+    for k in ("agent", "template"):
+        val = data.get(k)
+        if isinstance(val, str) and val.strip():
+            agent = val.strip()
+            break
+    if not agent and logical_key and reviewer_str and _canonical_lane_id(reviewer_str) != cid:
+        agent = reviewer_str
+    return logical_name, cid, logical_key, agent
+
+
 def _load_lane_expectations(
     input_dir: Path,
     *,
@@ -3963,9 +3994,14 @@ def _load_lane_expectations(
                         if isinstance(entry, str):
                             name = entry
                         elif isinstance(entry, dict):
-                            raw_name = entry.get("lane") if entry.get("lane") is not None else entry.get("name")
+                            if entry.get("review_key") is not None:
+                                raw_name = entry.get("review_key")
+                            elif entry.get("lane") is not None:
+                                raw_name = entry.get("lane")
+                            else:
+                                raw_name = entry.get("name")
                             if not isinstance(raw_name, str):
-                                errors.append(f"lanes file {lpath}: '{field_name}[{idx}]' lane/name must be a string")
+                                errors.append(f"lanes file {lpath}: '{field_name}[{idx}]' review_key/lane/name must be a string")
                                 continue
                             name = raw_name
                         else:
@@ -4011,7 +4047,7 @@ def cmd_findings_mechanics(args: argparse.Namespace) -> int:
         if isinstance(data, dict):
             detected_modes.add(_detect_lane_mode(data, mode))
 
-    eff_mode = "plan" if (mode == "auto" and detected_modes == {"plan"}) else mode
+    eff_mode = "plan" if (mode == "plan" or (mode == "auto" and "plan" in detected_modes)) else mode
     required_lanes, _skipped, lane_errs = _load_lane_expectations(
         input_dir,
         lanes_file=getattr(args, "lanes_file", ""),
@@ -4024,8 +4060,7 @@ def cmd_findings_mechanics(args: argparse.Namespace) -> int:
     for f, data in parsed_lanes:
         errors.extend(_validate_lane_payload(data, f.name, mode=mode))
         if isinstance(data, dict):
-            reviewer = str(data.get("reviewer") or f.stem)
-            cid = _canonical_lane_id(reviewer)
+            _logical_name, cid, _review_key, _agent = _lane_identity(data, f.stem)
             observed.setdefault(cid, []).append(f.name)
             if isinstance(data.get("findings"), list):
                 total_findings += len(data["findings"])
@@ -4061,6 +4096,8 @@ def _is_blocking_finding(f: dict[str, Any]) -> bool:
         conf = 0
     elif isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)):
         raise ValueError(f"confidence must be numeric, got {raw_conf!r}")
+    elif isinstance(raw_conf, float) and not math.isfinite(raw_conf):
+        raise ValueError(f"confidence must be finite, got {raw_conf!r}")
     else:
         conf = int(raw_conf)
     if sev == "P0" and conf >= 50:
@@ -4128,8 +4165,7 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
         if not isinstance(raw_findings, list):
             emit_stderr_digest("review-ledger", [f"invalid lane JSON {f.name}: 'findings' must be a JSON array"])
             return EXIT_FAIL
-        reviewer = str(data.get("reviewer") or f.stem)
-        cid = _canonical_lane_id(reviewer)
+        logical_name, cid, review_key, agent = _lane_identity(data, f.stem)
         observed_reviewers.add(cid)
         observed_files.setdefault(cid, []).append(f.name)
         for idx, item in enumerate(raw_findings):
@@ -4138,7 +4174,7 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
                 return EXIT_FAIL
             try:
                 is_blocking = _is_blocking_finding(item)
-            except ValueError as exc:
+            except (ValueError, OverflowError) as exc:
                 emit_stderr_digest("review-ledger", [f"invalid lane JSON {f.name}: findings[{idx}] {exc}"])
                 return EXIT_FAIL
             loc = str(item.get("file") or item.get("section") or "").strip()
@@ -4147,8 +4183,12 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
             key = sha256_text(key_src)[:16]
             entry = dict(item)
             entry["key"] = key
-            entry["reviewer"] = reviewer
+            entry["reviewer"] = logical_name
             entry["reviewer_canonical"] = cid
+            if review_key:
+                entry["review_key"] = review_key
+            if agent:
+                entry["agent"] = agent
             entry["blocking"] = is_blocking
             entry["status"] = "open"
             entry["first_seen_attempt"] = prior_map.get(key, {}).get("first_seen_attempt", args.attempt)
@@ -4168,7 +4208,9 @@ def cmd_review_ledger(args: argparse.Namespace) -> int:
     for key, prev_item in prior_map.items():
         if key not in current_map:
             prev_status = prev_item.get("status", "open")
-            prev_cid = _canonical_lane_id(str(prev_item.get("reviewer_canonical") or prev_item.get("reviewer") or ""))
+            prev_cid = _canonical_lane_id(
+                str(prev_item.get("reviewer_canonical") or prev_item.get("review_key") or prev_item.get("reviewer") or "")
+            )
             # NEVER auto-resolve an open finding if its reviewer did not run in this attempt
             # (even if the lane was skipped on a smaller delta, or if reviewer is missing).
             if prev_status == "open" and (not prev_cid or prev_cid not in observed_reviewers):
@@ -4802,7 +4844,8 @@ def _fetch_root_metadata(root_id: str, *, dry_run: bool) -> dict[str, Any]:
 
 
 def _extract_md_h3_section(body: str, heading_id: str) -> str:
-    start_pat = re.compile(rf"^###\s+{re.escape(heading_id)}\b[^\n]*$")
+    esc = re.escape(heading_id)
+    start_pat = re.compile(rf"^###\s+(?:`{esc}`|{esc})(?:\s|:|$)")
     fence_pat = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
     boundary_pat = re.compile(r"^#{1,3}\s")
     lines = body.splitlines()
@@ -4987,6 +5030,9 @@ def _parse_generic_units(
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
             raise TypeError(f"{chosen_key}[{idx}] must be a mapping")
+        raw_id_val = item.get("id") if item.get("id") is not None else item.get("key")
+        if include_source and (not isinstance(raw_id_val, str) or not raw_id_val.strip()):
+            raise ValueError(f"{chosen_key}[{idx}].id must be a non-empty string")
         uid = str(item.get("id") or item.get("key") or f"ITEM-{idx + 1:02d}").strip()
         if require_edit_id and not re.fullmatch(r"EDIT-\d+", uid):
             raise ValueError(f"{chosen_key}[{idx}].id must match 'EDIT-NN', got {uid!r}")
@@ -5050,200 +5096,79 @@ def _parse_generic_units(
             "metadata": {str(k): str(v) for k, v in extra_meta.items()},
         }
         if include_source:
+            raw_id_val = item.get("id") if item.get("id") is not None else item.get("key")
+            raw_title_val = item.get("title")
+            raw_desc_val = item.get("description")
+            unit["_raw_id_valid"] = isinstance(raw_id_val, str) and bool(raw_id_val.strip())
+            unit["_raw_title_valid"] = isinstance(raw_title_val, str) and bool(raw_title_val.strip())
+            unit["_raw_desc_valid"] = raw_desc_val is None or isinstance(raw_desc_val, str)
+            unit["_raw_files_valid"] = (
+                isinstance(files_raw, list)
+                and bool(files_raw)
+                and all(isinstance(f, str) and bool(f.strip()) for f in files_raw)
+            )
+            unit["_raw_depends_on"] = deps_raw
             unit["_yaml_description"] = yaml_desc
             unit["_section_body"] = section_body
             raw_pu = extra_meta.get("plan_unit")
-            if raw_pu is None or not str(raw_pu).strip():
+            if raw_pu is None or (isinstance(raw_pu, str) and not raw_pu.strip()):
                 raw_pu = item.get("plan_unit")
-            unit["_raw_plan_unit"] = "" if raw_pu is None else str(raw_pu).strip()
+            unit["_raw_plan_unit_valid"] = raw_pu is None or isinstance(raw_pu, str)
+            unit["_raw_plan_unit"] = raw_pu.strip() if isinstance(raw_pu, str) else ""
         parsed.append(unit)
     return parsed
 
 
 _BUILD_PLACEHOLDER_VALUES = frozenset({"tbd", "todo", "none", "n/a", "na", "null", "unknown", "-", "pending"})
 _PLAN_UNIT_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
-_PLAN_UNIT_HEADING_RE = re.compile(r"^#{2,4}\s+(U\d+(?:\.\d+)?|UNIT[-_]\d+)\b")
-_PLAN_UNIT_INLINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?plan[_\s]+unit(?:\*\*)?[ \t]*[:=][ \t]*\*{0,2}`?([A-Za-z0-9][A-Za-z0-9._-]*)`?"
-)
+_PLAN_UNIT_HEADING_RE = re.compile(r"^#{2,4}\s+`?([A-Za-z](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)`?(?:\.(?=\s|$)|[\s:]|$)")
+_PLAN_UNIT_HEADING_ID_RE = re.compile(r"^(?:U\d+|UNIT[-_]\d+)(?:[._-][A-Za-z0-9]+)*$", re.IGNORECASE)
 _BUILD_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
-_BUILD_FIELD_PATTERNS: dict[str, str] = {
-    "objective": r"objective|goal|purpose",
-    "outcomes": (
-        r"observable\s+outcomes?|outcomes?|acceptance(?:\s+criteria|\s+examples?)?"
-        r"|expected\s+(?:behavio(?:u)?r|outcomes?|result|output)"
-        r"|behavio(?:u)?r(?:al)?(?:\s+changes?)?|deliverables?|test\s+scenarios?"
-    ),
-    "owned_paths": r"owned\s+paths?|files?",
-    "exclusions": r"exclusions?|negative\s+scope|out[\s-]+of[\s-]+scope|non[\s-]+goals?|do\s+not\s+(?:touch|modify|change)",
-    "verification": (
-        r"(?:focused\s+)?(?:verification|verify|verif(?:y|ication)\s+(?:command|check|steps?|plan)"
-        r"|checks?|focused\s+check|test\s+(?:command|plan|scenarios?|cases?|expectation)|tests?)"
-    ),
-    "non_behavioral": r"non[\s-]+behavio(?:u)?ral|no\s+behavio(?:u)?ral\s+change|docs[\s-]+only",
-}
-_BUILD_INLINE_NON_BEHAVIORAL_RE = re.compile(
-    r"(?i)\b(?:non[\s-]+behavio(?:u)?ral|no\s+behavio(?:u)?ral\s+change|docs[\s-]+only)\b"
-    r"[ \t]*(?:--|—|-|:|because|\()[ \t]*([^\n.;]+)"
-)
-_BUILD_REASONED_NONE_RE = re.compile(
-    r"(?is)^none\b[ \t]*(?:--|—|-|:|\(|because\b)[ \t]*(.+)$"
-)
-_BUILD_ANY_FIELD_START_RE = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:"
-    + "|".join(_BUILD_FIELD_PATTERNS.values())
-    + r")(?:\*\*)?[ \t]*:",
-    re.IGNORECASE,
-)
 
 
 def _normalize_build_text(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[`*_]+", "", text)).strip().lower()
 
 
-def _extract_md_field_values(text: str, label_regex: str) -> list[str]:
-    """Extract inline, multi-line, or subheading values for Markdown field labels."""
-    inline_re = re.compile(
-        rf"^(?:[ \t]*[-*][ \t]+|[ \t]*)(?:\*\*)?(?:{label_regex})(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(.*)$",
-        re.IGNORECASE,
-    )
-    heading_re = re.compile(
-        rf"^[ \t]*#{{4,6}}[ \t]+(?:\*\*)?(?:{label_regex})(?:\*\*)?[ \t]*$",
-        re.IGNORECASE,
-    )
-    # Also support prose sentences where multiple labeled fields appear on one line.
-    inline_mid_re = re.compile(
-        rf"(?:^|[.!?][ \t]+)(?:\*\*)?(?:{label_regex})(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*([^.!?\n]+)",
-        re.IGNORECASE,
-    )
-    lines = text.splitlines()
-    values: list[str] = []
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        fm = _BUILD_FENCE_RE.match(line)
-        if fm:
-            marker = fm.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len and line[fm.end():].strip() == "":
-                in_fence = False
-            i += 1
-            continue
-        if in_fence:
-            i += 1
-            continue
-
-        m_inline = inline_re.match(line)
-        m_head = heading_re.match(line)
-        if m_inline or m_head:
-            val_lines: list[str] = []
-            if m_inline:
-                inline_val = m_inline.group(1).strip()
-                if inline_val:
-                    val_lines.append(inline_val)
-            j = i + 1
-            if not val_lines:
-                sub_fence = False
-                sub_char = ""
-                sub_len = 0
-                while j < len(lines):
-                    nxt = lines[j]
-                    sfm = _BUILD_FENCE_RE.match(nxt)
-                    if sfm:
-                        smarker = sfm.group(1)
-                        if not sub_fence:
-                            sub_fence = True
-                            sub_char = smarker[0]
-                            sub_len = len(smarker)
-                        elif smarker[0] == sub_char and len(smarker) >= sub_len and nxt[sfm.end():].strip() == "":
-                            sub_fence = False
-                        val_lines.append(nxt)
-                        j += 1
-                        continue
-                    if not sub_fence:
-                        if not nxt.strip():
-                            if val_lines:
-                                break
-                            j += 1
-                            continue
-                        if re.match(r"^[ \t]*#{1,6}\s", nxt) or _BUILD_ANY_FIELD_START_RE.match(nxt):
-                            break
-                    val_lines.append(nxt.strip())
-                    j += 1
-            values.append(" ".join(val_lines).strip())
-            i = j
-            continue
-        m_mid = inline_mid_re.search(line)
-        if m_mid:
-            values.append(m_mid.group(1).strip())
-        i += 1
-    return values
-
-
-def _value_is_substantive(val: str, *, allow_reasoned_none: bool = False) -> bool:
-    cleaned = re.sub(r"[`*_]+", "", val).strip().strip(".,;:")
-    if not cleaned:
-        return False
-    low = cleaned.lower()
-    if low in _BUILD_PLACEHOLDER_VALUES:
-        return False
-    if low.startswith("none"):
-        if not allow_reasoned_none:
-            return False
-        m = _BUILD_REASONED_NONE_RE.match(cleaned)
-        if not m:
-            return False
-        reason = re.sub(r"[\s().,;:]+", " ", m.group(1)).strip()
-        return len(reason.replace(" ", "")) >= 8 and len(reason.split()) >= 2
-    return len(cleaned) >= 4
-
-
 def _resolve_approved_plan_path(
     decomp_path: Path,
     root_meta: Mapping[str, Any],
-) -> tuple[Path | None, bool]:
+) -> tuple[Path | None, str]:
     raw = str(root_meta.get("gc.build.plan_path") or "").strip()
-    if raw:
-        cand = Path(raw)
-        if cand.is_absolute():
-            return (cand, True) if cand.is_file() else (None, True)
-        bases: list[Path] = []
-        work_dir = str(root_meta.get("gc.work_dir") or "").strip()
-        if work_dir:
-            bases.append(Path(work_dir))
-        for env_key in ("GC_RIG_ROOT", "GC_DIR"):
-            env_val = os.environ.get(env_key, "").strip()
-            if env_val:
-                bases.append(Path(env_val))
-        bases.extend([decomp_path.parent, Path.cwd()])
-        for base in bases:
-            resolved = base / cand
-            if resolved.is_file():
-                return resolved, True
-        return None, True
-    return decomp_path, False
+    if not raw:
+        return None, ""
+    cand = Path(raw)
+    if cand.is_absolute():
+        return (cand, "") if cand.is_file() else (None, raw)
+    bases: list[Path] = []
+    work_dir = str(root_meta.get("gc.work_dir") or "").strip()
+    if work_dir:
+        bases.append(Path(work_dir))
+    for env_key in ("GC_RIG_ROOT", "GC_DIR"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            bases.append(Path(env_val))
+    bases.extend([decomp_path.parent, Path.cwd()])
+    for base in bases:
+        resolved = base / cand
+        if resolved.is_file():
+            return resolved, ""
+    return None, raw
 
 
-def _extract_plan_unit_ids(plan_path: Path, *, is_external_plan: bool) -> set[str]:
+def _extract_plan_unit_ids(plan_path: Path) -> set[str]:
     text = plan_path.read_text(encoding="utf-8", errors="replace")
     body = text
     ids: set[str] = set()
     if text.startswith(("---\n", "---\r\n")):
         try:
             fm, body = parse_frontmatter_strict(text)
-            if is_external_plan:
-                for key in ("units", "work_units"):
-                    raw = fm.get(key)
-                    if isinstance(raw, list):
-                        for entry in raw:
-                            if isinstance(entry, dict) and entry.get("id"):
-                                ids.add(str(entry["id"]).strip())
+            for key in ("units", "work_units"):
+                raw = fm.get(key)
+                if isinstance(raw, list):
+                    for entry in raw:
+                        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"].strip():
+                            ids.add(entry["id"].strip())
         except YamlError:
             body = text
     in_fence = False
@@ -5263,20 +5188,67 @@ def _extract_plan_unit_ids(plan_path: Path, *, is_external_plan: bool) -> set[st
         if in_fence:
             continue
         m = _PLAN_UNIT_HEADING_RE.match(line)
-        if m:
+        if m and _PLAN_UNIT_HEADING_ID_RE.match(m.group(1)):
             ids.add(m.group(1))
     return ids
 
 
-def _has_reasoned_non_behavioral(text: str) -> bool:
-    for val in _extract_md_field_values(text, _BUILD_FIELD_PATTERNS["non_behavioral"]):
-        if _value_is_substantive(val):
-            return True
-    for m in _BUILD_INLINE_NON_BEHAVIORAL_RE.finditer(text):
-        reason = re.sub(r"[`*_]+", "", m.group(1)).strip()
-        if len(reason.replace(" ", "")) >= 8 and len(reason.split()) >= 2:
-            return True
-    return False
+def _validate_depends_on_graph(units: list[dict[str, Any]]) -> list[str]:
+    errors: list[str] = []
+    batch_ids = {u["id"] for u in units}
+    adj: dict[str, list[str]] = {}
+    for unit in units:
+        uid = unit["id"]
+        raw_deps = unit.get("_raw_depends_on")
+        if raw_deps is None:
+            adj[uid] = []
+            continue
+        if not isinstance(raw_deps, list):
+            errors.append(f"{uid}: depends_on must be a list of strings")
+            adj[uid] = []
+            continue
+        clean_deps: list[str] = []
+        for idx, dep in enumerate(raw_deps):
+            if not isinstance(dep, str) or not dep.strip():
+                errors.append(f"{uid}: depends_on[{idx}] must be a non-empty string")
+                continue
+            dep_id = dep.strip()
+            if dep_id == uid:
+                errors.append(f"{uid}: self-dependency in depends_on is not allowed")
+                continue
+            if dep_id not in batch_ids:
+                errors.append(f"{uid}: depends_on references unknown work item {dep_id!r}")
+                continue
+            if dep_id not in clean_deps:
+                clean_deps.append(dep_id)
+        unit["depends_on"] = clean_deps
+        adj[uid] = clean_deps
+
+    # 3-color DFS cycle detection: 0=unvisited, 1=visiting, 2=visited.
+    state: dict[str, int] = {uid: 0 for uid in batch_ids}
+    stack: list[str] = []
+    reported_cycles: set[tuple[str, ...]] = set()
+
+    def dfs(node: str) -> None:
+        state[node] = 1
+        stack.append(node)
+        for nxt in adj.get(node, ()):
+            st = state.get(nxt, 0)
+            if st == 0:
+                dfs(nxt)
+            elif st == 1:
+                cycle = stack[stack.index(nxt):] + [nxt]
+                key = tuple(sorted(cycle[:-1]))
+                if key not in reported_cycles:
+                    reported_cycles.add(key)
+                    errors.append(f"dependency cycle detected: {' -> '.join(cycle)}")
+        stack.pop()
+        state[node] = 2
+
+    for uid in sorted(batch_ids):
+        if state[uid] == 0:
+            dfs(uid)
+    return errors
 
 
 def _validate_build_units(
@@ -5286,104 +5258,80 @@ def _validate_build_units(
     root_meta: Mapping[str, Any],
 ) -> list[str]:
     """Validate all build work items atomically before creating any convoy or child bead."""
-    plan_file, is_external = _resolve_approved_plan_path(decomp_path, root_meta)
-    defined_plan_units: set[str] = set()
-    if plan_file is not None:
-        defined_plan_units = _extract_plan_unit_ids(plan_file, is_external_plan=is_external)
-
     errors: list[str] = []
+    plan_file, missing_plan_raw = _resolve_approved_plan_path(decomp_path, root_meta)
+    if missing_plan_raw:
+        errors.append(
+            f"approved plan file referenced by gc.build.plan_path does not exist: {missing_plan_raw}"
+        )
+        return errors
+
+    defined_plan_units = _extract_plan_unit_ids(plan_file) if plan_file is not None else set()
+
     for unit in units:
         uid = unit["id"]
+        if not unit.get("_raw_id_valid", True):
+            errors.append(f"{uid}: id must be a non-empty string")
+        if not unit.get("_raw_title_valid", True):
+            errors.append(f"{uid}: title must be a non-empty string")
+        if not unit.get("_raw_files_valid", bool(unit.get("files"))):
+            errors.append(f"{uid}: files must be a non-empty list of repo-relative paths")
+        if not unit.get("_raw_desc_valid", True):
+            errors.append(f"{uid}: description must be a string when specified")
+
         title = unit["title"]
         desc = unit["description"]
         yaml_desc = str(unit.get("_yaml_description") or "")
         section_body = str(unit.get("_section_body") or "")
-        raw_plan_unit = str(unit.get("_raw_plan_unit") or "").strip()
 
-        if not raw_plan_unit:
-            m_pu = _PLAN_UNIT_INLINE_RE.search(desc)
-            if m_pu:
-                raw_plan_unit = m_pu.group(1).strip()
-
-        if not raw_plan_unit:
-            errors.append(f"{uid}: missing required metadata.plan_unit reference")
+        if not unit.get("_raw_plan_unit_valid", True):
+            errors.append(f"{uid}: metadata.plan_unit must be a string")
         else:
-            pu_tokens = [tok.strip() for tok in raw_plan_unit.split(",") if tok.strip()]
-            bad_tokens = [
-                tok for tok in pu_tokens
-                if tok.lower() in _BUILD_PLACEHOLDER_VALUES or not _PLAN_UNIT_ID_RE.match(tok)
-            ]
-            if not pu_tokens or bad_tokens:
-                errors.append(f"{uid}: invalid metadata.plan_unit value {raw_plan_unit!r}")
+            raw_plan_unit = str(unit.get("_raw_plan_unit") or "").strip()
+            if not raw_plan_unit:
+                errors.append(f"{uid}: missing required metadata.plan_unit reference")
             else:
-                if defined_plan_units:
-                    missing_pu = [tok for tok in pu_tokens if tok not in defined_plan_units]
-                    if missing_pu:
-                        expected = ", ".join(sorted(defined_plan_units))
-                        plan_label = str(plan_file) if plan_file is not None else "plan"
-                        errors.append(
-                            f"{uid}: plan_unit {', '.join(repr(t) for t in missing_pu)} not found in approved plan "
-                            f"{plan_label} (defined units: {expected})"
-                        )
-                if not unit["metadata"].get("plan_unit"):
-                    unit["metadata"]["plan_unit"] = ", ".join(pu_tokens)
+                pu_tokens = [tok.strip() for tok in raw_plan_unit.split(",") if tok.strip()]
+                bad_tokens = [
+                    tok for tok in pu_tokens
+                    if tok.lower() in _BUILD_PLACEHOLDER_VALUES or not _PLAN_UNIT_ID_RE.match(tok)
+                ]
+                if not pu_tokens or bad_tokens:
+                    errors.append(f"{uid}: invalid metadata.plan_unit value {raw_plan_unit!r}")
+                else:
+                    if defined_plan_units:
+                        missing_pu = [tok for tok in pu_tokens if tok not in defined_plan_units]
+                        if missing_pu:
+                            expected = ", ".join(sorted(defined_plan_units))
+                            errors.append(
+                                f"{uid}: plan_unit {', '.join(repr(t) for t in missing_pu)} not found in approved plan "
+                                f"{plan_file} (defined units: {expected})"
+                            )
+                    if not unit["metadata"].get("plan_unit"):
+                        unit["metadata"]["plan_unit"] = ", ".join(pu_tokens)
 
         norm_yaml = _normalize_build_text(yaml_desc)
         norm_sec = _normalize_build_text(section_body)
-        if yaml_desc and section_body and norm_sec not in norm_yaml:
-            missing_cats = [
-                cat
-                for cat in ("objective", "outcomes", "owned_paths", "exclusions", "verification")
-                if _extract_md_field_values(section_body, _BUILD_FIELD_PATTERNS[cat])
-                and not _extract_md_field_values(yaml_desc, _BUILD_FIELD_PATTERNS[cat])
-            ]
-            truncated = len(norm_sec) >= 60 and len(norm_yaml) < int(len(norm_sec) * 0.75)
-            if truncated or missing_cats:
-                detail = f" (missing: {', '.join(missing_cats)})" if missing_cats else ""
-                errors.append(
-                    f"{uid}: explicit YAML description ({len(yaml_desc)} chars) obscures detailed "
-                    f"'### {uid}' Markdown section ({len(section_body)} chars){detail}; "
-                    f"omit YAML description to use the Markdown section verbatim or include all details"
-                )
+        if yaml_desc and section_body and norm_sec not in norm_yaml and len(norm_sec) >= 60 and len(norm_yaml) < int(len(norm_sec) * 0.75):
+            errors.append(
+                f"{uid}: explicit YAML description ({len(yaml_desc)} chars) significantly truncates "
+                f"'### {uid}' Markdown section ({len(section_body)} chars); "
+                f"omit YAML description to use the Markdown section verbatim or include full details"
+            )
 
         norm_desc = _normalize_build_text(desc)
         norm_title = _normalize_build_text(title)
         norm_uid = _normalize_build_text(uid)
-        remainder = norm_desc.removeprefix(norm_title).strip() if norm_title and norm_desc.startswith(norm_title) else norm_desc
-        is_title_only = (
+        if (
             not norm_desc
             or norm_desc in (norm_title, norm_uid, f"{norm_uid} {norm_title}".strip())
-            or (norm_title and norm_desc.startswith(norm_title) and len(remainder) < 25)
             or len(norm_desc) < 40
-            or len(norm_desc.split()) < 8
-        )
-        if is_title_only:
+        ):
             errors.append(
-                f"{uid}: rendered description is title-only or too terse ({len(norm_desc)} chars); "
-                f"include objective, observable outcomes, owned paths, exclusions, and focused verification"
-            )
-            continue
-
-        has_outcomes = any(
-            _value_is_substantive(val)
-            for val in _extract_md_field_values(desc, _BUILD_FIELD_PATTERNS["outcomes"])
-        ) or _has_reasoned_non_behavioral(desc)
-        if not has_outcomes:
-            errors.append(
-                f"{uid}: rendered description lacks observable outcomes/behavior "
-                f"(or a reasoned non-behavioral/docs-only statement)"
+                f"{uid}: rendered description is empty, title-only, or too short ({len(norm_desc)} chars; minimum 40)"
             )
 
-        has_verification = any(
-            _value_is_substantive(val, allow_reasoned_none=True)
-            for val in _extract_md_field_values(desc, _BUILD_FIELD_PATTERNS["verification"])
-        )
-        if not has_verification:
-            errors.append(
-                f"{uid}: rendered description lacks substantive verification "
-                f"(provide a focused check or 'Test expectation: none -- <reason>')"
-            )
-
+    errors.extend(_validate_depends_on_graph(units))
     return errors
 
 
@@ -5483,12 +5431,12 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     if ns == "docs_sweep":
         protect_paths.update({CANONICAL_REQ_REL, LEGACY_REQ_REL})
 
-    short_circuit_empty = bool(policy.get("short_circuit_empty", True))
+    low_mode = raw_mode.lower()
+    is_build_mode = low_mode == "build" or (low_mode == "auto" and ns == "build")
+    short_circuit_empty = (not is_build_mode) and bool(policy.get("short_circuit_empty", True))
     item_label = str(policy.get("item_label") or ("edit_unit" if ns == "docs_sweep" else "work_item"))
     convoy_title = str(policy.get("title") or f"{ns}: {root_id}")
 
-    low_mode = raw_mode.lower()
-    is_build_mode = low_mode == "build" or (low_mode == "auto" and ns == "build")
     if ns == "docs_sweep" and fm.get("schema") is not None and fm.get("schema") != "docs-sweep.plan.v1":
         emit_stderr_digest("mint-convoy", [f"schema must be 'docs-sweep.plan.v1', got {fm.get('schema')!r}"])
         return EXIT_FAIL
@@ -5510,13 +5458,17 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         return EXIT_FAIL
 
     if not units:
+        if is_build_mode:
+            emit_stderr_digest("mint-convoy", ["build decomposition must contain at least one work item (empty work_items rejected)"])
+            return EXIT_FAIL
         if not args.dry_run:
             empty_meta: dict[str, str] = {f"gc.{ns}.item_count": "0"}
             if ns == "docs_sweep":
                 empty_meta["gc.docs_sweep.edit_count"] = "0"
-            elif ns == "build":
-                empty_meta["gc.build.work_item_count"] = "0"
-            _gc_bd_run("update", root_id, "--metadata", json.dumps(empty_meta, sort_keys=True))
+            empty_args: list[str] = []
+            for k, v in sorted(empty_meta.items()):
+                empty_args.extend(["--set-metadata", f"{k}={v}"])
+            _gc_bd_run("update", root_id, *empty_args)
         out = {"convoy_id": "", "namespace": ns, "count": 0, "short_circuit": short_circuit_empty}
         print(json.dumps(out, sort_keys=True) if args.format == "json" else f"short_circuit={str(short_circuit_empty).lower()} count=0")
         return EXIT_OK

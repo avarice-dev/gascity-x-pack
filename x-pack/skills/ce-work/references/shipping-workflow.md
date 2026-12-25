@@ -6,9 +6,10 @@ This file contains the shipping workflow (Phase 3-4). It is loaded when all Phas
 
 ## Phase 3: Quality Check
 
-1. **Run Core Quality Checks**
+1. **Run Core Quality Checks (split ownership `C6`)**
 
-   Always run before submitting:
+   - **Decomposed workflow items** (where `transition.sh` runs `verify-project.sh` on the exact submitted SHA): verify the narrowest relevant regression test (or observable behavior check) plus formatting on edited files, and note that full project verification is owned by `transition.sh`. Avoid running a redundant full test/lint/coverage suite just for reassurance at handoff.
+   - **Standalone and tiny workflows** (where no deterministic transition check owns full verification): run the full test suite and linting before submitting:
 
    ```bash
    # Run full test suite (use project's test command)
@@ -67,8 +68,8 @@ This file contains the shipping workflow (Phase 3-4). It is loaded when all Phas
 
 5. **Final Validation**
    - All tasks marked completed
-   - Testing addressed -- tests pass and new/changed behavior has corresponding test coverage (or an explicit justification for why tests are not needed)
-   - Linting passes
+   - Testing addressed -- matching split verification ownership (`C6`): decomposed items record focused checks with full suite owned by `transition.sh`; standalone/tiny runs pass full repo-discovered gates (or record an explicit justification / `UNCOVERED` category)
+   - Linting passes (via `transition.sh` for decomposed items, or run directly for standalone/tiny runs)
    - Code follows existing patterns
    - Figma designs match (if applicable)
    - No console errors or warnings
@@ -138,8 +139,8 @@ Before creating PR, verify:
 
 - [ ] All clarifying questions asked and answered
 - [ ] All tasks marked completed
-- [ ] Testing addressed -- tests pass AND new/changed behavior has corresponding test coverage (or an explicit justification for why tests are not needed)
-- [ ] Linting passes (use linting-agent)
+- [ ] Testing addressed -- decomposed items record focused checks with full suite owned by `transition.sh`; standalone/tiny runs pass full repo-discovered gates (or explicit justification / `UNCOVERED` category)
+- [ ] Linting passes (via `transition.sh` for decomposed items, or run directly for standalone/tiny runs)
 - [ ] Code follows existing patterns
 - [ ] Figma designs match implementation (if applicable)
 - [ ] Evidence decision handled by `ce-commit-push-pr` when the change has observable behavior

@@ -133,7 +133,10 @@ clear_failure_streak() {
 
 is_infra_exit_code() {
   local rc="$1"
-  [ "$rc" -eq 124 ] || [ "$rc" -eq 125 ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -ge 128 ]
+  case "$rc" in
+    124|125|126|127|130|137|143) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 validate_repo_rel_file() {
@@ -158,7 +161,7 @@ validate_repo_rel_file() {
 }
 
 # Reproducer-first Red phase: requires repo-relative file + command, persists Red evidence,
-# and rejects pass (0) or runner-setup/signal/timeout exit codes (124, 125, 126, 127, >=128).
+# and rejects pass (0) or runner-setup/timeout/interrupt exit codes (124, 125, 126, 127, 130, 137, 143).
 if [ "$MODE" = "repro-red" ]; then
   [ -n "$REPRO_CMD" ] || fail_artifact "missing gc.bugfix.repro_cmd on workflow root"
   validate_repo_rel_file "$REPRO_FILE"
@@ -250,8 +253,8 @@ CMDS="$(printf '%s' "$GATES_JSON" | jq -r '
   (.categories // .gates // .) | to_entries[]
   | .key as $cat
   | (.value.commands // (if (.value | type) == "array" then .value else [] end))[]
-  | if type == "string" then "\($cat)|\(.)"
-    elif type == "object" then "\($cat)|\(.cmd // .command // "")"
+  | if type == "string" then "\($cat)\t\(.)"
+    elif type == "object" then "\($cat)\t\(.cmd // .command // "")"
     else empty end
 ')"
 
@@ -295,23 +298,23 @@ if command -v git >/dev/null 2>&1 && git -C "$REPO_PATH" rev-parse --is-inside-w
 fi
 
 RAN=0
-while IFS='|' read -r cat cmd; do
+while IFS=$'\t' read -r -u 3 cat cmd; do
   [ -n "$cmd" ] || continue
   RAN=$((RAN + 1))
   echo "verify-project [$MODE/$cat]: running $cmd"
   RC=0
-  OUT="$(cd "$REPO_PATH" && sh -c "$cmd" 2>&1)" || RC=$?
-  if is_infra_exit_code "$RC"; then
-    fail_infra "verify-${cat} failed with tool/timeout/signal infra error (exit $RC): $(printf '%s' "$OUT" | head -c 400)"
-  fi
+  OUT="$(cd "$REPO_PATH" && sh -c "$cmd" < /dev/null 3<&- 2>&1)" || RC=$?
   if [ "$IN_GIT" -eq 1 ]; then
     assert_repo_unmutated "$cat" "$cmd"
+  fi
+  if is_infra_exit_code "$RC"; then
+    fail_infra "verify-${cat} failed with tool/timeout/interrupt infra error (exit $RC): $(printf '%s' "$OUT" | head -c 400)"
   fi
   if [ "$RC" -ne 0 ]; then
     record_failure_and_exit "verify-${cat}" "$OUT"
   fi
   clear_failure_streak "verify-${cat}"
-done <<EOF
+done 3<<EOF
 $CMDS
 EOF
 

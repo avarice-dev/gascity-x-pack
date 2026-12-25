@@ -125,6 +125,7 @@ if [ "$PREFLIGHT" -eq 0 ] && [ -z "$DIFF_RANGE" ]; then
   fi
 fi
 
+CHECK_WT_DIFF_GUARD=0
 if [ -n "${GC_BEAD_ID:-}" ] || [ -n "$BASE_SHA" ] || [ -n "$HEAD_SHA" ]; then
   CTX_JSON="$(resolve_context_json "$GC_OPS" "${CTX_ARGS[@]}")"
   if [ "$MODE" = "diff-guard" ] && [ "$PREFLIGHT" -eq 0 ] && [ -z "$DIFF_RANGE" ] && [ -z "$BASE_SHA" ] && [ -z "$HEAD_SHA" ]; then
@@ -143,6 +144,9 @@ if [ -n "${GC_BEAD_ID:-}" ] || [ -n "$BASE_SHA" ] || [ -n "$HEAD_SHA" ]; then
   elif [ -z "$DIFF_RANGE" ]; then
     BASE_SHA="$(printf '%s' "$CTX_JSON" | jq -r '.base_sha // ""')"
     HEAD_SHA="$(printf '%s' "$CTX_JSON" | jq -r '.head_sha // ""')"
+  fi
+  if [ "$MODE" = "diff-guard" ] && [ "$PREFLIGHT" -eq 0 ] && [ -z "$DIFF_RANGE" ] && [ -n "${GC_BEAD_ID:-}" ] && { [ -n "$BASE_SHA" ] || [ -n "$HEAD_SHA" ]; }; then
+    CHECK_WT_DIFF_GUARD=1
   fi
 fi
 
@@ -170,6 +174,18 @@ fi
 OUT=""
 RC=0
 OUT="$(run_py "$GC_OPS" "${ARGS[@]}" 2>&1)" || RC=$?
+if [ "$RC" -eq 0 ] && [ "$CHECK_WT_DIFF_GUARD" -eq 1 ]; then
+  WT_ARGS=(diff-guard --repo "$REPO_PATH")
+  [ -n "$EXPECTED_SHA" ] && WT_ARGS+=(--expected-sha "$EXPECTED_SHA")
+  [ -n "$APPROVAL_FILE" ] && WT_ARGS+=(--approval "$APPROVAL_FILE")
+  WT_OUT=""
+  WT_RC=0
+  WT_OUT="$(run_py "$GC_OPS" "${WT_ARGS[@]}" 2>&1)" || WT_RC=$?
+  if [ "$WT_RC" -ne 0 ]; then
+    OUT="$WT_OUT"
+    RC="$WT_RC"
+  fi
+fi
 
 case "$RC" in
   0)

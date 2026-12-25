@@ -2409,5 +2409,434 @@ class FailClosedAuditRegressions(MockCase):
         self.assertExit(p_rep, 0, "report mode satisfied")
 
 
+class Wave1AFixAndSimplifyRegressions(MockCase):
+    """Regression coverage for Wave 1A fix-and-simplify pass."""
+
+    GC_OPS = OVERLAY_SCRIPTS / "gc_ops.py"
+
+    def run_ops(self, *args: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        env = {"PATH": f"{self.mock.bin}:/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(
+            ["python3", str(self.GC_OPS), *args],
+            check=False, capture_output=True, text=True, env=env, timeout=30,
+        )
+
+    def test_mint_convoy_build_structured_validation_and_deps(self):
+        with TempGitRepo() as repo:
+            plan = repo.path / "plan.md"
+            plan.write_text(
+                "# Plan\n\n### U1-core: Core module\n\n### U1.2.3: Edge handling\n\n## UNIT-1-auth\n",
+                encoding="utf-8",
+            )
+            self.mock.set_beads(bead("dr-root", metadata={
+                "gc.work_dir": str(repo.path),
+                "gc.build.plan_path": str(plan),
+            }))
+            env_gc = {
+                **self.mock.env,
+                "GC_BIN": str(self.mock.bin / "gc"),
+                "GC_RIG_ROOT": str(repo.path),
+            }
+
+            def mint(name: str, text: str, mode: str = "build") -> subprocess.CompletedProcess:
+                p = repo.path / name
+                p.write_text(text, encoding="utf-8")
+                return self.run_ops(
+                    "mint-convoy", "--root", "dr-root", "--plan", str(p), "--mode", mode, "--dry-run",
+                    env_extra=env_gc,
+                )
+
+            # Empty work_items rejected in build mode (explicit & auto).
+            empty = "---\nschema: gc.build.decomposition.v1\nwork_items: []\n---\n# Empty\n"
+            self.assertEqual(mint("empty.md", empty, "build").returncode, 1)
+            self.assertEqual(mint("empty.md", empty, "auto").returncode, 1)
+
+            # Invalid depends_on: non-list, non-string, unknown, self-dep, cycle.
+            full_desc = "Implement the core handler logic and verify deterministic behavior across edge cases."
+            bad_deps = [
+                ("dep-str.md", 'depends_on: "ITEM-2"'),
+                ("dep-int.md", "depends_on:\n      - 123"),
+                ("dep-unknown.md", "depends_on:\n      - MISSING"),
+                ("dep-self.md", "depends_on:\n      - ITEM-1"),
+            ]
+            for fname, dep_yaml in bad_deps:
+                doc = (
+                    "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                    f"  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n    {dep_yaml}\n"
+                    "    metadata:\n      plan_unit: U1-core\n"
+                    f"---\n### ITEM-1\n{full_desc}\n"
+                )
+                self.assertEqual(mint(fname, doc).returncode, 1, fname)
+
+            cycle_doc = (
+                "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                "  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n    depends_on:\n      - ITEM-2\n"
+                "    metadata:\n      plan_unit: U1-core\n"
+                "  - id: ITEM-2\n    title: Two\n    files:\n      - b.py\n    depends_on:\n      - ITEM-1\n"
+                "    metadata:\n      plan_unit: U1.2.3\n"
+                f"---\n### ITEM-1\n{full_desc}\n\n### ITEM-2\n{full_desc}\n"
+            )
+            cyc = mint("cycle.md", cycle_doc)
+            self.assertEqual(cyc.returncode, 1)
+            self.assertIn("cycle", cyc.stderr.lower())
+
+            # Plan unit matching must not truncate at '-' or '.', and rejects placeholders.
+            for bad_pu in ("U1", "TBD", "none"):
+                doc = (
+                    "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                    "  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n"
+                    f"    metadata:\n      plan_unit: {bad_pu}\n"
+                    f"---\n### ITEM-1\n{full_desc}\n"
+                )
+                self.assertEqual(mint(f"pu-{bad_pu}.md", doc).returncode, 1, bad_pu)
+
+            # ITEM-1-extra must not collide with ITEM-1; backticked `ITEM-1` must match.
+            collide_doc = (
+                "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                "  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n"
+                "    metadata:\n      plan_unit: U1-core\n"
+                f"---\n### ITEM-1-extra\n{full_desc}\n"
+            )
+            self.assertEqual(mint("collide.md", collide_doc).returncode, 1)
+
+            backtick_doc = (
+                "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                "  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n"
+                "    metadata:\n      plan_unit: UNIT-1-auth\n"
+                f"---\n### `ITEM-1`\n{full_desc}\n"
+            )
+            ok = mint("ok.md", backtick_doc)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+            # Explicit short YAML description must not truncate detailed ### ITEM-1 section.
+            trunc_doc = (
+                "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                "  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n"
+                '    description: "Short summary covering only a tiny fraction."\n'
+                "    metadata:\n      plan_unit: U1.2.3\n"
+                f"---\n### ITEM-1\n{full_desc} Extra details on failure modes and cleanup.\n"
+            )
+            self.assertEqual(mint("trunc.md", trunc_doc).returncode, 1)
+
+            # Empty files list rejected.
+            nofiles_doc = (
+                "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                "  - id: ITEM-1\n    title: One\n    files: []\n"
+                "    metadata:\n      plan_unit: U1-core\n"
+                f"---\n### ITEM-1\n{full_desc}\n"
+            )
+            self.assertEqual(mint("nofiles.md", nofiles_doc).returncode, 1)
+
+            # Missing gc.build.plan_path fails closed.
+            self.mock.set_beads(bead("dr-root", metadata={
+                "gc.work_dir": str(repo.path),
+                "gc.build.plan_path": str(repo.path / "does-not-exist.md"),
+            }))
+            self.assertEqual(mint("ok2.md", backtick_doc).returncode, 1)
+
+            # Without gc.build.plan_path, never fall back to decomp_path to reject/approve plan_unit.
+            self.mock.set_beads(bead("dr-root", metadata={"gc.work_dir": str(repo.path)}))
+            self_doc = (
+                "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                "  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n"
+                "    metadata:\n      plan_unit: U2-other\n"
+                f"---\n### U1-real\nHeading in decomp itself.\n\n### ITEM-1\n{full_desc}\n"
+            )
+            self.assertEqual(mint("no-ext-plan.md", self_doc).returncode, 0)
+
+    def test_transition_short_circuit_resolution_batch_skip_and_teardown(self):
+        with TempGitRepo() as repo:
+            zero_docs = repo.path / "docs-plan.md"
+            zero_docs.write_text("---\nschema: docs-sweep.plan.v1\nedit_units: []\n---\n# Empty\n", encoding="utf-8")
+            keep_kinds = ("workflow", "cleanup", "workflow-finalize", "scope", "scope-check", "ralph", "retry", "drain", "spec")
+            controls = [
+                bead(f"dr-ctl-{i}", status="open", metadata={"gc.root_bead_id": "dr-root", "gc.kind": k})
+                for i, k in enumerate(keep_kinds)
+            ]
+            self.mock.set_beads(
+                bead("dr-mint", metadata={"gc.root_bead_id": "dr-root", "gc.transition.action": "mint-convoy", "gc.transition.mode": "docs-sweep"}),
+                bead("dr-root", metadata={"gc.work_dir": str(repo.path), "gc.docs_sweep.plan_path": str(zero_docs)}),
+                bead("dr-step", status="open", metadata={"gc.root_bead_id": "dr-root"}),
+                bead("dr-foreign", status="open", metadata={"gc.root_bead_id": "other-root"}),
+                *controls,
+            )
+            p_sc = self.check("transition.sh", "dr-mint", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(p_sc, 0, "short-circuited")
+            self.assertEqual(self.mock.bead("dr-step")["status"], "closed")
+            self.assertEqual(self.mock.bead("dr-step")["metadata"].get("gc.outcome"), "skipped")
+            self.assertEqual(self.mock.bead("dr-foreign")["status"], "open")
+            for b in controls:
+                self.assertEqual(self.mock.bead(b["id"])["status"], "open", b["metadata"]["gc.kind"])
+
+            # Verify gc.outcome=skipped is stamped BEFORE bd close --force.
+            log = [" ".join(a) for a in self.mock.calls("gc")]
+            stamp_idx = next(i for i, c in enumerate(log) if "bd update dr-step" in c and "gc.outcome=skipped" in c)
+            close_idx = next(i for i, c in enumerate(log) if "bd close dr-step --force" in c)
+            self.assertLess(stamp_idx, close_idx)
+
+            # batch_skip_beads rejects "labels": false.
+            self.mock.set_beads(bead("dr-bad", labels=False))
+            p_lbl = self.mock.run(
+                ["bash", "-c", f'source "{OVERLAY_SCRIPTS / "checks" / "lib-check-helpers.sh"}" && batch_skip_beads "skip" dr-bad'],
+                GC_BIN=str(self.mock.bin / "gc"),
+            )
+            self.assertNotEqual(p_lbl.returncode, 0)
+            self.assertEqual(self.mock.bead("dr-bad")["status"], "open")
+
+            # Build mode mint-convoy resolves gc.build.decomposition_path over gc.var.plan_path.
+            plan_file = repo.path / "wrong-plan.md"
+            plan_file.write_text("---\nschema: gc.build.plan.v1\n---\n# Not a decomp\n", encoding="utf-8")
+            decomp = repo.path / "decomp.md"
+            decomp.write_text(
+                "---\nschema: gc.build.decomposition.v1\nwork_items:\n"
+                "  - id: ITEM-1\n    title: One\n    files:\n      - a.py\n"
+                "    metadata:\n      plan_unit: U1-core\n"
+                "---\n### ITEM-1\nImplement feature one with clean behavior and targeted unit test coverage.\n",
+                encoding="utf-8",
+            )
+            # Invoke via transition.sh without a bd create mock: error from gc_ops mentions decomp/plan, never wrong-plan.
+            self.mock.set_beads(
+                bead("dr-mint", metadata={"gc.root_bead_id": "dr-root", "gc.transition.action": "mint-convoy", "gc.transition.mode": "build"}),
+                bead("dr-root", metadata={
+                    "gc.work_dir": str(repo.path),
+                    "gc.var.plan_path": str(plan_file),
+                    "gc.build.decomposition_path": str(decomp),
+                }),
+            )
+            p_res = self.check("transition.sh", "dr-mint", GC_RIG_ROOT=str(repo.path))
+            self.assertNotIn("work_items", p_res.stderr)
+
+            # Teardown removes clean merged separate-drain item worktree from convoy child.
+            base = repo.head()
+            clean_wt = repo.path / "worktrees" / "item-merged"
+            clean_wt.parent.mkdir(parents=True, exist_ok=True)
+            repo.add_worktree(clean_wt, base)
+            self.mock.set_beads(
+                bead("td-step", metadata={"gc.root_bead_id": "td-root", "gc.transition.action": "teardown"}),
+                bead("td-root", metadata={
+                    "gc.work_dir": str(repo.path),
+                    "gc.build.implementation_convoy_id": "cv-1",
+                    "gc.var.publish_mode": "ff_local",
+                }),
+                bead("item-1", status="closed", metadata={
+                    "gc.build.root_bead_id": "td-root",
+                    "gc.work_dir": str(clean_wt),
+                }),
+            )
+            p_td = self.check("transition.sh", "td-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(p_td, 0, "complete")
+            self.assertFalse(clean_wt.exists(), "clean merged item worktree should be removed on teardown")
+
+    def test_verify_project_fd3_mutation_before_infra_crash_and_discover_gates(self):
+        with TempGitRepo() as repo:
+            marker = repo.path / "ran-second.txt"
+            repo.commit({
+                "go.mod": "module example.com/demo\n\ngo 1.22\n",
+                "docs/REQUIREMENTS.md": (
+                    "---\nschema: gc.requirements.v1\n---\n# Req\n\n## Canonical Contract\n\n```yaml\n"
+                    "components:\n  core:\n    verify: \"echo req-check\"\n```\n"
+                ),
+                ".gc-verify.toml": (
+                    "[gates]\n"
+                    f"test = [\"cat\", \"touch {marker}\"]\n"
+                ),
+            }, "init")
+
+            dg = json.loads(self.run_ops("discover-gates", "--repo", str(repo.path), "--format", "json").stdout)
+            self.assertIn("echo req-check", dg["gates"]["test"]["commands"])
+            self.assertEqual(dg["gates"]["format"]["commands"], ['test -z "$(gofmt -l .)"'])
+
+            # FD 3 isolation: gate 1 (`cat`) cannot swallow gate 2.
+            repo.commit({".gc-verify.toml": f'[gates]\ntest = ["cat", "touch {marker}"]\nformat = []\nlint = []\ntypecheck = []\ncoverage = []\n'}, "fd3")
+            p_fd3 = self.check("verify-project.sh", "", "--repo", str(repo.path), "--mode", "item", GC_RIG_ROOT=str(repo.path))
+            self.assertEqual(p_fd3.returncode, 0, p_fd3.stderr)
+            self.assertTrue(marker.is_file(), "second gate was swallowed by first gate reading stdin")
+
+            # Mutation + timeout exit 124 must fail as mutation (exit 1), NOT infra (75).
+            repo.commit({"tracked.txt": "orig\n", ".gc-verify.toml": '[gates]\ntest = ["sh -c \'echo dirty >> tracked.txt; exit 124\'"]\nformat = []\nlint = []\ntypecheck = []\ncoverage = []\n'}, "mut")
+            p_mut = self.check("verify-project.sh", "", "--repo", str(repo.path), "--mode", "item", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(p_mut, 1, "mutated tracked files")
+
+            # Native crash signal 139 (SIGSEGV) must be treated as failure (exit 1), NOT infra (75).
+            repo.commit({".gc-verify.toml": '[gates]\ntest = ["sh -c \'exit 139\'"]\nformat = []\nlint = []\ntypecheck = []\ncoverage = []\n'}, "segv")
+            p_segv = self.check("verify-project.sh", "", "--repo", str(repo.path), "--mode", "item", GC_RIG_ROOT=str(repo.path))
+            self.assertEqual(p_segv.returncode, 1, p_segv.stderr)
+
+    def test_findings_mechanics_and_review_ledger_logical_lanes_and_floats(self):
+        tmp = helpers.tmpdir("wave1a_lanes")
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "lanes.json").write_text(json.dumps({"selected": ["correctness", "gap-analysis"], "skipped": []}))
+        (tmp / "correctness.json").write_text(json.dumps({
+            "review_key": "correctness",
+            "reviewer": "ce-corr-rev",
+            "findings": [],
+            "residual_risks": [],
+            "testing_gaps": [],
+        }))
+        (tmp / "gap-analysis.json").write_text(json.dumps({
+            "review_key": "gap-analysis",
+            "reviewer": "ce-corr-rev",
+            "agent": "ce-corr-rev",
+            "findings": [],
+            "residual_risks": [],
+            "testing_gaps": [],
+        }))
+        fm = self.run_ops("findings-mechanics", "--input-dir", str(tmp))
+        self.assertEqual(fm.returncode, 0, fm.stdout + fm.stderr)
+        rl = self.run_ops("review-ledger", "--input-dir", str(tmp), "--mode", "code")
+        self.assertEqual(rl.returncode, 0, rl.stdout + rl.stderr)
+
+        # Also works when lanes.json uses legacy agent name "ce-corr-rev" alongside "gap-analysis".
+        (tmp / "lanes.json").write_text(json.dumps({"selected": ["ce-corr-rev", "gap-analysis"], "skipped": []}))
+        fm_leg = self.run_ops("findings-mechanics", "--input-dir", str(tmp))
+        self.assertEqual(fm_leg.returncode, 0, fm_leg.stdout + fm_leg.stderr)
+
+        # Non-finite float confidence must return exit 1 (not 75).
+        bad_dir = tmp / "bad-float"
+        bad_dir.mkdir()
+        for label, val in (("inf", "Infinity"), ("nan", "NaN")):
+            (bad_dir / "correctness.json").write_text(
+                f'{{"reviewer":"ce-corr-rev","findings":[{{"title":"t","severity":"P0","confidence":{val},"file":"a.py"}}]}}'
+            )
+            p_f = self.run_ops("review-ledger", "--input-dir", str(bad_dir), "--mode", "code")
+            self.assertEqual(p_f.returncode, 1, f"{label}: {p_f.stdout + p_f.stderr}")
+
+        # Mixed plan + code in auto mode without lanes.json must still enforce _DEFAULT_PLAN_LANES.
+        mix_dir = tmp / "mix"
+        mix_dir.mkdir()
+        (mix_dir / "coherence.json").write_text(json.dumps({
+            "reviewer": "coherence", "findings": [], "residual_risks": [], "deferred_questions": [],
+        }))
+        (mix_dir / "other.json").write_text(json.dumps({
+            "reviewer": "ce-corr-rev", "findings": [], "residual_risks": [], "testing_gaps": [],
+        }))
+        fm_mix = self.run_ops("findings-mechanics", "--input-dir", str(mix_dir))
+        self.assertEqual(fm_mix.returncode, 1)
+        self.assertIn("feasibility", fm_mix.stdout + fm_mix.stderr)
+        self.assertIn("scope", fm_mix.stdout + fm_mix.stderr)
+
+    def test_repo_guard_diff_guard_catches_uncommitted_requirements(self):
+        with TempGitRepo() as repo:
+            base = repo.commit({"docs/REQUIREMENTS.md": "# Req v1\n", "app.py": "x = 1\n"}, "base")
+            head = repo.commit({"app.py": "x = 2\n"}, "clean code commit")
+            (repo.path / "docs/REQUIREMENTS.md").write_text("# Uncommitted mutation\n", encoding="utf-8")
+            self.mock.set_beads(
+                bead("dg-step", metadata={"gc.root_bead_id": "dg-root", "gc.guard.mode": "diff-guard"}),
+                bead("dg-root", metadata={"gc.work_dir": str(repo.path), "gc.build.base_sha": base, "gc.build.head_sha": head}),
+            )
+            proc = self.check("repo-guard-check.sh", "dg-step", GC_RIG_ROOT=str(repo.path))
+            self.assertExit(proc, 1, "unapproved REQUIREMENTS.md mutation")
+
+    def test_publish_research_light_digest_and_fail_closed_outcomes(self):
+        with TempGitRepo() as repo:
+            art = repo.path / "plans" / "res"
+            art.mkdir(parents=True)
+            dossier_path = art / "dossier.md"
+            dossier_path.write_text(dossier("light"), encoding="utf-8")
+            dsha = hashlib.sha256(dossier_path.read_bytes()).hexdigest()
+            base_sha = repo.head()
+
+            def run_pub(root_meta: dict[str, str]) -> subprocess.CompletedProcess:
+                self.mock.set_beads(
+                    bead("pr-step", status="in_progress", assignee=self.mock.session_id, metadata={"gc.root_bead_id": "pr-root"}),
+                    bead("pr-root", metadata={
+                        "gc.work_dir": str(repo.path),
+                        "gc.research.artifact_root": str(art),
+                        "gc.research.output_path": "docs/research/fixture.md",
+                        "gc.research.slug": "fixture",
+                        "gc.research.depth": "light",
+                        "gc.research.output_mode": "report",
+                        "gc.research.base_branch": "main",
+                        "gc.research.base_sha": base_sha,
+                        **root_meta,
+                    }),
+                )
+                return self.mock.run(
+                    [str(OVERLAY_SCRIPTS / "publish-research.sh")],
+                    cwd=repo.path,
+                    GC_BIN=str(self.mock.bin / "gc"),
+                    GC_SESSION_ID=self.mock.session_id,
+                    GC_TEMPLATE="demo-rig/demo.ce-work",
+                    GC_RIG_ROOT=str(repo.path),
+                    GIT_AUTHOR_NAME="t",
+                    GIT_AUTHOR_EMAIL="t@example.invalid",
+                    GIT_COMMITTER_NAME="t",
+                    GIT_COMMITTER_EMAIL="t@example.invalid",
+                )
+
+            # 1. Light depth requires approved_dossier_sha256.
+            p_nodig = run_pub({"gc.research.publish_mode": "branch"})
+            self.assertEqual(p_nodig.returncode, 0, p_nodig.stderr)
+            self.assertIn("approved_dossier_sha256", self.mock.bead("pr-step")["metadata"].get("gc.blocker_reason", "") + p_nodig.stderr + json.dumps(self.mock.bd_calls("update")))
+
+            # 2. push mode with has_origin=false records --outcome fail and keeps recovery branch.
+            p_noorig = run_pub({
+                "gc.research.approved_dossier_sha256": dsha,
+                "gc.research.publish_mode": "push",
+                "gc.research.has_origin": "false",
+            })
+            self.assertEqual(p_noorig.returncode, 0, p_noorig.stderr)
+            self.assertEqual(self.mock.bead("pr-step")["metadata"].get("gc.outcome"), "fail")
+            self.assertTrue(repo.git("show-ref", "--verify", "refs/heads/research/fixture-pr-root"))
+
+            # 3. ff_local mode with dirty launcher records --outcome fail and keeps recovery branch.
+            repo.git("update-ref", "-d", "refs/heads/research/fixture-pr-root")
+            (repo.path / "dirty.txt").write_text("untracked\n", encoding="utf-8")
+            p_dirty = run_pub({
+                "gc.research.approved_dossier_sha256": dsha,
+                "gc.research.publish_mode": "ff_local",
+            })
+            self.assertEqual(p_dirty.returncode, 0, p_dirty.stderr)
+            self.assertEqual(self.mock.bead("pr-step")["metadata"].get("gc.outcome"), "fail")
+            self.assertTrue(repo.git("show-ref", "--verify", "refs/heads/research/fixture-pr-root"))
+
+    def test_review_approved_requires_approving_ledger_when_iter_dir_set(self):
+        iter_dir = self.mock.root / "code-review-iter"
+        iter_dir.mkdir(parents=True)
+        rep = self.mock.root / "rep.md"
+        rep.write_text("---\nstatus: changes_required\nreviewed_sha: abc\n---\n# Report\n", encoding="utf-8")
+
+        for mode in ("agent", "report"):
+            root_meta = {
+                "gc.var.review_mode": mode,
+                "gc.build.integration_sha": "abc",
+                "gc.build.code_review_sha": "abc",
+                "gc.build.integration_verified": "true",
+                "gc.build.integration_verified_sha": "abc",
+                "gc.build.code_review_iter_dir": str(iter_dir),
+                "gc.build.code_review_report_path": str(rep),
+            }
+            beads = [
+                bead("ra-check", metadata={"gc.root_bead_id": "ra-root", "gc.attempt": "1", "gc.step_id": "loop"}),
+                bead("ra-root", metadata=root_meta),
+                bead("ra-apply", status="closed", metadata={
+                    "gc.root_bead_id": "ra-root", "gc.attempt": "1",
+                    "gc.outcome": "pass", "code_review.verdict": "done",
+                }),
+            ]
+            self.mock.set_beads(*beads)
+
+            ledger_file = iter_dir / "ledger-summary.json"
+            if ledger_file.exists():
+                ledger_file.unlink()
+            self.assertExit(self.check("review-approved.sh", "ra-check", "--kind", "implementation"), 1, "ledger-summary.json")
+
+            for bad in (
+                {"schema": "gc.review_ledger.v1", "reviewed_sha": "wrong", "coverage_errors": [], "open_blocking": 0, "verdict": "approve"},
+                {"schema": "gc.review_ledger.v1", "reviewed_sha": "abc", "coverage_errors": ["missing"], "open_blocking": 0, "verdict": "approve"},
+                {"schema": "gc.review_ledger.v1", "reviewed_sha": "abc", "coverage_errors": [], "open_blocking": 1, "verdict": "approve"},
+                {"schema": "gc.review_ledger.v1", "reviewed_sha": "abc", "coverage_errors": [], "open_blocking": 0, "verdict": "revise"},
+            ):
+                ledger_file.write_text(json.dumps(bad), encoding="utf-8")
+                self.assertExit(self.check("review-approved.sh", "ra-check", "--kind", "implementation"), 1, "ledger-summary.json")
+
+            ledger_file.write_text(json.dumps({
+                "schema": "gc.review_ledger.v1", "reviewed_sha": "abc", "coverage_errors": [], "open_blocking": 0, "verdict": "approve",
+            }), encoding="utf-8")
+            self.assertExit(self.check("review-approved.sh", "ra-check", "--kind", "implementation"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

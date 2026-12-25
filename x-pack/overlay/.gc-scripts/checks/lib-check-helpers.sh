@@ -311,8 +311,11 @@ resolve_context_json() {
 # Safely skip one or more step beads without triggering worker scale-up or leaving
 # stray hold:mayor labels (doctor_hold_label_routed_to.go safe).
 # Runs in a subshell to avoid clobbering caller EXIT traps, preserves pre-existing
-# hold:mayor labels, and avoids leaving gc.outcome=pass on a failed close.
-# Optional caller env: BATCH_SKIP_META_ARGS (newline-separated key=value pairs).
+# hold:mayor labels, and stamps gc.outcome before bd close --force so scope-check
+# never observes a closed bead without gc.outcome.
+# Optional caller env:
+#   BATCH_SKIP_META_ARGS (newline-separated key=value pairs)
+#   BATCH_SKIP_OUTCOME   (defaults to "skipped"; e.g. "pass" for close-anchor)
 # Usage: batch_skip_beads "<reason>" <bead_id> [<bead_id>...]
 batch_skip_beads() {
   local reason="$1"
@@ -321,6 +324,7 @@ batch_skip_beads() {
   (
     set -euo pipefail
     local gc_bin="${GC_BIN:-gc}"
+    local skip_outcome="${BATCH_SKIP_OUTCOME:-skipped}"
     local held_ids=()
     local id kv show_out has_hold release_failed=0
 
@@ -371,8 +375,7 @@ batch_skip_beads() {
           else . end
         | if type != "object" then error("expected bead object") else . end
         | if ((.id // null) | type) != "string" or (.id == "") then error("missing bead id") else . end
-        | (.labels // [])
-        | if type != "array" then error("expected labels array") else . end
+        | if (.labels == null or (.labels | type == "array")) then (.labels // []) else error("expected labels array or null") end
         | if all(.[]; type == "string") then
             if (index("hold:mayor") != null) then "true" else "false" end
           else error("expected string labels") end
@@ -393,16 +396,16 @@ batch_skip_beads() {
           continue
         fi
       fi
-      if ! "$gc_bin" bd close "$id" --force --reason "$reason" >/dev/null; then
-        echo "${CHECK_NAME}: batch_skip_beads: failed to close $id" >&2
+      if ! "$gc_bin" bd update "$id" \
+          --set-metadata "gc.outcome=$skip_outcome" \
+          --set-metadata "gc.skip_reason=${reason:0:500}" \
+          "${extra_meta[@]+"${extra_meta[@]}"}" >/dev/null; then
+        echo "${CHECK_NAME}: batch_skip_beads: failed to stamp outcome before close on $id" >&2
         rc=1
         continue
       fi
-      if ! "$gc_bin" bd update "$id" \
-          --set-metadata "gc.outcome=pass" \
-          --set-metadata "gc.skip_reason=${reason:0:500}" \
-          "${extra_meta[@]+"${extra_meta[@]}"}" >/dev/null; then
-        echo "${CHECK_NAME}: batch_skip_beads: failed to stamp outcome on closed $id" >&2
+      if ! "$gc_bin" bd close "$id" --force --reason "$reason" >/dev/null; then
+        echo "${CHECK_NAME}: batch_skip_beads: failed to close $id" >&2
         rc=1
       fi
     done

@@ -4,11 +4,12 @@ Synthesize all Compound Engineering code-review JSON lanes in `<code_review_iter
 2. Run deterministic schema mechanics and ledger reduction BEFORE writing the verdict:
    ```bash
    S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"
+   ATTEMPT="$(python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er '.attempt')" &&
    python3 "$S/gc_ops.py" findings-mechanics --input-dir "$ITER_DIR" &&
    python3 "$S/gc_ops.py" review-ledger --input-dir "$ITER_DIR" \
      --ledger "$ARTIFACT_ROOT/code-review/findings-ledger.json" \
      --output "$ITER_DIR/ledger-summary.json" \
-     --attempt "${GC_ITERATION:-1}" --max-attempts 4 \
+     --attempt "$ATTEMPT" --max-attempts 4 \
      --reviewed-sha "$INT_SHA" --mode code
    ```
 3. Count lanes skipped by `select-lanes` as coverage records, not failures. Reject violations of active `REQUIREMENTS.md` (`blocking`); suppress critiques contradicting Rank 1. Enforce `P0 >= 50` / `P1 >= 75` blocking gates, R29/R30 on attempt `>= 2`, tie-breaker, and Step 6b soft-bucket demotion.

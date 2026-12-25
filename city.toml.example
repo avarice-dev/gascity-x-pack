@@ -17,7 +17,11 @@ session_template = "{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}"
 [workspace.env]
 CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
 # Portable rootless Docker socket (never hardcode a numeric UID path).
-DOCKER_HOST = "unix://${XDG_RUNTIME_DIR}/docker.sock"
+# Commented out because `os.Expand` turns an unset `XDG_RUNTIME_DIR` into
+# `unix:///docker.sock`. Uncomment only when `XDG_RUNTIME_DIR` is guaranteed
+# in the daemon environment, or rely on `lib-check-helpers.sh`'s automatic
+# rootless socket fallback.
+# DOCKER_HOST = "unix://${XDG_RUNTIME_DIR}/docker.sock"
 
 # ---------------------------------------------------------------------------
 # Providers
@@ -138,192 +142,195 @@ port = 3307
 name = "x.mayor"
 sleep_after_idle = "off"
 
-[[patches.agent]]
-rig = "*"
-name = "x.rig-owner"
-sleep_after_idle = "off"
-
-# Ephemeral worker/reviewer seats run via ACP and drain when idle.
-# Override `provider` or `[patches.agent.option_defaults] model` on any role
-# to mix providers or assign stronger models to planners/synthesizers/reviewers.
-[[patches.agent]]
-rig = "*"
-name = "x.ce-adv-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-agent-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-api-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-brainstorm"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-coher-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-compound"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-corr-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-cr-selector"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-cr-synth"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-deploy-ver"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-feas-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-fe-race-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-learnings"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-maint-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-mig-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-perf-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-plan"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-pr-synth"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-rel-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-scope-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-sec-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-std-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-test-rev"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.ce-work"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.researcher"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
-
-[[patches.agent]]
-rig = "*"
-name = "x.run-operator"
-provider = "claude-acp"
-session = "acp"
-sleep_after_idle = "5m"
+# Rig-scoped patches (`rig = "*"`) are commented out because `gc v1.5.1`
+# requires at least one rig in `[[rigs]]` before `rig = "*"` patches can load.
+# Uncomment this section after running `gc rig add <path> --start-suspended`.
+# [[patches.agent]]
+# rig = "*"
+# name = "x.rig-owner"
+# sleep_after_idle = "off"
+#
+# # Ephemeral worker/reviewer seats run via ACP and drain when idle.
+# # Override `provider` or `[patches.agent.option_defaults] model` on any role
+# # to mix providers or assign stronger models to planners/synthesizers/reviewers.
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-adv-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-agent-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-api-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-brainstorm"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-coher-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-compound"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-corr-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-cr-selector"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-cr-synth"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-deploy-ver"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-feas-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-fe-race-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-learnings"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-maint-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-mig-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-perf-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-plan"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-pr-synth"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-rel-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-scope-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-sec-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-std-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-test-rev"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.ce-work"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.researcher"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"
+#
+# [[patches.agent]]
+# rig = "*"
+# name = "x.run-operator"
+# provider = "claude-acp"
+# session = "acp"
+# sleep_after_idle = "5m"

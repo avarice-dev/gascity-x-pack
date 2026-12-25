@@ -178,35 +178,44 @@ case "$ACTION" in
       MINT_MODE="auto"
     fi
 
-    # Formula-agnostic plan path discovery: explicit --plan first, then generic,
-    # namespace-scoped, and legacy preset keys.
+    # Mode-specific plan/decomposition discovery: explicit --plan first, then mode-appropriate
+    # artifact keys so gc.var.plan_path never overrides gc.build.decomposition_path in build mode.
     PLAN_PATH="$PLAN_ARG"
     if [ -z "$PLAN_PATH" ]; then
-      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
-    fi
-    if [ -z "$PLAN_PATH" ]; then
-      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
-    fi
-    if [ -z "$PLAN_PATH" ]; then
-      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
-    fi
-    if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
-      PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
-      [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
-    fi
-    if [ -z "$PLAN_PATH" ]; then
-      DOCS_PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.plan_path")"
-      BUILD_DECOMP_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
-      BUILD_PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.plan_path")"
       case "$MINT_MODE" in
-        docs-sweep)
-          PLAN_PATH="${DOCS_PLAN_PATH:-$BUILD_DECOMP_PATH}"
-          ;;
         build)
-          PLAN_PATH="${BUILD_DECOMP_PATH:-$BUILD_PLAN_PATH}"
+          PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
+          if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
+            PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
+            [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
+          fi
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.plan_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
+          ;;
+        docs-sweep)
+          PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.plan_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
+          if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
+            PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
+            [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
+          fi
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
           ;;
         *)
-          PLAN_PATH="${BUILD_DECOMP_PATH:-${DOCS_PLAN_PATH:-$BUILD_PLAN_PATH}}"
+          PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.plan_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.decomposition_path")"
+          if [ -z "$PLAN_PATH" ] && [ -n "$NAMESPACE" ]; then
+            PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.decomposition_path")"
+            [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.${NAMESPACE}.plan_path")"
+          fi
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.decomposition_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.plan_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.var.plan_path")"
+          [ -n "$PLAN_PATH" ] || PLAN_PATH="$(metadata_value "$ROOT_JSON" "gc.build.plan_path")"
           ;;
       esac
     fi
@@ -236,10 +245,10 @@ case "$ACTION" in
 $(printf '%s\n' "$GMOL_JSON" | jq -r --arg self "$GC_BEAD_ID" --arg root "$ROOT_ID" '
   .[]
   | select(.id != $self and .id != $root)
+  | select((.metadata["gc.root_bead_id"] // $root) == $root)
   | select((.status // "") != "closed")
   | select((.metadata["gc.scope_role"] // "") != "teardown")
-  | select((.metadata["gc.kind"] // "") != "workflow")
-  | select((.metadata["gc.kind"] // "") != "cleanup")
+  | select(((.metadata["gc.kind"] // "") as $k | ["workflow","cleanup","workflow-finalize","scope","scope-check","ralph","retry","drain","spec"] | index($k)) == null)
   | .id
 ')
 EOF
@@ -276,7 +285,8 @@ EOF
       echo "transition (close-anchor): anchor $ANCHOR_ID already closed"
       exit 0
     fi
-    batch_skip_beads "Closed via transition.sh piggyback after verified step $GC_BEAD_ID" "$ANCHOR_ID"
+    BATCH_SKIP_OUTCOME=pass \
+      batch_skip_beads "Closed via transition.sh piggyback after verified step $GC_BEAD_ID" "$ANCHOR_ID"
     echo "transition (close-anchor): closed $ANCHOR_ID"
     exit 0
     ;;
@@ -547,6 +557,30 @@ EOF
       _wv="$(metadata_value "$ROOT_JSON" "$_wk")"
       [ -n "$_wv" ] && CAND_WTS+=("$_wv")
     done
+    CONVOY_IDS=()
+    for _ck in "gc.build.implementation_convoy_id" "gc.docs_sweep.edit_convoy_id" "gc.input_convoy_id"; do
+      _cv="$(metadata_value "$ROOT_JSON" "$_ck")"
+      [ -n "$_cv" ] && CONVOY_IDS+=("$_cv")
+    done
+    if [ "${#CONVOY_IDS[@]}" -gt 0 ]; then
+      for _cid in "${CONVOY_IDS[@]}"; do
+        _children_json="$("${GC_BIN:-gc}" bd list --parent "$_cid" --all --json --limit 0 2>/dev/null || true)"
+        if [ -n "$_children_json" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "$_children_json"; then
+          while IFS= read -r _cwt; do
+            [ -n "$_cwt" ] && CAND_WTS+=("$_cwt")
+          done < <(printf '%s' "$_children_json" | jq -r '.[] | (.metadata["gc.work_dir"] // .metadata.work_dir // empty)')
+        fi
+      done
+      for _mf_key in "gc.build.root_bead_id" "gc.docs_sweep.root_bead_id"; do
+        _ready_json="$("${GC_BIN:-gc}" ready --metadata-field "${_mf_key}=${ROOT_ID}" --status closed --limit 0 --json 2>/dev/null || true)"
+        if [ -n "$_ready_json" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "$_ready_json"; then
+          while IFS= read -r _cwt; do
+            [ -n "$_cwt" ] && CAND_WTS+=("$_cwt")
+          done < <(printf '%s' "$_ready_json" | jq -r '.[] | (.metadata["gc.work_dir"] // .metadata.work_dir // empty)')
+        fi
+      done
+    fi
+    SEEN_WTS=""
     CANON_REPO="$(cd "$REPO_PATH" 2>/dev/null && pwd -P || printf '%s' "$REPO_PATH")"
     WT_LIST=""
     while IFS= read -r _wl; do
@@ -566,6 +600,10 @@ EOF
       if [ "$_canon_wt" = "$CANON_REPO" ]; then
         continue
       fi
+      if grep -Fxq "$_canon_wt" <<< "$SEEN_WTS"; then
+        continue
+      fi
+      SEEN_WTS="${SEEN_WTS}${_canon_wt}"$'\n'
       if ! grep -Fxq "$_canon_wt" <<< "$WT_LIST"; then
         echo "transition (teardown): preserving unregistered directory $_wt" >&2
         continue

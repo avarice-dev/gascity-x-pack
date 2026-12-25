@@ -1,6 +1,6 @@
 Prepare the per-iteration Compound Engineering plan-review context inside an isolated `iter-<N>/` directory so every Ralph iteration refreshes cleanly.
 
-1. Read `ATTEMPT="${GC_ITERATION:-1}"` and workflow root metadata via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && "$S/workflow-meta" dump`.
+1. Resolve `ATTEMPT` via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && ATTEMPT="$(python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er '.attempt')"` (resolves enclosing scope attempt, `GC_ITERATION`, `gc.attempt`, else `1`) and read workflow root metadata via `"$S/workflow-meta" dump`.
 2. Resolve `ARTIFACT_ROOT`, `LAUNCHER_ROOT` (`gc.work_dir`), `gc.build.requirements_path`, `gc.build.plan_path`, and `gc.requirements.{path,sha256}`.
 3. Query active `REQUIREMENTS.md` rules cleanly:
    `python3 "$S/gc_ops.py" query --repo "$LAUNCHER_ROOT" --compact`
