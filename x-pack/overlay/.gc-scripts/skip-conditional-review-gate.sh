@@ -15,6 +15,8 @@ set -euo pipefail
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 # shellcheck source=lib-worker-env.sh
 . "$SCRIPT_DIR/lib-worker-env.sh"
+# shellcheck source=checks/lib-check-helpers.sh
+. "$SCRIPT_DIR/checks/lib-check-helpers.sh"
 
 REASON=""
 ARTIFACT_ROOT=""
@@ -52,6 +54,8 @@ ROOT_ID="$("$SCRIPT_DIR/workflow-meta" root-id)"
 REVIEW_KEY="$(printf '%s\n' "$STEP_META" | jq -r '.["ce.review_key"] // empty')"
 ARTIFACT_NAME="$(printf '%s\n' "$STEP_META" | jq -r '.["ce.review_artifact_name"] // empty')"
 GATE_STEP_REF="$(printf '%s\n' "$STEP_META" | jq -r '.["gc.step_ref"] // empty')"
+GATE_SCOPE_REF="$(printf '%s\n' "$STEP_META" | jq -r '.["gc.scope_ref"] // empty')"
+GATE_ATTEMPT="$(printf '%s\n' "$STEP_META" | jq -r '.["gc.attempt"] // empty')"
 
 [ -n "$REVIEW_KEY" ] || { echo "skip-conditional-review-gate: missing ce.review_key on gate bead" >&2; exit 1; }
 [ -n "$ARTIFACT_NAME" ] || { echo "skip-conditional-review-gate: missing ce.review_artifact_name on gate bead" >&2; exit 1; }
@@ -69,21 +73,29 @@ if [ -z "$ARTIFACT_ROOT" ]; then
 fi
 [ -n "$ARTIFACT_ROOT" ] || { echo "skip-conditional-review-gate: could not resolve artifact_root" >&2; exit 1; }
 # A relative root is rig-relative, never relative to whatever worktree we are in.
-case "$ARTIFACT_ROOT" in
-  /*) ;;
-  *) ARTIFACT_ROOT="${GC_RIG_ROOT:-${GC_DIR:?skip-conditional-review-gate: GC_RIG_ROOT is unset}}/$ARTIFACT_ROOT" ;;
-esac
+REPO_ROOT="$(resolve_rig_root "$SCRIPT_DIR")"
+ARTIFACT_ROOT="$(resolve_artifact_path "$ARTIFACT_ROOT" "$REPO_ROOT")"
 
-if ! PAIRED_JSON="$(gc_bd list --include-ephemeral --all \
-  --metadata-field "gc.root_bead_id=$ROOT_ID" \
-  --metadata-field "gc.step_ref=$PAIRED_STEP_REF" \
-  --json --limit 0 2>/dev/null)"; then
-  echo "skip-conditional-review-gate: paired bead query failed for step_ref=$PAIRED_STEP_REF" >&2
+if ! GMOL_JSON="$(gmol_ready "$ROOT_ID")"; then
+  echo "skip-conditional-review-gate: federated molecule query failed for root=$ROOT_ID" >&2
   exit 1
 fi
+PAIRED_JSON="$(printf '%s\n' "$GMOL_JSON" | jq -c \
+  --arg root "$ROOT_ID" \
+  --arg step_ref "$PAIRED_STEP_REF" \
+  --arg scope_ref "$GATE_SCOPE_REF" \
+  --arg attempt "$GATE_ATTEMPT" '
+  [
+    .[]
+    | select((.metadata["gc.root_bead_id"] // "") == $root)
+    | select((.metadata["gc.step_ref"] // "") == $step_ref)
+    | select(($scope_ref == "") or ((.metadata["gc.scope_ref"] // "") == $scope_ref))
+    | select(($attempt == "") or ((.metadata["gc.attempt"] // "") == $attempt))
+  ]
+')"
 MATCH_COUNT="$(printf '%s\n' "$PAIRED_JSON" | jq 'length')"
 if [ "$MATCH_COUNT" -ne 1 ]; then
-  echo "skip-conditional-review-gate: expected 1 paired bead for step_ref=$PAIRED_STEP_REF under root=$ROOT_ID, found $MATCH_COUNT" >&2
+  echo "skip-conditional-review-gate: expected 1 paired bead for step_ref=$PAIRED_STEP_REF scope=$GATE_SCOPE_REF attempt=$GATE_ATTEMPT under root=$ROOT_ID, found $MATCH_COUNT" >&2
   exit 1
 fi
 
@@ -180,7 +192,8 @@ if [ "$PAIRED_STATUS" != "closed" ]; then
   fi
 fi
 
-FINAL_STATUS="$(gc_bd show "$PAIRED_ID" --json 2>/dev/null | jq -r 'if type == "array" then .[0].status else .status end // empty')"
+FINAL_RAW="$(gc_bd show "$PAIRED_ID" --json)" || { echo "skip-conditional-review-gate: gc bd show failed for $PAIRED_ID" >&2; exit 1; }
+FINAL_STATUS="$(printf '%s\n' "$FINAL_RAW" | jq -r 'if type == "array" then .[0].status else .status end // empty')"
 if [ "$FINAL_STATUS" != "closed" ]; then
   echo "skip-conditional-review-gate: paired bead $PAIRED_ID status is '$FINAL_STATUS', expected 'closed'" >&2
   exit 1

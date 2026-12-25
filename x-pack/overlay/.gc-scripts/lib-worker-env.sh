@@ -79,7 +79,8 @@ RUNNABLE_STEP_JQ='
   | select(((.metadata["gc.kind"] // "") | ascii_downcase) as $k |
       ($k != "workflow" and $k != "scope" and $k != "check" and $k != "fanout"
        and $k != "scope-check" and $k != "workflow-finalize" and $k != "drain"
-       and $k != "loop" and $k != "gate"))
+       and $k != "loop" and $k != "gate" and $k != "ralph" and $k != "retry"
+       and $k != "spec"))
 '
 
 find_active_step_bead() {

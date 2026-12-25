@@ -1,0 +1,28 @@
+# Pinned upstream sources for x-pack vendored skills, reviewer personas, and pack conventions.
+# Update SHAs explicitly after auditing upstream diffs; never float on branch HEAD.
+
+[upstreams.compound_engineering]
+repo = "EveryInc/compound-engineering-plugin"
+url = "https://github.com/EveryInc/compound-engineering-plugin"
+ref = "v3.42.0"
+commit = "58772c33a194cf357392147c3718b82d54e2f812"
+scope = [
+  "skills/ce-brainstorm",
+  "skills/ce-plan",
+  "skills/ce-work",
+  "skills/ce-doc-review",
+  "skills/ce-code-review",
+  "skills/ce-compound",
+  "agents/ce-*-rev",
+]
+
+[upstreams.gascity_packs]
+repo = "gastownhall/gascity-packs"
+url = "https://github.com/gastownhall/gascity-packs"
+commit = "d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
+scope = [
+  "formulas",
+  "template-fragments",
+  "doctor",
+  "overlay/.gc-scripts",
+]

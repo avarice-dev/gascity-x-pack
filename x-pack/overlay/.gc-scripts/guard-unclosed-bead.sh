@@ -20,7 +20,7 @@ ROW=$(find_active_step_bead) || _step_rc=$?
 # Bounded consecutive-stop counter (reset on PostToolUse by reset-stop-counter.sh)
 MAX_STOPS="${GC_STOP_HOOK_MAX:-1}"
 SESS_KEY=$(printf '%s' "${GC_SESSION_ID:-${GC_SESSION_NAME:-default}}" | tr -c 'A-Za-z0-9_-' '_')
-COUNTER_DIR="${XDG_RUNTIME_DIR:-${GC_CITY:-/tmp}}/gc-stop-counters"
+COUNTER_DIR="${GC_STOP_COUNTER_DIR:-${XDG_RUNTIME_DIR:-${GC_CITY:-/tmp}}/gc-stop-counters}"
 mkdir -p "$COUNTER_DIR"
 chmod 700 "$COUNTER_DIR" 2>/dev/null || true
 

@@ -6,7 +6,8 @@
   "idleCompaction": false,
   "env": {
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "95",
-    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"
   },
   "hooks": {
     "SessionStart": [
@@ -38,10 +39,6 @@
           {
             "type": "command",
             "command": "export PATH=\"$HOME/go/bin:$HOME/.local/bin:$PATH\" && \"${GC_BIN:-gc}\" hook run --timeout 15s --timeout-exit-code 0 -- nudge drain --inject"
-          },
-          {
-            "type": "command",
-            "command": "export PATH=\"$HOME/go/bin:$HOME/.local/bin:$PATH\" && \"${GC_BIN:-gc}\" hook run --timeout 15s --timeout-exit-code 0 -- mail check --inject"
           }
         ]
       }
@@ -52,7 +49,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_DIR:-.}/.gc-scripts/guard-bd-close.sh\""
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-bd-close.sh\""
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-hook.sh\" pre"
           }
         ]
       }
@@ -63,7 +69,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_DIR:-.}/.gc-scripts/reset-stop-counter.sh\""
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/reset-stop-counter.sh\""
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-hook.sh\" post"
           }
         ]
       }
@@ -74,7 +89,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${GC_DIR:-.}/.gc-scripts/guard-unclosed-bead.sh\""
+            "command": "\"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/guard-unclosed-bead.sh\""
           }
         ]
       }

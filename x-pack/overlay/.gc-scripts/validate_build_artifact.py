@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = [
-#   "pyyaml>=6.0",
-# ]
-# ///
 from __future__ import annotations
 
 import argparse
@@ -16,10 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    import yaml
-except ImportError:  # pragma: no cover
-    yaml = None
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from gc_ops import YamlError, parse_yaml_strict
 
 
 FRONT_MATTER_RE = re.compile(r"\A---\n(?P<front>.*?)\n---(?:\n|\Z)(?P<body>.*)\Z", re.DOTALL)
@@ -31,8 +26,7 @@ class ValidationError(Exception):
     pass
 
 
-YAML_ERROR_TYPES = (yaml.YAMLError,) if yaml is not None else ()
-CLI_ERROR_TYPES = (OSError, UnicodeDecodeError, ValidationError) + YAML_ERROR_TYPES
+CLI_ERROR_TYPES = (OSError, UnicodeDecodeError, ValidationError, YamlError)
 
 
 @dataclass(frozen=True)
@@ -68,12 +62,10 @@ def validate_artifact_text(text: str, *, expected_schema: str = "") -> BuildArti
 
 
 def parse_front_matter(text: str) -> tuple[str, dict[str, Any], str]:
-    if yaml is None:
-        raise ValidationError("PyYAML is required to parse build artifacts")
     match = FRONT_MATTER_RE.match(text)
     if not match:
         raise ValidationError("build artifact must start with YAML front matter")
-    data = yaml.safe_load(match.group("front")) or {}
+    data = parse_yaml_strict(match.group("front")) or {}
     if not isinstance(data, dict):
         raise ValidationError("build artifact front matter must be a mapping")
     schema_id = required_string(data, "schema")
@@ -100,11 +92,9 @@ def schema_roots() -> list[Path]:
 
 
 def load_schema(schema_id: str) -> dict[str, Any]:
-    if yaml is None:
-        raise ValidationError("PyYAML is required to parse build schemas")
     for root in schema_roots():
         for path in sorted(root.glob("*.yaml")):
-            raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            raw = parse_yaml_strict(path.read_text(encoding="utf-8")) or {}
             if isinstance(raw, dict) and raw.get("schema_id") == schema_id:
                 validate_schema_definition(raw)
                 return raw

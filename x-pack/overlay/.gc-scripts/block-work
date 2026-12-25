@@ -112,7 +112,7 @@ for kv in "${META_ARGS[@]}"; do
 done
 UPDATE_ARGS+=(--set-metadata "$BLOCKED_CLAIM_KEY=$(claim_token)")
 
-if ! gc_bd update "$BEAD_ID" --if-status in_progress --if-assignee "$STEP_ASSIGNEE" --append-notes "BLOCKED: $REASON" "${UPDATE_ARGS[@]}" >/dev/null; then
+if ! gc_bd update "$BEAD_ID" --if-status=in_progress --if-assignee="$STEP_ASSIGNEE" --append-notes "BLOCKED: $REASON" "${UPDATE_ARGS[@]}" >/dev/null; then
   echo "ERROR: step bead $BEAD_ID is no longer in_progress for this assignee; refusing to record blocker" >&2
   exit 1
 fi

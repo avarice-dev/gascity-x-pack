@@ -1,5 +1,6 @@
-# Base build artifact schema. Schema IDs are immutable once published;
-# breaking changes require a new version ID (for example gc.build.requirements.v2).
+# Base build artifact schema aligned with status-free Unified Plan v2.
+# Lean contract: no agile W6H / User Stories / Technical Stories / Example Mapping / OQ-* bloat.
+# Lifecycle status lives in bead metadata; frontmatter `status` remains validated for compatibility.
 # Base schemas must not require owner, stage-owner, persona, or role fields.
 schema_id: gc.build.requirements.v1
 artifact: requirements
@@ -29,12 +30,6 @@ coverage_statuses:
   - out_of_scope
   - superseded
 required_sections:
-  - Problem Statement
-  - W6H
-  - User Stories
-  - Technical Stories
-  - Behavior Requirements
-  - Example Mapping
-  - Acceptance Criteria
-  - Out Of Scope
-  - Open Questions
+  - Summary
+  - Requirements
+  - Scope Boundaries

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = [
-#   "pyyaml>=6.0",
-# ]
-# ///
 """Schema and boundary validators for the docs-sweep workflow.
 
 Supports three schemas:
@@ -25,7 +19,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
+_PARENT_DIR = str(Path(__file__).resolve().parent.parent)
+if _PARENT_DIR not in sys.path:
+    sys.path.insert(0, _PARENT_DIR)
+
+from gc_ops import YamlError, parse_yaml_strict
+
+PROTECTED_REQUIREMENTS_PATHS = frozenset({"REQUIREMENTS.md", "docs/REQUIREMENTS.md"})
 
 
 def parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
@@ -42,7 +42,10 @@ def parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
         raise ValueError(f"{path}: missing closing YAML frontmatter delimiter '---'")
     fm_raw = "\n".join(lines[1:end_idx])
     body = "\n".join(lines[end_idx + 1 :])
-    data = yaml.safe_load(fm_raw)
+    try:
+        data = parse_yaml_strict(fm_raw)
+    except YamlError as exc:
+        raise ValueError(f"{path}: invalid YAML frontmatter: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{path}: YAML frontmatter must be a mapping")
     return data, body
@@ -115,6 +118,10 @@ def validate_plan(path: Path, include_archive: bool, repo_root: Path | None) -> 
             if rel != raw_rel:
                 errors.append(f"{prefix} ({uid}): file path must be canonical (got {raw_rel!r}, expected {rel!r})")
                 continue
+            if rel in PROTECTED_REQUIREMENTS_PATHS:
+                errors.append(
+                    f"{prefix} ({uid}): {rel!r} is protected and cannot be edited by docs-sweep"
+                )
             if rel.startswith("plans/") or rel == "plans":
                 errors.append(f"{prefix} ({uid}): plans/ is excluded from docs-sweep: {raw_rel!r}")
             if not include_archive and (rel.startswith("docs/archive/") or rel == "docs/archive") and rel != "docs/archive/README.md":
@@ -293,6 +300,11 @@ def validate_edit(
     fm_files = fm.get("owned_files")
     if not isinstance(fm_files, list) or not (1 <= len(fm_files) <= 2):
         errors.append(f"summary owned_files must be a list of 1-2 files, got {fm_files!r}")
+    elif set(str(f).strip() for f in fm_files) != set(owned_files):
+        errors.append(
+            f"summary owned_files ({sorted(str(f).strip() for f in fm_files)}) "
+            f"does not match expected owned_files ({sorted(owned_files)})"
+        )
 
     checks = fm.get("checks")
     if not isinstance(checks, dict):

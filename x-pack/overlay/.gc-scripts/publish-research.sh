@@ -30,12 +30,37 @@ DEPTH="$(meta_get_opt "gc.research.depth" "$ROOT_META")"
 OUTPUT_MODE="$(meta_get_opt "gc.research.output_mode" "$ROOT_META")"
 [ -n "$OUTPUT_MODE" ] || OUTPUT_MODE="report"
 HAS_ORIGIN="$(meta_get_opt "gc.research.has_origin" "$ROOT_META")"
+PUBLISH_MODE="$(meta_get_opt "gc.research.publish_mode" "$ROOT_META")"
+[ -n "$PUBLISH_MODE" ] || PUBLISH_MODE="$(meta_get_opt "gc.var.publish_mode" "$ROOT_META")"
 PUSH="$(meta_get_opt "gc.research.push" "$ROOT_META")"
 [ -n "$PUSH" ] || PUSH="false"
+if [ -z "$PUBLISH_MODE" ]; then
+  if [ "$PUSH" = "true" ]; then
+    PUBLISH_MODE="push"
+  else
+    PUBLISH_MODE="ff_local"
+  fi
+fi
+case "$PUBLISH_MODE" in
+  branch|ff_local|push) ;;
+  *) block_and_exit "Invalid publish_mode '$PUBLISH_MODE' (expected branch|ff_local|push)" ;;
+esac
+if [ "$PUBLISH_MODE" = "push" ]; then
+  PUSH="true"
+else
+  PUSH="false"
+fi
 BASE_BRANCH="$(meta_get_opt "gc.research.base_branch" "$ROOT_META")"
 BASE_SHA="$(meta_get_opt "gc.research.base_sha" "$ROOT_META")"
 RECORDED_FINAL_SHA="$(meta_get_opt "gc.research.final_sha" "$ROOT_META")"
 APPROVED_SHA256="$(meta_get_opt "gc.research.approved_dossier_sha256" "$ROOT_META")"
+LAUNCHER_ROOT="$(meta_get_opt "gc.work_dir" "$ROOT_META")"
+[ -n "$LAUNCHER_ROOT" ] || LAUNCHER_ROOT="$(meta_get_opt "work_dir" "$ROOT_META")"
+if [ -z "$LAUNCHER_ROOT" ]; then
+  # shellcheck source=checks/lib-check-helpers.sh
+  source "$SCRIPT_DIR/checks/lib-check-helpers.sh"
+  LAUNCHER_ROOT="$(resolve_rig_root "$SCRIPT_DIR")"
+fi
 
 for req in ARTIFACT_ROOT OUTPUT_PATH SLUG DEPTH BASE_BRANCH BASE_SHA; do
   if [ -z "${!req}" ]; then
@@ -46,8 +71,8 @@ done
 DOSSIER="$ARTIFACT_ROOT/dossier.md"
 [ -f "$DOSSIER" ] || block_and_exit "Missing research dossier: $DOSSIER"
 
-# 1. Validate dossier schema.
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project --script "$VALIDATOR" \
+# 1. Validate dossier schema via python3 directly (zero uv).
+PYTHONDONTWRITEBYTECODE=1 python3 "$VALIDATOR" \
   --schema research.dossier.v1 \
   --artifact "$DOSSIER" \
   --depth "$DEPTH" \
@@ -66,21 +91,22 @@ if [ -n "$APPROVED_SHA256" ]; then
 fi
 
 # 3. Guard against unexpected tracked or untracked changes at destination in launcher checkout.
-DEST_STATUS="$(git status --porcelain --untracked-files=all -- "$OUTPUT_PATH")"
+DEST_STATUS="$(git -C "$LAUNCHER_ROOT" status --porcelain --untracked-files=all -- "$OUTPUT_PATH")"
 if [ -n "$DEST_STATUS" ]; then
   block_and_exit "Unexpected tracked or untracked changes at destination $OUTPUT_PATH: $DEST_STATUS"
 fi
 
-# 4. Create or reuse dedicated detached publish worktree and verify provenance.
-PUB_WT="$(pwd -P)/worktrees/research-publish-${ROOT_ID}"
+# 4. Create or reuse dedicated detached publish worktree anchored to LAUNCHER_ROOT (never $(pwd -P)).
+PUB_WT="${LAUNCHER_ROOT%/}/worktrees/research-publish-${ROOT_ID}"
 EXPECTED_SHA="${RECORDED_FINAL_SHA:-$BASE_SHA}"
 if [ ! -d "$PUB_WT" ]; then
-  if ! git worktree add --detach "$PUB_WT" "$EXPECTED_SHA"; then
+  mkdir -p "$(dirname "$PUB_WT")"
+  if ! git -C "$LAUNCHER_ROOT" worktree add --detach "$PUB_WT" "$EXPECTED_SHA"; then
     block_and_exit "Could not create the research publish worktree"
   fi
 fi
 
-LAUNCHER_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
+LAUNCHER_COMMON="$(git -C "$LAUNCHER_ROOT" rev-parse --path-format=absolute --git-common-dir)"
 PUB_COMMON="$(git -C "$PUB_WT" rev-parse --path-format=absolute --git-common-dir)"
 PUB_TOP="$(git -C "$PUB_WT" rev-parse --show-toplevel)"
 HEAD_SHA="$(git -C "$PUB_WT" rev-parse HEAD)"
@@ -107,7 +133,7 @@ verify_dossier_commit() {
 }
 
 # Validate canonical containment below $PUB_WT/docs/research with zero symlink components.
-if ! PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$PUB_WT" "$OUTPUT_PATH" <<'PY'
+if ! PYTHONDONTWRITEBYTECODE=1 python3 - "$PUB_WT" "$OUTPUT_PATH" <<'PY'
 import os
 import posixpath
 import sys
@@ -210,6 +236,7 @@ else
 fi
 
 # 7. Preserve commit on local retention branch (compare-and-swap, never branch -f) when not pushed.
+FF_LOCAL=false
 if [ "$PUSHED" = "false" ]; then
   RET_REF="refs/heads/research/${SLUG}-${ROOT_ID}"
   if git -C "$PUB_WT" show-ref --verify --quiet "$RET_REF"; then
@@ -224,19 +251,32 @@ if [ "$PUSHED" = "false" ]; then
   else
     git -C "$PUB_WT" update-ref "$RET_REF" "$FINAL_SHA" "0000000000000000000000000000000000000000"
   fi
+  # In ff_local mode, fast-forward local launcher branch when it is an ancestor of FINAL_SHA.
+  if [ "$PUBLISH_MODE" = "ff_local" ]; then
+    CUR_LOCAL_BRANCH="$(git -C "$LAUNCHER_ROOT" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+    if [ "$CUR_LOCAL_BRANCH" = "$BASE_BRANCH" ] && \
+       git -C "$LAUNCHER_ROOT" merge-base --is-ancestor HEAD "$FINAL_SHA" 2>/dev/null && \
+       [ -z "$(git -C "$LAUNCHER_ROOT" status --porcelain --untracked-files=all)" ]; then
+      if git -C "$LAUNCHER_ROOT" merge --ff-only "$FINAL_SHA"; then
+        FF_LOCAL=true
+      fi
+    fi
+  fi
 fi
 
 # 8. Remove clean publish worktree.
 if [ -n "$(git -C "$PUB_WT" status --porcelain --untracked-files=all)" ]; then
   block_and_exit "Publish worktree $PUB_WT became dirty before cleanup; preserving checkout"
 fi
-git worktree remove "$PUB_WT"
+git -C "$LAUNCHER_ROOT" worktree remove "$PUB_WT"
 
 # 9. Record final metadata and close step.
 "$WORKFLOW_META" set \
   "gc.research.committed=$COMMITTED" \
   "gc.research.pushed=$PUSHED" \
+  "gc.research.ff_local=$FF_LOCAL" \
+  "gc.research.publish_mode=$PUBLISH_MODE" \
   "gc.research.final_sha=$FINAL_SHA" \
   "gc.research.final_output_path=$OUTPUT_PATH"
 
-"$FINISH_WORK" --outcome pass "Published $OUTPUT_PATH at $FINAL_SHA (committed=$COMMITTED, pushed=$PUSHED)"
+"$FINISH_WORK" --outcome pass "Published $OUTPUT_PATH at $FINAL_SHA (mode=$PUBLISH_MODE, committed=$COMMITTED, pushed=$PUSHED, ff_local=$FF_LOCAL)"

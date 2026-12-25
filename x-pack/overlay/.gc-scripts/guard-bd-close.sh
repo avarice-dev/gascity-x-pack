@@ -24,12 +24,18 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || tr
 
 [ -n "$CMD" ] || allow_exit
 
+# Fast-path: exit immediately with zero python3 spawn unless command may invoke bd close.
+case "$CMD" in
+  *bd*close*|*gc*bd*close*) ;;
+  *) allow_exit ;;
+esac
+
 # Tokenize like a shell (quotes, newlines, operators, comments, heredocs) and
 # extract every `bd close` / `gc bd close` segment.
 # Output lines:
 #   MISSING_REASON
 #   TARGET|<rig-or-dash>|<bead-id>
-if ! PARSED=$(PYTHONDONTWRITEBYTECODE=1 uv run --no-project python - "$CMD" 2>/dev/null <<'PY'
+if ! PARSED=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$CMD" 2>/dev/null <<'PY'
 import re, sys
 
 cmd = sys.argv[1]
@@ -269,7 +275,7 @@ for seg in segments:
         print(f"TARGET|{rig or '-'}|{t}")
 PY
 ); then
-  deny_exit "BLOCKED: guard-bd-close parser failed while inspecting command. Verify uv/python availability and retry."
+  deny_exit "BLOCKED: guard-bd-close parser failed while inspecting command. Verify python3 availability and retry."
 fi
 
 [ -n "$PARSED" ] || allow_exit

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = [
-#   "pyyaml>=6.0",
-# ]
-# ///
 """Schema and consistency validators for the research workflow.
 
 Supports six YAML-frontmatter markdown schemas:
@@ -25,7 +19,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
+_PARENT_DIR = str(Path(__file__).resolve().parent.parent)
+if _PARENT_DIR not in sys.path:
+    sys.path.insert(0, _PARENT_DIR)
+
+from gc_ops import YamlError, parse_yaml_strict
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 CITATION_RE = re.compile(
@@ -33,6 +31,7 @@ CITATION_RE = re.compile(
     r"https?://\S+"
     r"|commit\s+[0-9a-fA-F]{7,40}\b"
     r"|(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?:-\d+)?)?\b"
+    r"|(?:^|[\s(`\"',;])\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?::\d+(?:-\d+)?)?(?=$|[\s)`\"',;])"
     r"|\b[A-Za-z0-9_.-]+\.(?:md|toml|yaml|yml|json|jsonl|py|sh|bash|go|rs|ts|tsx|js|jsx|c|h|cpp|hpp|sql|txt|cfg|ini|lock|xml|html|css|tf|hcl|proto|graphql)(?::\d+(?:-\d+)?)?\b"
     r"|\b(?:Makefile|Dockerfile|AGENTS\.md|README\.md)(?::\d+(?:-\d+)?)?\b"
     r")"
@@ -88,7 +87,10 @@ def parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
         raise ValueError(f"{path}: missing closing YAML frontmatter delimiter '---'")
     fm_raw = "\n".join(lines[1:end_idx])
     body = "\n".join(lines[end_idx + 1 :])
-    data = yaml.safe_load(fm_raw)
+    try:
+        data = parse_yaml_strict(fm_raw)
+    except YamlError as exc:
+        raise ValueError(f"{path}: invalid YAML frontmatter: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{path}: YAML frontmatter must be a mapping")
     return data, body

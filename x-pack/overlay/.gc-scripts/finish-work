@@ -157,16 +157,24 @@ fi
 ROLE_ID="${GC_TEMPLATE:-${GC_AGENT:-${GC_ALIAS:-}}}"
 REQUIRE_CLEAN_GIT=0
 case "$ROLE_ID" in
-  *ce-work*|*ce-pr-resolver*|*implementer*|*worker*|"")
+  *ce-work*|*implementer*|*worker*|"")
     REQUIRE_CLEAN_GIT=1
     ;;
 esac
 
 if [ "$ALLOW_DIRTY" -eq 0 ] && [ "$REQUIRE_CLEAN_GIT" -eq 1 ]; then
-  CHECK_DIR="$(pwd)"
-  STEP_WORK_DIR=$(printf '%s' "$STEP_ROW" | jq -r '.metadata.work_dir // empty')
+  STEP_WORK_DIR=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["gc.work_dir"] // .metadata.work_dir // empty')
   if [ -n "$STEP_WORK_DIR" ] && [ -d "$STEP_WORK_DIR" ]; then
     CHECK_DIR="$STEP_WORK_DIR"
+  elif [ -n "${GC_WORK_DIR:-}" ] && [ -d "${GC_WORK_DIR}" ]; then
+    CHECK_DIR="$GC_WORK_DIR"
+  elif [ -n "${GC_RIG_ROOT:-}" ] && [ -d "${GC_RIG_ROOT}" ]; then
+    CHECK_DIR="$GC_RIG_ROOT"
+  elif [ -n "${GC_DIR:-}" ] && [ -d "${GC_DIR}" ]; then
+    CHECK_DIR="$GC_DIR"
+  else
+    echo "ERROR: could not resolve worktree directory (gc.work_dir/work_dir/GC_WORK_DIR/GC_RIG_ROOT unset)" >&2
+    exit 1
   fi
   if ! git -C "$CHECK_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "ERROR: finish-work must be run inside a git worktree for commit-owning roles (or pass --allow-dirty)" >&2
@@ -180,6 +188,34 @@ if [ "$ALLOW_DIRTY" -eq 0 ] && [ "$REQUIRE_CLEAN_GIT" -eq 1 ]; then
     echo "ERROR: uncommitted changes remain in $CHECK_DIR -- commit your work before running finish-work" >&2
     git -C "$CHECK_DIR" status --short >&2
     exit 1
+  fi
+
+  # Pre-close repository hygiene & REQUIREMENTS.md immutability gate (owner override: GC_SKIP_HYGIENE=1).
+  if [ "${GC_SKIP_HYGIENE:-0}" != "1" ] && [ -f "$SCRIPT_DIR/gc_ops.py" ] && command -v python3 >/dev/null 2>&1; then
+    BASE_SHA=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["base_sha"] // .metadata["gc.build.base_sha"] // empty')
+    if [ -n "$BASE_SHA" ]; then
+      HYGIENE_OUT=""
+      HYGIENE_RC=0
+      HYGIENE_OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/gc_ops.py" gate --bundle work --diff "${BASE_SHA}..HEAD" --repo "$CHECK_DIR" 2>&1)" || HYGIENE_RC=$?
+      if [ "$HYGIENE_RC" -ne 0 ]; then
+        if [ "$HYGIENE_RC" -eq 75 ]; then
+          echo "ERROR: gc_ops.py gate infrastructure failure (exit 75); retry later" >&2
+          printf '%s\n' "$HYGIENE_OUT" | head -c 1500 >&2
+          exit 1
+        fi
+        case "$HYGIENE_OUT" in
+          *REQUIREMENTS.md*|*diff-guard*)
+            echo "ERROR: unapproved REQUIREMENTS.md mutation detected; refusing close. Close with: finish-work --outcome fail --meta gc.failure_class=hard \"<summary>\"" >&2
+            ;;
+          *)
+            echo "ERROR: work bundle hygiene gate failed before close (fix issues and re-run finish-work):" >&2
+            ;;
+        esac
+        printf '%s\n' "$HYGIENE_OUT" | head -c 1500 >&2
+        echo "" >&2
+        exit 1
+      fi
+    fi
   fi
 fi
 
@@ -196,16 +232,23 @@ if [ -n "$OUTCOME" ]; then
   UPDATE_ARGS+=(--set-metadata "gc.outcome=$OUTCOME")
 fi
 if [ "${#UPDATE_ARGS[@]}" -gt 0 ]; then
-  if ! gc_bd update "$BEAD_ID" --if-status in_progress --if-assignee "$STEP_ASSIGNEE" "${UPDATE_ARGS[@]}" >/dev/null; then
+  if ! gc_bd update "$BEAD_ID" --if-status=in_progress --if-assignee="$STEP_ASSIGNEE" "${UPDATE_ARGS[@]}" >/dev/null; then
     echo "ERROR: step bead $BEAD_ID is no longer in_progress for this assignee; refusing to modify" >&2
     exit 1
   fi
 fi
 
 # Re-verify ownership immediately before close to guard against reassignment races.
-LIVE_ROW=$(gc_bd show "$BEAD_ID" --json 2>/dev/null | jq -c 'if type == "array" then .[0] else . end' 2>/dev/null || true)
-LIVE_STATUS=$(printf '%s' "$LIVE_ROW" | jq -r '.status // ""' 2>/dev/null || true)
-LIVE_ASSIGNEE=$(printf '%s' "$LIVE_ROW" | jq -r '.assignee // ""' 2>/dev/null || true)
+LIVE_RAW="$(gc_bd show "$BEAD_ID" --json)" || {
+  echo "ERROR: could not re-read step bead $BEAD_ID before close; refusing to close" >&2
+  exit 1
+}
+LIVE_ROW="$(printf '%s\n' "$LIVE_RAW" | jq -c 'if type == "array" then .[0] else . end')" || {
+  echo "ERROR: could not parse step bead $BEAD_ID before close; refusing to close" >&2
+  exit 1
+}
+LIVE_STATUS="$(printf '%s' "$LIVE_ROW" | jq -r '.status // ""')"
+LIVE_ASSIGNEE="$(printf '%s' "$LIVE_ROW" | jq -r '.assignee // ""')"
 if [ "$LIVE_STATUS" != "in_progress" ] || [ "$LIVE_ASSIGNEE" != "$STEP_ASSIGNEE" ]; then
   echo "ERROR: step bead $BEAD_ID changed ownership/status before close (status=${LIVE_STATUS:-unknown}, assignee=${LIVE_ASSIGNEE:-none}); refusing to close" >&2
   exit 1

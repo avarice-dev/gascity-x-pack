@@ -17,7 +17,7 @@ CHECK_NAME="research-check"
 # shellcheck source=lib-check-helpers.sh
 source "$SCRIPT_DIR/lib-check-helpers.sh"
 
-require_check_env gc uv jq
+require_check_env gc python3 jq
 BEAD_ID="$GC_BEAD_ID"
 
 VALIDATOR="$SCRIPT_DIR/validate_research.py"

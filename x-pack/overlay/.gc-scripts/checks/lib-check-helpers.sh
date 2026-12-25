@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Shared helper library for Graph v2 workflow check scripts.
+# Shared helper library (v2) for Graph v2 workflow check scripts.
+# Pure POSIX/bash + jq + python3 (zero uv dependency; conditionPATH() strips uv).
 # Distinguishes infrastructure/runtime unavailability (exit 75, EX_TEMPFAIL)
 # from genuine artifact validation failures (exit 1), and retries transient
 # bead reads briefly in-script so blips do not consume ralph attempts.
 
 EX_TEMPFAIL=75
+DIGEST_MAX_BYTES=3500
 
 CHECK_NAME="${CHECK_NAME:-workflow-check}"
 
@@ -18,6 +20,19 @@ fail_artifact() {
   exit 1
 }
 
+# Stamp gc.failure_class=hard + gc.failure_reason on the active bead and exit 1
+# so Ralph loops stop immediately on unrecoverable deterministic failures.
+fail_hard() {
+  local reason="$*"
+  if [ -n "${GC_BEAD_ID:-}" ] && command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
+    "${GC_BIN:-gc}" bd update "$GC_BEAD_ID" \
+      --set-metadata "gc.failure_class=hard" \
+      --set-metadata "gc.failure_reason=${reason:0:500}" >/dev/null 2>&1 || true
+  fi
+  echo "${CHECK_NAME}: [hard] ${reason}" >&2
+  exit 1
+}
+
 require_check_env() {
   [ -n "${GC_BEAD_ID:-}" ] || fail_infra "GC_BEAD_ID is required"
   for _bin in "$@"; do
@@ -25,12 +40,117 @@ require_check_env() {
   done
 }
 
+# Resolve rig/repository root safely inside [steps.check] ConditionEnv where
+# GC_RIG_ROOT and GC_DIR may be unset. Order:
+#   GC_RIG_ROOT -> GC_BEADS_SCOPE_ROOT -> GC_STORE_PATH -> GC_DIR -> $SCRIPT_DIR/../../..
+# Never falls back to GC_WORK_DIR or $(pwd).
+resolve_rig_root() {
+  local script_dir="${1:-${SCRIPT_DIR:-}}" candidate=""
+  for candidate in \
+    "${GC_RIG_ROOT:-}" \
+    "${GC_BEADS_SCOPE_ROOT:-}" \
+    "${GC_STORE_PATH:-}" \
+    "${GC_DIR:-}"; do
+    if [ -n "$candidate" ] && [ -d "$candidate" ]; then
+      # If GC_STORE_PATH points inside .beads or .gc, step up to the repo/rig root.
+      case "$candidate" in
+        */.beads|*/.beads/*)
+          candidate="${candidate%%/.beads*}"
+          ;;
+        */.gc|*/.gc/*)
+          candidate="${candidate%%/.gc*}"
+          ;;
+      esac
+      if [ -n "$candidate" ] && [ -d "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    fi
+  done
+  if [ -n "$script_dir" ]; then
+    candidate="$(CDPATH='' cd -- "$script_dir/../../.." 2>/dev/null && pwd)" || candidate=""
+    if [ -n "$candidate" ] && { [ -d "$candidate/.gc" ] || [ -d "$candidate/.beads" ] || [ -d "$candidate/.git" ]; }; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  fi
+  fail_infra "could not resolve rig root from GC_RIG_ROOT/GC_BEADS_SCOPE_ROOT/GC_STORE_PATH/GC_DIR"
+}
+
+resolve_artifact_path() {
+  local p="$1" base="${2:-${REPO_ROOT:-}}"
+  case "$p" in
+    /*) printf '%s\n' "$p" ;;
+    *)
+      if [ -z "$base" ]; then
+        base="$(resolve_rig_root)"
+      fi
+      printf '%s\n' "${base%/}/$p"
+      ;;
+  esac
+}
+
+# Run a GC operational Python script directly via python3 (zero uv).
+run_py() {
+  local script="$1" rc=0
+  shift
+  command -v python3 >/dev/null 2>&1 || fail_infra "python3 is required on PATH"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$script" "$@" || rc=$?
+  return "$rc"
+}
+
+run_check_validator() {
+  local validator="$1" rc=0
+  shift
+  run_py "$validator" "$@" || rc=$?
+  case "$rc" in
+    0|1) return "$rc" ;;
+    "$EX_TEMPFAIL") fail_infra "validator $(basename "$validator") reported infra error (exit $rc)" ;;
+    *) fail_infra "validator $(basename "$validator") failed to run (exit $rc)" ;;
+  esac
+}
+
+# Write full output to $ARTIFACT_ROOT/checks/<name>-iter<N>.log and emit a
+# <= 3,500 byte digest to stderr (staying safely under v1.5.1 MaxOutputBytes=4096).
+emit_digest_and_fail() {
+  local name="$1" full_text="$2" exit_code="${3:-1}"
+  local attempt="${GC_ITERATION:-${ATTEMPT:-0}}"
+  local log_dir="${ARTIFACT_ROOT:-${TMPDIR:-/tmp}}/checks"
+  local log_file=""
+  mkdir -p "$log_dir" 2>/dev/null || log_dir="${TMPDIR:-/tmp}"
+  log_file="${log_dir}/${name}-iter${attempt}.log"
+  printf '%s\n' "$full_text" > "$log_file" 2>/dev/null || log_file=""
+
+  local byte_len header="" footer="" budget="$DIGEST_MAX_BYTES"
+  byte_len="$(printf '%s' "$full_text" | wc -c | tr -d ' ')"
+  header="${CHECK_NAME}: ${name} failed (exit ${exit_code})"
+  if [ -n "$log_file" ]; then
+    footer="[full output: ${log_file} (${byte_len} bytes)]"
+  fi
+  budget=$(( DIGEST_MAX_BYTES - ${#header} - ${#footer} - 16 ))
+  if [ "$budget" -lt 200 ]; then
+    budget=200
+  fi
+
+  printf '%s\n' "$header" >&2
+  if [ "$byte_len" -le "$budget" ]; then
+    printf '%s\n' "$full_text" >&2
+  else
+    printf '%s\n' "$full_text" | head -c "$budget" >&2
+    printf '\n... [truncated %s bytes]\n' "$(( byte_len - budget ))" >&2
+  fi
+  if [ -n "$footer" ]; then
+    printf '%s\n' "$footer" >&2
+  fi
+  exit "$exit_code"
+}
+
 fetch_bead_json() {
   local bead_id="$1"
   local err_file="$2"
   local out="" attempt
   for attempt in 1 2 3; do
-    if out="$(gc bd show "$bead_id" --json 2>"$err_file")" && [ -n "$out" ]; then
+    if out="$("${GC_BIN:-gc}" bd show "$bead_id" --json 2>"$err_file")" && [ -n "$out" ]; then
       printf '%s\n' "$out"
       return 0
     fi
@@ -57,12 +177,82 @@ metadata_value() {
   ' <<< "$json" || fail_infra "cannot extract bead metadata key $key"
 }
 
-run_check_validator() {
-  local validator="$1" rc=0
+# 4-leg federated molecule member reader using `gc ready` (never `gc bd list --metadata-field`).
+# Runs all 4 status legs concurrently and fails closed if any leg fails.
+gmol_ready() {
+  local root="$1" tmp st rc=0
+  [ -n "$root" ] || { echo "gmol_ready: root bead id is required" >&2; return 1; }
+  tmp="$(mktemp -d)" || return 1
+  for st in open in_progress blocked closed; do
+    { "${GC_BIN:-gc}" ready --metadata-field "gc.root_bead_id=$root" --status "$st" --limit 0 --json \
+        >"$tmp/$st.json" || printf '%s\n' "$st" >>"$tmp/failed"; } &
+  done
+  wait
+  if [ -s "$tmp/failed" ]; then
+    echo "gmol_ready: gc ready failed for status: $(tr '\n' ' ' <"$tmp/failed")" >&2
+    rc=1
+  fi
+  if [ "$rc" -eq 0 ]; then
+    jq -es 'if length == 4 and all(.[]; type == "array") then (add // [] | unique_by(.id)) else error("expected 4 arrays") end' "$tmp"/*.json || rc=1
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+# Safely skip one or more step beads without triggering worker scale-up or leaving
+# stray hold:mayor labels (doctor_hold_label_routed_to.go safe).
+# Optional caller env: BATCH_SKIP_META_ARGS (newline-separated key=value pairs).
+# Usage: batch_skip_beads "<reason>" <bead_id> [<bead_id>...]
+batch_skip_beads() {
+  local reason="$1"
   shift
-  PYTHONDONTWRITEBYTECODE=1 uv run --no-project --script "$validator" "$@" || rc=$?
-  case "$rc" in
-    0|1) return "$rc" ;;
-    *) fail_infra "validator $(basename "$validator") failed to run (exit $rc)" ;;
-  esac
+  [ "$#" -gt 0 ] || return 0
+  local gc_bin="${GC_BIN:-gc}"
+  local held_ids=()
+  local id kv
+
+  _batch_skip_release_holds() {
+    local hid attempt
+    for hid in "${held_ids[@]+"${held_ids[@]}"}"; do
+      for attempt in 1 2 3; do
+        if "$gc_bin" bd update "$hid" --remove-label "hold:mayor" >/dev/null 2>&1; then
+          break
+        fi
+        [ "$attempt" -eq 3 ] || sleep 1
+      done
+    done
+  }
+  trap '_batch_skip_release_holds' EXIT INT TERM
+
+  local extra_meta=()
+  if [ -n "${BATCH_SKIP_META_ARGS:-}" ]; then
+    while IFS= read -r kv; do
+      [ -n "$kv" ] && extra_meta+=(--set-metadata "$kv")
+    done <<< "$BATCH_SKIP_META_ARGS"
+  fi
+
+  local rc=0
+  for id in "$@"; do
+    [ -n "$id" ] || continue
+    if "$gc_bin" bd update "$id" \
+        --add-label "hold:mayor" \
+        --set-metadata "gc.outcome=pass" \
+        --set-metadata "gc.skip_reason=${reason:0:500}" \
+        "${extra_meta[@]+"${extra_meta[@]}"}" >/dev/null; then
+      held_ids+=("$id")
+    else
+      echo "${CHECK_NAME}: batch_skip_beads: failed to hold/stamp $id" >&2
+      rc=1
+      continue
+    fi
+    if ! "$gc_bin" bd close "$id" --force --reason "$reason" >/dev/null; then
+      echo "${CHECK_NAME}: batch_skip_beads: failed to close $id" >&2
+      rc=1
+    fi
+  done
+
+  _batch_skip_release_holds
+  held_ids=()
+  trap - EXIT INT TERM
+  return "$rc"
 }

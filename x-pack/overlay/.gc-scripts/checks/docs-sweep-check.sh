@@ -19,7 +19,7 @@ fail() {
 }
 
 BEAD_ID="${GC_BEAD_ID:-}"
-require_check_env gc uv jq
+require_check_env gc python3 jq
 
 VALIDATOR="$SCRIPT_DIR/validate_docs_sweep.py"
 [ -f "$VALIDATOR" ] || fail_infra "validator missing: $VALIDATOR"
@@ -38,14 +38,7 @@ if [ -n "$ROOT_ID" ] && [ "$ROOT_ID" != "$BEAD_ID" ]; then
   ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
 fi
 
-REPO_ROOT="${GC_RIG_ROOT:-${GC_BEADS_SCOPE_ROOT:-${GC_DIR:-$(pwd)}}}"
-
-resolve_artifact_path() {
-  case "$1" in
-    /*) printf '%s\n' "$1" ;;
-    *) printf '%s\n' "$REPO_ROOT/$1" ;;
-  esac
-}
+REPO_ROOT="$(resolve_rig_root "$SCRIPT_DIR")"
 
 case "$SCHEMA" in
   docs-sweep.plan.v1)
@@ -53,7 +46,7 @@ case "$SCHEMA" in
     [ -n "$PATH_KEY" ] || PATH_KEY="gc.docs_sweep.plan_path"
     ARTIFACT_PATH="$(metadata_value "$ROOT_JSON" "$PATH_KEY")"
     [ -n "$ARTIFACT_PATH" ] || fail "missing $PATH_KEY on workflow root ${ROOT_ID:-$BEAD_ID}"
-    ARTIFACT_PATH="$(resolve_artifact_path "$ARTIFACT_PATH")"
+    ARTIFACT_PATH="$(resolve_artifact_path "$ARTIFACT_PATH" "$REPO_ROOT")"
     INCLUDE_ARCHIVE="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.include_archive")"
     [ -n "$INCLUDE_ARCHIVE" ] || INCLUDE_ARCHIVE="false"
     run_check_validator "$VALIDATOR" \
@@ -61,6 +54,23 @@ case "$SCHEMA" in
       --artifact "$ARTIFACT_PATH" \
       --repo-root "$REPO_ROOT" \
       --include-archive "$INCLUDE_ARCHIVE"
+    # Block empty edit_units: [] when pre-scan.json reports unjustified errors.
+    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
+    PRESCAN_PATH=""
+    if [ -n "$ARTIFACT_ROOT" ]; then
+      PRESCAN_PATH="$(resolve_artifact_path "$ARTIFACT_ROOT/pre-scan.json" "$REPO_ROOT")"
+    elif [ -f "$(dirname "$ARTIFACT_PATH")/pre-scan.json" ]; then
+      PRESCAN_PATH="$(dirname "$ARTIFACT_PATH")/pre-scan.json"
+    fi
+    if [ -n "$PRESCAN_PATH" ] && [ -f "$PRESCAN_PATH" ]; then
+      EDIT_COUNT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.edit_count")"
+      UNJUSTIFIED_ERRORS="$(jq -r '.unjustified_error_count // ((.unjustified_errors // .errors // []) | if type == "array" then length elif type == "number" then . else 0 end) // .error_count // 0' "$PRESCAN_PATH" 2>/dev/null || echo 0)"
+      if { [ "$EDIT_COUNT" = "0" ] || [ -z "$EDIT_COUNT" ]; } && [ "${UNJUSTIFIED_ERRORS:-0}" -gt 0 ]; then
+        if grep -qE '^edit_units:[[:space:]]*\[\]' "$ARTIFACT_PATH" 2>/dev/null; then
+          fail "plan declares edit_units: [] while pre-scan.json ($PRESCAN_PATH) reports $UNJUSTIFIED_ERRORS unjustified error(s)"
+        fi
+      fi
+    fi
     ;;
 
   docs-sweep.edit.v1)
@@ -95,6 +105,7 @@ case "$SCHEMA" in
     [ -n "$OWNED_FILES" ] || fail "missing owned_files on source anchor $ANCHOR_ID"
     [ -n "$COMMIT_SHA" ] || fail "missing commit_sha on source anchor $ANCHOR_ID"
     [ -n "$SUMMARY_PATH" ] || fail "missing summary_path on source anchor $ANCHOR_ID"
+    SUMMARY_PATH="$(resolve_artifact_path "$SUMMARY_PATH" "$REPO_ROOT")"
     run_check_validator "$VALIDATOR" \
       --schema "$SCHEMA" \
       --artifact "$SUMMARY_PATH" \
@@ -109,7 +120,7 @@ case "$SCHEMA" in
     [ -n "$PATH_KEY" ] || fail "missing gc.docs_sweep.artifact_path_key on step $BEAD_ID"
     ARTIFACT_PATH="$(metadata_value "$ROOT_JSON" "$PATH_KEY")"
     [ -n "$ARTIFACT_PATH" ] || fail "missing $PATH_KEY on workflow root ${ROOT_ID:-$BEAD_ID}"
-    ARTIFACT_PATH="$(resolve_artifact_path "$ARTIFACT_PATH")"
+    ARTIFACT_PATH="$(resolve_artifact_path "$ARTIFACT_PATH" "$REPO_ROOT")"
     STAGE="$(metadata_value "$SHOW_JSON" "gc.docs_sweep.review_stage")"
     ROOT_VERDICT=""
     if [ "$STAGE" = "synthesize-review" ]; then
