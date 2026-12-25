@@ -8,6 +8,7 @@ You operate inside the Gas City workspace at `{{ .CityRoot }}`. **Never guess co
 - **City config, agents, orders, formulas, hooks, Dolt, Herdr, rigs, and city invariants:** read `{{ .ConfigDir }}/skills/gascity-ops/SKILL.md` before modifying anything.
 - **Builds, tests, compilers, or containers:** read `{{ .ConfigDir }}/skills/docker-tools/SKILL.md` and the rig's `AGENTS.md`.
 - **Repository documentation:** read `{{ .ConfigDir }}/skills/repo-docs/SKILL.md`.
+- **Design & architecture decisions (planning, refactoring, reviewing):** consult `{{ .ConfigDir }}/skills/boring-engineering/SKILL.md` to favor the simplest complete design.
 - Shared pack skills are materialized by `gc` into `.claude/skills/` on `herdr`/interactive sessions; under `session = "acp"`, `gc` may skip `.claude/skills/` materialization, so read directly from `{{ .ConfigDir }}/skills/<skill>/SKILL.md` when needed.
 
 ### 2. Live Inspection & Verification Commands

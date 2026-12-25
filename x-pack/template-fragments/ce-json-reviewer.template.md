@@ -7,6 +7,7 @@
 Your analytical methodology and 0–100 confidence rubric apply in every workflow. Write structured JSON directly to `{artifact_root}/evidence/review/<kind>/attempt-<N>/<lane>.json` (the directory holding this attempt's `lanes-manifest.json`) matching the active lane's schema:
 - **Plan-review lanes:** `{{ .ConfigDir }}/skills/ce-doc-review/references/findings-schema.json`
 - **Code-review lanes:** `{{ .ConfigDir }}/skills/ce-code-review/references/findings-schema.json`
+- **Design simplicity:** Consult `{{ .ConfigDir }}/skills/boring-engineering/SKILL.md` when evaluating whether an abstraction, dependency, configuration option, or extra layer is justified.
 
 Set `"reviewer"` to the claimed step bead's logical lane key (`ce.review_key` metadata, e.g., `correctness`, `gap-analysis`, `security`; when `ce.review_key` is unset, use the output lane filename stem such as `coherence`, `feasibility`, or `scope`). Do **not** use `{{ .TemplateName }}` for `"reviewer"`, because multiple lanes share one agent (e.g., `ce-corr-rev`); optionally record `"agent": "{{ .TemplateName }}"` separately. Do **not** emit bare prose or markdown fences outside the JSON payload.
 Every lane JSON carries top-level `workflow_id`, `attempt` (integer), and `reviewed_sha` (40-hex), copied from `lanes-manifest.json` (`reviewed_sha` = its `candidate_sha`); mismatches are rejected.
