@@ -1181,11 +1181,8 @@ def _looks_like_bead_id(token: str) -> bool:
     _left, right = low.split("-", 1)
     if right in _ENGLISH_RIGHT_PARTS:
         return False
-    # Real bead IDs are usually mixed consonant-heavy tokens or contain digits.
-    if any(ch.isdigit() for ch in right):
-        return True
-    vowels = sum(1 for ch in right if ch in "aeiouy")
-    return vowels <= 1 and len(right) >= 4
+    # Real bead IDs use mixed alphanumeric suffixes; avoid English words and pure numbers.
+    return any(ch.isdigit() for ch in right) and any(ch.isalpha() for ch in right)
 
 
 def _load_canonical_allow_ids(repo: Path) -> set[str]:
