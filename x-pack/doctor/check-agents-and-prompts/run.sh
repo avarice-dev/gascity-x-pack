@@ -44,6 +44,9 @@ claude_model_re = re.compile(r"^claude-[0-9a-zA-Z._-]+$")
 valid_efforts = {"low", "medium", "high"}
 hook_map = {
     "claude": "claude",
+    "codex": "codex",
+    "antigravity": "antigravity",
+    "gemini": "gemini",
 }
 
 local_agents_dir = pack_dir / "agents"
@@ -52,25 +55,33 @@ pack_agent_names = {
     if p.is_dir() and not p.name.startswith((".", "_"))
 } if local_agents_dir.is_dir() else set()
 
-# Build custom_claude_providers set from city.toml [providers.*] inheriting builtin:claude (F14).
-custom_claude_providers = {"claude"}
+# Resolve provider base family from city.toml [providers.*] inheritance chains.
 providers_cfg = cfg.get("Providers") or {}
-if isinstance(providers_cfg, dict):
-    for pname, pcfg in providers_cfg.items():
-        if not isinstance(pcfg, dict):
-            continue
-        cur = pname
-        seen = set()
-        while cur and cur not in seen:
-            seen.add(cur)
-            if cur == "claude":
-                custom_claude_providers.add(pname)
-                break
-            base = (providers_cfg.get(cur) or {}).get("Base") or ""
-            if base == "builtin:claude":
-                custom_claude_providers.add(pname)
-                break
-            cur = base.removeprefix("builtin:") if base.startswith("builtin:") else ""
+
+def resolve_provider_family(pname: str) -> str:
+    cur = pname
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if cur in hook_map:
+            return cur
+        pcfg = providers_cfg.get(cur) if isinstance(providers_cfg, dict) else None
+        base = (pcfg.get("Base") or "") if isinstance(pcfg, dict) else ""
+        if not base:
+            return cur
+        cur = base.removeprefix("builtin:")
+    return pname
+
+def is_native_claude(pname: str, family: str) -> bool:
+    if family != "claude":
+        return False
+    if pname == "claude":
+        return True
+    pcfg = providers_cfg.get(pname) if isinstance(providers_cfg, dict) else None
+    if not isinstance(pcfg, dict):
+        return True
+    env = pcfg.get("Env") or {}
+    return not pcfg.get("Command") and not (isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL"))
 
 workspace_provider = (cfg.get("Workspace") or {}).get("Provider") or ""
 checked_agents = 0
@@ -97,17 +108,15 @@ for a in agents:
     if not name_re.match(name):
         fails.append(f"agent {name!r} violates ^[a-z][a-z0-9_-]{{0,17}}$")
 
-    is_claude = prov in custom_claude_providers
-    expected_hook = hook_map.get("claude") if is_claude else hook_map.get(prov)
+    family = resolve_provider_family(prov) if prov else ""
+    expected_hook = hook_map.get(family)
     if expected_hook and hooks and expected_hook not in hooks:
         fails.append(f"agent {name!r} (provider={prov}) missing install_agent_hooks={expected_hook!r}")
 
-    if is_claude:
+    if prov and is_native_claude(prov, family):
         model = opt.get("model") or ""
         if model and not claude_model_re.match(model):
             fails.append(f"agent {name!r} ({prov}) model {model!r} is not a valid claude-* model")
-    elif prov:
-        fails.append(f"agent {name!r} uses unsupported provider {prov!r} (expected claude or custom claude provider)")
 
     effort = opt.get("effort") or ""
     if effort and effort not in valid_efforts:

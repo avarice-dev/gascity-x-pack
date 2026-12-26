@@ -5,7 +5,7 @@ This guide covers adopting `x-pack` in a Gas City: prerequisites, first-run setu
 ## Prerequisites
 
 - **Gas City** (`gc >= 1.5.1`) with formula compiler `>= 2.0.0`, initialized with `gc init` (includes built-in `core` and `bd` packs)
-- **Host tools:** `bash >= 4`, GNU `date` and `sha256sum`, `git`, `bd`, `dolt`, `jq`, `python3` (`>= 3.11`, pure stdlib for GC operational scripts)
+- **Host tools:** `bash >= 4`, GNU `date` and `sha256sum`, `git`, `bd`, `dolt`, `jq`, `python3` (`>= 3.11` with `PyYAML` for GC operational scripts)
 - **Rig/test Python tooling:** `uv` for target-repo Python projects and running `tests/run.py`
 - **Container runtime (optional):** rootless Docker with portable `DOCKER_HOST` (e.g. `unix://${XDG_RUNTIME_DIR}/docker.sock`) — never hardcode a UID socket path
 - **Provider:** configured in `city.toml` (for example `builtin:claude` with optional ACP adapter); all 28 `agents/*/agent.toml` roles are provider-, model-, and session-agnostic
@@ -16,7 +16,7 @@ This guide covers adopting `x-pack` in a Gas City: prerequisites, first-run setu
 
 Gas City `v1.5.1` `conditionPATH()` strips `uv` from `[steps.check]` subprocess environments. To prevent silent failures:
 
-- **Gas City operations (`python3` stdlib only, zero `uv`, zero `PyYAML`):** `overlay/.gc-scripts/gc_ops.py` (40 unique subcommands; 41 parsers including the `tier` alias), all `overlay/.gc-scripts/checks/*`, hooks (`guard-hook.sh`, `guard-bd-close.sh`), `orders/` scripts, `doctor/` checks, and `commands/*/run.sh` (except `validate` invoking repo linters/tests).
+- **Gas City operations (`python3` stdlib + `PyYAML`, zero `uv`):** `overlay/.gc-scripts/gc_ops.py`, all `overlay/.gc-scripts/checks/*`, hooks (`guard-hook.sh`, `guard-bd-close.sh`), `orders/` scripts, `doctor/` checks, and `commands/*/run.sh` (except `validate` invoking repo linters/tests).
 - **Target-repo Python work (`uv`-first):** project tests, linters, `gc_ops.py discover-gates` commands emitted for Python rigs, and running `tests/run.py`.
 
 ## First-run setup
@@ -196,7 +196,7 @@ skip = [
 
 ## Shell and Python linters
 
-Full `gc x validate` runs `shellcheck` and `ruff`. Declare both in your city's `pyproject.toml` (no `pyyaml` needed — runtime GC scripts are pure stdlib):
+Full `gc x validate` runs `shellcheck` and `ruff`. Declare both in your city's `pyproject.toml`:
 
 ```toml
 [project]
@@ -213,4 +213,4 @@ package = false
 uv add ruff shellcheck-py
 ```
 
-If `shellcheck-py` is unavailable on your platform, install `shellcheck` via your OS package manager (`apt install shellcheck`, `brew install shellcheck`) — `validate` falls back to `shellcheck` on `PATH`. The isolated test suite (`uv run --no-project --script tests/run.py -q`) stubs both linters in its wiring test and declares `pyyaml` and `jsonschema` inline (cached by `uv` on first run).
+If `shellcheck-py` is unavailable on your platform, install `shellcheck` via your OS package manager (`apt install shellcheck`, `brew install shellcheck`) — `validate` falls back to `shellcheck` on `PATH`. The isolated test suite (`uv run --no-project --script tests/run.py -q`) declares `pyyaml` inline via PEP 723 metadata (cached by `uv` on first run).

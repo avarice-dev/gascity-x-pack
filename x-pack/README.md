@@ -5,7 +5,7 @@
 - 28 agnostic agent roles (coordinator, rig-owner, operator, researchers, skill workers, and structured JSON reviewers)
 - 11 Compound Engineering build, bugfix, review, docs, and research formulas
 - 8 city-scoped operational orders, 8 CLI commands, and 10 doctor checks
-- Pure-stdlib `python3` operational CLI (`overlay/.gc-scripts/gc_ops.py`) and POSIX `sh` hook/check wrappers
+- `python3` operational CLI (`overlay/.gc-scripts/gc_ops.py`, stdlib + `PyYAML`) and POSIX `sh` hook/check wrappers
 - Claude Code hook overlay and 11 bundled skills
 
 All autonomous workflows operate **without mail, human approval gates, or PR workflows**. Escalation uses bead state and `gc session nudge` (Mayor / Rig Owner only). Publishing lands directly via `publish_mode = "branch" | "ff_local" | "push"` (default `"ff_local"`).
@@ -32,9 +32,9 @@ To adopt `x-pack` in a city, follow [IMPLEMENT.md](IMPLEMENT.md).
 
 ### Consolidated Tooling (`overlay/.gc-scripts/`)
 
-All Gas City operational scripts, formula `[steps.check]` gates, hooks, orders, and doctor checks run **`python3` directly (pure stdlib, zero `PyYAML`, zero `uv`)** because `gc v1.5.1` `conditionPATH()` strips `uv`. Target-repo Python work (project tests, linters, `discover-gates` output for Python rigs, and `tests/run.py`) stays **`uv`-first**.
+All Gas City operational scripts, formula `[steps.check]` gates, hooks, orders, and doctor checks run **`python3` directly (stdlib + `PyYAML`, zero `uv`)** because `gc v1.5.1` `conditionPATH()` strips `uv`. Target-repo Python work (project tests, linters, `discover-gates` output for Python rigs, and `tests/run.py`) stays **`uv`-first**.
 
-- **`gc_ops.py`** — 40 unique pure-stdlib subcommands (41 parsers including the `tier` alias) covering requirements (`resolve`, `validate`, `query`, `diff-guard`, `approve`, `apply-proposal`, `migrate`), hygiene (`provenance`, `doc-bloat`, `comments`, `stale-refs`, `commits`, `gate`, `audit`), language-agnostic verification (`discover-gates`, `run-gates`, `validate-verify-evidence`), anchor completion (`complete-anchor`), hooks (`hook-pre`, `hook-post`), review/docs tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `integrate-docs`, `validate-context`, `validate-verdict`, `findings-mechanics`, `validate-doc-claims`, `verify-anchors`), workflow utilities (`classify-tier`/`tier`, `repo-map`, `receipt`, `teardown`, `profile`, `repair`, `rollback`, `mint-convoy`, `resolve-context`, `evaluate-approval`, `publish`).
+- **`gc_ops.py`** — operational CLI (stdlib + `PyYAML`) covering requirements (`resolve`, `validate`, `query`, `diff-guard`, `approve`, `apply-proposal`, `migrate`), hygiene (`provenance`, `doc-bloat`, `comments`, `stale-refs`, `commits`, `gate`, `audit`), language-agnostic verification (`discover-gates`, `run-gates`, `validate-verify-evidence`), anchor completion (`complete-anchor`), hooks (`hook-pre`, `hook-post`), review/docs tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `integrate-docs`, `validate-context`, `validate-verdict`, `findings-mechanics`, `validate-doc-claims`, `verify-anchors`), workflow utilities (`classify-tier`/`tier`, `repo-map`, `receipt`, `teardown`, `profile`, `repair`, `rollback`, `mint-convoy`, `resolve-context`, `evaluate-approval`, `publish`).
 - **`finish-work`** — closes the session's own step bead; `gc.step.required_checks` (`clean_git`, `hygiene_gate`) selects the checks it runs first.
 - **`guard-hook.sh`** — POSIX `sh` `PreToolUse`/`PostToolUse` wrapper with a `<5ms` `case` fast-path (zero `python3` spawn on unrelated tool calls) invoking segment-aware `hook-pre`/`hook-post` (`REQUIREMENTS.md` Bash guard and commit-message parser).
 - **`guard-bd-close.sh`** — POSIX `sh` `PreToolUse` guard enforcing `--reason`, blocking container/cross-session closes and raw `bd close` without `gc.outcome` on formula step beads, and unwrapping shell wrappers (`sh -c`, `bash -c`, `eval`, `xargs`, `env -S`, `nice`, `sudo`, `$GC`).
