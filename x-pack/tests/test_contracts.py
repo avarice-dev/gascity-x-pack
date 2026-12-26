@@ -37,15 +37,40 @@ def _iter_pack_text_files() -> list[tuple[str, Path]]:
     return files
 
 
-def _gc_ops_subcommand_flags() -> dict[str, set[str]]:
+def _gc_ops_subcommand_spec() -> dict[str, tuple[set[str], dict[str, set[str]]]]:
     parser = gc_ops.build_parser()
     subparsers = next(
         a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
     ).choices
-    return {
-        name: {opt for action in sub._actions for opt in action.option_strings}
-        for name, sub in subparsers.items()
-    }
+    spec: dict[str, tuple[set[str], dict[str, set[str]]]] = {}
+    for name, sub in subparsers.items():
+        flags: set[str] = set()
+        choices: dict[str, set[str]] = {}
+        for action in sub._actions:
+            for opt in action.option_strings:
+                flags.add(opt)
+                if action.choices:
+                    choices[opt] = {str(c) for c in action.choices}
+        spec[name] = (flags, choices)
+    return spec
+
+
+def _join_continued_lines(text: str) -> list[tuple[int, str]]:
+    joined: list[tuple[int, str]] = []
+    buf: list[str] = []
+    start_no = 1
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not buf:
+            start_no = lineno
+        if line.rstrip().endswith("\\") and not line.lstrip().startswith("#"):
+            buf.append(line.rstrip()[:-1])
+        else:
+            buf.append(line)
+            joined.append((start_no, " ".join(part.strip() for part in buf)))
+            buf = []
+    if buf:
+        joined.append((start_no, " ".join(part.strip() for part in buf)))
+    return joined
 
 
 def _collect_check_scripts(node: Any) -> list[str]:
@@ -65,8 +90,19 @@ def _collect_check_scripts(node: Any) -> list[str]:
     return found
 
 
-def _validate_step_scope(steps: list[dict[str, Any]], label: str, errors: list[str]) -> None:
+def _validate_step_scope(
+    steps: list[dict[str, Any]],
+    label: str,
+    errors: list[str],
+    *,
+    formula_dir: Path,
+    formula_names: set[str],
+    agent_names: set[str],
+    meta_refs: dict[str, set[str]],
+) -> None:
     seen: set[str] = set()
+    needs_map: dict[str, list[str]] = {}
+    body_ids: set[str] = set()
     for step in steps:
         sid = step.get("id")
         if not isinstance(sid, str) or not sid.strip():
@@ -75,15 +111,93 @@ def _validate_step_scope(steps: list[dict[str, Any]], label: str, errors: list[s
         if sid in seen:
             errors.append(f"{label}: duplicate step id {sid!r}")
         seen.add(sid)
+        needs_map[sid] = list(step.get("needs") or [])
+        meta = step.get("metadata") if isinstance(step.get("metadata"), dict) else {}
+        if meta.get("gc.scope_role") == "body":
+            body_ids.add(sid)
+
+    # Cycle detection (3-color DFS).
+    color: dict[str, int] = {}
+
+    def _has_cycle(node: str) -> bool:
+        color[node] = 1
+        for dep in needs_map.get(node, ()):
+            if dep not in seen:
+                continue
+            if color.get(dep) == 1 or (color.get(dep, 0) == 0 and _has_cycle(dep)):
+                return True
+        color[node] = 2
+        return False
+
+    for sid in seen:
+        if color.get(sid, 0) == 0 and _has_cycle(sid):
+            errors.append(f"{label}: cycle detected in needs graph involving {sid!r}")
+            break
 
     for step in steps:
         sid = step.get("id", "<unknown>")
-        for dep in step.get("needs") or []:
+        needs = step.get("needs") or []
+        for dep in needs:
             if dep not in seen:
                 errors.append(f"{label}: step {sid!r} needs unknown step {dep!r}")
+
+        desc_file = step.get("description_file")
+        if isinstance(desc_file, str) and desc_file.strip():
+            if not (formula_dir / desc_file).is_file():
+                errors.append(f"{label}:{sid}: description_file not found: {desc_file}")
+
+        meta = step.get("metadata") if isinstance(step.get("metadata"), dict) else {}
+        drain = step.get("drain")
+        if isinstance(drain, dict):
+            df = drain.get("formula")
+            if not isinstance(df, str) or df not in formula_names:
+                errors.append(f"{label}:{sid}: drain.formula unknown: {df!r}")
+            else:
+                meta_refs["drain_formulas"].add(df)
+            if "gc.run_target" in meta:
+                errors.append(f"{label}:{sid}: drain step must not set gc.run_target")
+
+        target = meta.get("gc.run_target")
+        if isinstance(target, str) and target.strip():
+            stripped = re.sub(r"^\{\{?binding_prefix\}?\}", "", target.strip())
+            if "{" not in stripped and "}" not in stripped and stripped not in agent_names:
+                errors.append(f"{label}:{sid}: gc.run_target {target!r} has no agent {stripped!r}")
+
+        scope_ref = meta.get("gc.scope_ref")
+        if isinstance(scope_ref, str) and scope_ref.strip():
+            if scope_ref not in body_ids:
+                errors.append(f"{label}:{sid}: gc.scope_ref {scope_ref!r} has no matching body step")
+            if meta.get("gc.scope_role") == "teardown" and scope_ref not in needs:
+                errors.append(f"{label}:{sid}: teardown step must list {scope_ref!r} in needs")
+
+        for chk in [c.strip() for c in str(meta.get("gc.transition.pre_checks") or "").split(",") if c.strip()]:
+            if not (SCRIPTS_ROOT / "checks" / chk).is_file():
+                errors.append(f"{label}:{sid}: gc.transition.pre_checks script not found: {chk}")
+
+        for ref in [r.strip() for r in str(meta.get("gc.transition.skip_step_ref") or "").split(",") if r.strip()]:
+            if ref not in seen:
+                errors.append(f"{label}:{sid}: gc.transition.skip_step_ref references unknown step {ref!r}")
+
+        for key, bucket in (
+            ("gc.transition.action", "transition_actions"),
+            ("gc.transition.mode", "transition_modes"),
+            ("gc.review.kind", "review_kinds"),
+        ):
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                meta_refs[bucket].add(val.strip())
+
         children = step.get("children")
         if isinstance(children, list) and children:
-            _validate_step_scope(children, f"{label}:{sid}", errors)
+            _validate_step_scope(
+                children,
+                f"{label}:{sid}",
+                errors,
+                formula_dir=formula_dir,
+                formula_names=formula_names,
+                agent_names=agent_names,
+                meta_refs=meta_refs,
+            )
 
 
 def _is_shell_script(path: Path) -> bool:
@@ -119,20 +233,43 @@ def _edit_distance_is_one(a: str, b: str) -> bool:
 
 class TestPackContracts(unittest.TestCase):
     def test_formulas_dag_and_checks(self) -> None:
-        formula_files = sorted((PACK_ROOT / "formulas").glob("*.toml"))
+        formula_dir = PACK_ROOT / "formulas"
+        formula_files = sorted(formula_dir.glob("*.toml"))
         self.assertTrue(formula_files, "expected formula TOML files in x-pack/formulas/")
+        formula_names = {p.stem for p in formula_files}
+        agent_names = {p.parent.name for p in (PACK_ROOT / "agents").glob("*/agent.toml")}
+        meta_refs: dict[str, set[str]] = {
+            "transition_actions": set(),
+            "transition_modes": set(),
+            "review_kinds": set(),
+            "drain_formulas": set(),
+        }
         errors: list[str] = []
         for path in formula_files:
+            raw_text = path.read_text(encoding="utf-8")
             try:
-                data = tomllib.loads(path.read_text(encoding="utf-8"))
+                data = tomllib.loads(raw_text)
             except tomllib.TOMLDecodeError as exc:
                 errors.append(f"{path.name}: invalid TOML: {exc}")
                 continue
 
+            declared_vars = set((data.get("vars") or {}).keys()) | {"binding_prefix", "convoy_id", "issue", "bead_id"}
+            for var in sorted(set(re.findall(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}", raw_text))):
+                if var not in declared_vars:
+                    errors.append(f"{path.name}: undeclared template var {{{{{var}}}}}")
+
             for list_key in ("steps", "template"):
                 entries = data.get(list_key)
                 if isinstance(entries, list) and entries:
-                    _validate_step_scope(entries, f"{path.name}:{list_key}", errors)
+                    _validate_step_scope(
+                        entries,
+                        f"{path.name}:{list_key}",
+                        errors,
+                        formula_dir=formula_dir,
+                        formula_names=formula_names,
+                        agent_names=agent_names,
+                        meta_refs=meta_refs,
+                    )
 
             for raw_cmd in _collect_check_scripts(data):
                 script_rel = shlex.split(raw_cmd)[0]
@@ -141,6 +278,35 @@ class TestPackContracts(unittest.TestCase):
                     errors.append(f"{path.name}: check script not found: {script_rel}")
                 elif not os.access(script_path, os.X_OK):
                     errors.append(f"{path.name}: check script not executable: {script_rel}")
+
+        # Verify formula metadata values align with handlers and argparse choices.
+        subcmd_spec = _gc_ops_subcommand_spec()
+        transition_sh = (SCRIPTS_ROOT / "checks" / "transition.sh").read_text(encoding="utf-8")
+        review_sh = (SCRIPTS_ROOT / "checks" / "review-approved.sh").read_text(encoding="utf-8")
+        notify_sh = (PACK_ROOT / "assets" / "scripts" / "notify-mayor-on-workflow-close.sh").read_text(encoding="utf-8")
+
+        for action in sorted(meta_refs["transition_actions"]):
+            if not re.search(rf"\b{re.escape(action)}\)", transition_sh):
+                errors.append(f"transition.sh missing case handler for gc.transition.action={action!r}")
+
+        mint_modes = subcmd_spec["mint-convoy"][1].get("--mode", set())
+        anchor_modes = subcmd_spec["complete-anchor"][1].get("--mode", set())
+        for mode in sorted(meta_refs["transition_modes"]):
+            if not re.search(rf"\b{re.escape(mode)}\b", transition_sh):
+                errors.append(f"transition.sh missing handler for gc.transition.mode={mode!r}")
+            if mode not in mint_modes or mode not in anchor_modes:
+                errors.append(f"gc_ops.py mint-convoy/complete-anchor --mode missing {mode!r}")
+
+        eval_kinds = subcmd_spec["evaluate-approval"][1].get("--kind", set())
+        for kind in sorted(meta_refs["review_kinds"]):
+            if not re.search(rf"\b{re.escape(kind)}\b", review_sh):
+                errors.append(f"review-approved.sh missing handler for gc.review.kind={kind!r}")
+            if kind not in eval_kinds:
+                errors.append(f"gc_ops.py evaluate-approval --kind missing {kind!r}")
+
+        for df in sorted(meta_refs["drain_formulas"]):
+            if f'$fname != "{df}"' not in notify_sh:
+                errors.append(f"notify-mayor-on-workflow-close.sh missing drain child exclusion for {df!r}")
 
         self.assertEqual(errors, [], "\n".join(errors))
 
@@ -167,11 +333,11 @@ class TestPackContracts(unittest.TestCase):
                 py_compile.compile(str(py_file), cfile=str(Path(tmp) / f"{idx}.pyc"), doraise=True)
 
     def test_gc_ops_invocations_and_flags(self) -> None:
-        subcmd_flags = _gc_ops_subcommand_flags()
+        subcmd_spec = _gc_ops_subcommand_spec()
         # Match actual CLI invocations (python3 ... gc_ops.py <subcmd>, $GC_OPS <subcmd>, or `gc_ops.py <subcmd>`),
         # skipping shell comments and prose error messages like "gc_ops.py missing".
         invoke_re = re.compile(
-            r"""(?:(?:python3\s+\S*gc_ops\.py|(?:\$|\$\{)GC_OPS\}?|(?<![A-Za-z0-9_./-])gc_ops\.py)["']?)\s+([a-z][a-z0-9-]*)([^\n`"'|;&]*)"""
+            r"""(?:(?:python3\s+\S*gc_ops\.py|(?:\$|\$\{)GC_OPS\}?|(?<![A-Za-z0-9_./-])gc_ops\.py)["']?)\s+([a-z][a-z0-9-]*)([^\n`'|;&]*)"""
         )
         prose_words = {
             "missing", "not", "if", "and", "or", "is", "was", "are", "for", "to", "in",
@@ -183,7 +349,7 @@ class TestPackContracts(unittest.TestCase):
         for rel, path in _iter_pack_text_files():
             if rel == "overlay/.gc-scripts/gc_ops.py":
                 continue
-            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            for lineno, line in _join_continued_lines(path.read_text(encoding="utf-8", errors="ignore")):
                 stripped = line.lstrip()
                 if stripped.startswith("#"):
                     continue
@@ -197,23 +363,36 @@ class TestPackContracts(unittest.TestCase):
                     ):
                         continue
                     checked += 1
-                    if subcmd not in subcmd_flags:
+                    if subcmd not in subcmd_spec:
                         errors.append(f"{rel}:{lineno}: unknown gc_ops subcommand {subcmd!r}")
                         continue
-                    valid_flags = subcmd_flags[subcmd]
-                    for flag_m in re.finditer(r"(?:^|\s)(--[a-z][a-z0-9-]*)", rest):
-                        flag = flag_m.group(1)
+                    valid_flags, flag_choices = subcmd_spec[subcmd]
+                    scan_rest = re.sub(r"\$\([^)]*\)", "", rest)
+                    for flag_m in re.finditer(r"(?:^|\s)(--[a-z][a-z0-9-]*)(?:(?:=|\s+)([^\s\"'`|;&]+))?", scan_rest):
+                        flag, val = flag_m.group(1), flag_m.group(2)
                         if flag not in valid_flags:
                             errors.append(f"{rel}:{lineno}: unknown flag {flag!r} for `gc_ops.py {subcmd}`")
+                        elif (
+                            val
+                            and flag in flag_choices
+                            and not val.startswith(("$", "<", "{", "-"))
+                            and "|" not in val
+                            and val not in flag_choices[flag]
+                        ):
+                            errors.append(
+                                f"{rel}:{lineno}: invalid choice {val!r} for `gc_ops.py {subcmd} {flag}` "
+                                f"(expected one of {sorted(flag_choices[flag])})"
+                            )
 
         self.assertGreater(checked, 20, "expected to verify >20 gc_ops.py invocations")
         self.assertEqual(errors, [], "\n".join(errors))
 
     def test_metadata_keys_consistency(self) -> None:
         files = _iter_pack_text_files()
-        key_re = re.compile(r"\bgc\.(docs_sweep|simplify_sweep|build|research)\.[a-z0-9_]+")
+        engine_ns = {"var", "transition", "review", "step", "guard", "context", "verify", "worktree"}
+        key_re = re.compile(r"\bgc\.([a-z][a-z0-9_]+)\.([a-z0-9_]+)")
         read_re = re.compile(
-            r"""(?:metadata_value\s+\S+\s+|first_meta\s+\S+\s+[^\n]*|workflow-meta["']?\s+get\s+)["']?(gc\.(?:docs_sweep|simplify_sweep|build|research)\.[a-z0-9_]+)"""
+            r"""(?:metadata_value\s+\S+\s+|first_meta\s+\S+\s+[^\n]*|workflow-meta["']?\s+get\s+)["']?(gc\.([a-z][a-z0-9_]+)\.[a-z0-9_]+)"""
         )
 
         occurrences: dict[str, set[str]] = {}
@@ -221,10 +400,12 @@ class TestPackContracts(unittest.TestCase):
         for rel, path in files:
             text = path.read_text(encoding="utf-8", errors="ignore")
             for m in key_re.finditer(text):
-                occurrences.setdefault(m.group(0), set()).add(rel)
+                if m.group(1) not in engine_ns:
+                    occurrences.setdefault(m.group(0), set()).add(rel)
             if _is_shell_script(path):
                 for m in read_re.finditer(text):
-                    shell_reads.setdefault(m.group(1), set()).add(rel)
+                    if m.group(2) not in engine_ns:
+                        shell_reads.setdefault(m.group(1), set()).add(rel)
 
         errors: list[str] = []
         # Every metadata key read by a shell script must appear in at least one other file (producer/formula/prompt).

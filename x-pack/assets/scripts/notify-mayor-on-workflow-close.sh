@@ -97,13 +97,13 @@ if [ -n "$EVENTS" ]; then
                  | select(
                      ($kind == "workflow" and (
                          $outcome == "fail"
-                         or ($fname != "compound-work" and $fname != "compound-work-item" and $fname != "docs-sweep-edit")
+                         or ($fname != "compound-work" and $fname != "compound-work-item" and $fname != "docs-sweep-edit" and $fname != "simplify-sweep-item")
                      ))
                      or ($outcome == "fail" and (
                          $kind == "drain"
                          or $kind == "workflow-finalize"
                          or $kind == "scope-check"
-                         or ($step | test("^(drain|finalize|implement|implement-same-session|apply-edits|integrate-implementation)$"))
+                         or ($step | test("^(drain|finalize|implement|implement-same-session|apply-edits|integrate-implementation|integrate-items)$"))
                      ))
                    )
                  | $b.id // empty' \
