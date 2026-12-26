@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -915,3 +916,140 @@ class TestSimplifySweep(unittest.TestCase):
             ign_sha = commit_file("deps/pkg.js", "module.exports = 1;\n")
             with self.assertRaisesRegex(gc_ops.PublishError, r"\.gitignore"):
                 gc_ops._require_publish_hygiene(repo, repo, base_sha, ign_sha, art)
+
+    def test_mint_convoy_audit_guard_and_teardown_receipt_and_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            base_sha = _init_git_repo(repo, {"src/a.py": "x = 1\n"})
+            art = Path(tmp) / "artifacts"
+            art.mkdir()
+
+            # 1. mint-convoy rejects non-empty items when gc.var.mode == "audit".
+            plan = art / "plan.md"
+            plan.write_text(
+                "---\nschema: simplify-sweep.plan.v1\nitems:\n"
+                "  - id: SIMP-01\n    title: Clean a\n    files: [src/a.py]\n---\n\n"
+                "### SIMP-01\nSimplify src/a.py.\n",
+                encoding="utf-8",
+            )
+            audit_meta = {
+                "gc.var.mode": "audit",
+                "gc.var.max_items": "5",
+                "gc.simplify_sweep.base_sha": base_sha,
+            }
+            with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=audit_meta):
+                rc, _, err = _run_gc_ops(
+                    "mint-convoy", "--root", "r-aud", "--plan", str(plan),
+                    "--mode", "simplify-sweep", "--artifact-root", str(art), "--format", "json",
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("audit", err)
+
+            # 2. publish --kind simplify-sweep: no_changes=true, branch, and ff_local.
+            rev_dir = art / "evidence" / "review" / "simplify-sweep"
+            (rev_dir / "attempt-1").mkdir(parents=True, exist_ok=True)
+            _git(repo, "checkout", "-b", "simplify-sweep/r-pub")
+            (repo / "src/a.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "simplify a")
+            head_sha = _git(repo, "rev-parse", "HEAD")
+
+            approval_path = rev_dir / "latest-approval.json"
+            approval_path.write_text(json.dumps({
+                "schema": "gc.evidence.approval.v1",
+                "workflow_id": "r-pub",
+                "kind": "simplify-sweep",
+                "attempt": 1,
+                "verdict": "approved",
+                "approved_sha": base_sha,
+            }), encoding="utf-8")
+
+            pub_no_changes = gc_ops._Publication(
+                root_id="r-pub", kind="simplify-sweep", mode="branch",
+                meta={
+                    "gc.work_dir": str(repo),
+                    "gc.simplify_sweep.artifact_root": str(art),
+                    "gc.simplify_sweep.base_sha": base_sha,
+                    "gc.simplify_sweep.no_changes": "true",
+                },
+            )
+            updates = gc_ops._publish_reviewed(pub_no_changes)
+            self.assertIn("gc.simplify_sweep.publish_action=no_changes", updates)
+            self.assertIn(f"gc.simplify_sweep.published_sha={base_sha}", updates)
+
+            # Normal branch + ff_local publish using an isolated sweep worktree.
+            _git(repo, "checkout", "main")
+            wt = Path(tmp) / "wt-pub"
+            _git(repo, "worktree", "add", str(wt), "simplify-sweep/r-pub")
+            approval_path.write_text(json.dumps({
+                "schema": "gc.evidence.approval.v1",
+                "workflow_id": "r-pub",
+                "kind": "simplify-sweep",
+                "attempt": 1,
+                "verdict": "approved",
+                "approved_sha": head_sha,
+            }), encoding="utf-8")
+            base_pub_meta = {
+                "gc.work_dir": str(repo),
+                "gc.simplify_sweep.artifact_root": str(art),
+                "gc.simplify_sweep.base_sha": base_sha,
+                "gc.simplify_sweep.base_branch": "main",
+                "gc.simplify_sweep.branch": "simplify-sweep/r-pub",
+                "gc.simplify_sweep.worktree": str(wt),
+                "gc.simplify_sweep.final_sha": head_sha,
+                "gc.simplify_sweep.review_verdict": "pass",
+            }
+            branch_updates = gc_ops._publish_reviewed(
+                gc_ops._Publication(root_id="r-pub", kind="simplify-sweep", mode="branch", meta=base_pub_meta)
+            )
+            self.assertIn("gc.simplify_sweep.publish_action=branch_kept", branch_updates)
+            self.assertEqual(_git(repo, "rev-parse", "main"), base_sha)
+
+            ff_updates = gc_ops._publish_reviewed(
+                gc_ops._Publication(root_id="r-pub", kind="simplify-sweep", mode="ff_local", meta=base_pub_meta)
+            )
+            self.assertIn("gc.simplify_sweep.publish_action=ff_local", ff_updates)
+            self.assertEqual(_git(repo, "rev-parse", "main"), head_sha)
+
+            # 3. _teardown_receipt across normal ledger, no_changes approval, and count=0 short-circuit.
+            t_args = argparse.Namespace(root_id="r-pub", artifact_root=str(art), tier="standard")
+            # 3a. Normal ledger path
+            (rev_dir / "attempt-1" / "ledger.json").write_text(json.dumps({
+                "schema": "gc.review.ledger.v1",
+                "workflow_id": "r-pub",
+                "attempt": 1,
+                "verdict": "approve",
+                "blocking_open": 0,
+                "findings": [],
+            }), encoding="utf-8")
+            rc = gc_ops._teardown_receipt(t_args, {**base_pub_meta, "gc.simplify_sweep.publish_status": "published"}, repo)
+            self.assertEqual(rc, 0)
+            self.assertTrue((art / "receipt.json").is_file())
+
+            # 3b. no_changes approval path (no ledger.json, only latest-approval.json)
+            (rev_dir / "attempt-1" / "ledger.json").unlink()
+            rc = gc_ops._teardown_receipt(
+                t_args,
+                {
+                    "gc.simplify_sweep.base_sha": base_sha,
+                    "gc.simplify_sweep.final_sha": base_sha,
+                    "gc.simplify_sweep.no_changes": "true",
+                    "gc.simplify_sweep.publish_status": "noop",
+                },
+                repo,
+            )
+            self.assertEqual(rc, 0)
+
+            # 3c. count=0 short-circuit path (neither ledger.json nor latest-approval.json)
+            approval_path.unlink()
+            rc = gc_ops._teardown_receipt(
+                t_args,
+                {
+                    "gc.simplify_sweep.base_sha": base_sha,
+                    "gc.simplify_sweep.final_sha": base_sha,
+                    "gc.simplify_sweep.no_changes": "true",
+                },
+                repo,
+            )
+            self.assertEqual(rc, 0)

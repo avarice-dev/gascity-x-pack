@@ -3,12 +3,12 @@
 `x-pack` is a Gas City v2 **mono-pack** with provider-, model-, and session-agnostic agent roles: import it, and bind runtime settings (`provider`, `model`, `session = "acp"` or `"herdr"`, `sleep_after_idle`) in `city.toml` via `[[patches.agent]]`. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
 
 - 28 agnostic agent roles (coordinator, rig-owner, operator, researchers, skill workers, and structured JSON reviewers)
-- 11 Compound Engineering build, bugfix, review, docs, and research formulas
+- 13 Compound Engineering build, bugfix, review, docs, simplification, and research formulas
 - 8 city-scoped operational orders, 8 CLI commands, and 10 doctor checks
 - `python3` operational CLI (`overlay/.gc-scripts/gc_ops.py`, stdlib + `PyYAML`) and POSIX `sh` hook/check wrappers
-- Claude Code hook overlay and 11 bundled skills
+- Claude Code hook overlay and 13 bundled skills
 
-All autonomous workflows operate **without mail, human approval gates, or PR workflows**. Escalation uses bead state and `gc session nudge` (Mayor / Rig Owner only). Publishing lands directly via `publish_mode = "branch" | "ff_local" | "push"` (default `"ff_local"`).
+All autonomous workflows operate **without mail, human approval gates, or PR workflows**. Escalation uses bead state and `gc session nudge` (Mayor / Rig Owner only). Publishing lands directly via `publish_mode = "branch" | "ff_local" | "push"` (default `"ff_local"`, or `"branch"` for `simplify-sweep`).
 
 To adopt `x-pack` in a city, follow [IMPLEMENT.md](IMPLEMENT.md).
 
@@ -29,26 +29,28 @@ To adopt `x-pack` in a city, follow [IMPLEMENT.md](IMPLEMENT.md).
 | `docs-sweep-edit` | Single-target documentation edit with path-ownership checks and anchor-close piggyback |
 | `research` | Structured research dossier workflow (`depth = "light"` or `"deep"`), direct publish, and teardown |
 | `research-deep-review` | Adversarial review and revision loop for deep research dossiers |
+| `simplify-sweep` | Code simplification audit/sweep (`mode = "audit" | "sweep" | "diff"`), disjoint item drain, bounded review loop (`max_attempts = 3`), direct publish (`publish_mode = "branch"` default), and teardown |
+| `simplify-sweep-item` | Single-item isolated-worktree simplification (`simplified`, `unnecessary`, `deferred`) with anchor-close piggyback |
 
 ### Consolidated Tooling (`overlay/.gc-scripts/`)
 
 All Gas City operational scripts, formula `[steps.check]` gates, hooks, orders, and doctor checks run **`python3` directly (stdlib + `PyYAML`, zero `uv`)** because `gc v1.5.1` `conditionPATH()` strips `uv`. Target-repo Python work (project tests, linters, `discover-gates` output for Python rigs, and `tests/run.py`) stays **`uv`-first**.
 
-- **`gc_ops.py`** — operational CLI (stdlib + `PyYAML`) covering requirements (`resolve`, `validate`, `query`, `diff-guard`, `approve`, `apply-proposal`, `migrate`), hygiene (`provenance`, `doc-bloat`, `comments`, `stale-refs`, `commits`, `gate`, `audit`), language-agnostic verification (`discover-gates`, `run-gates`, `validate-verify-evidence`), anchor completion (`complete-anchor`), hooks (`hook-pre`, `hook-post`), review/docs tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `integrate-docs`, `validate-context`, `validate-verdict`, `findings-mechanics`, `validate-doc-claims`, `verify-anchors`), workflow utilities (`classify-tier`/`tier`, `repo-map`, `receipt`, `teardown`, `profile`, `repair`, `rollback`, `mint-convoy`, `resolve-context`, `evaluate-approval`, `publish`).
+- **`gc_ops.py`** — operational CLI (stdlib + `PyYAML`) covering requirements (`resolve`, `validate`, `query`, `diff-guard`, `approve`, `apply-proposal`, `migrate`), hygiene (`provenance`, `doc-bloat`, `comments`, `stale-refs`, `commits`, `gate`, `audit`), language-agnostic verification (`discover-gates`, `run-gates`, `validate-verify-evidence`), anchor completion (`complete-anchor`), hooks (`hook-pre`, `hook-post`), review/docs/sweep tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `integrate-docs`, `integrate-code`, `prepare-sweep`, `validate-context`, `validate-verdict`, `findings-mechanics`, `validate-doc-claims`, `verify-anchors`), workflow utilities (`classify-tier`/`tier`, `repo-map`, `receipt`, `teardown`, `profile`, `repair`, `rollback`, `mint-convoy`, `resolve-context`, `evaluate-approval`, `publish`).
 - **`finish-work`** — closes the session's own step bead; `gc.step.required_checks` (`clean_git`, `hygiene_gate`) selects the checks it runs first.
 - **`guard-hook.sh`** — POSIX `sh` `PreToolUse`/`PostToolUse` wrapper with a `<5ms` `case` fast-path (zero `python3` spawn on unrelated tool calls) invoking segment-aware `hook-pre`/`hook-post` (`REQUIREMENTS.md` Bash guard and commit-message parser).
 - **`guard-bd-close.sh`** — POSIX `sh` `PreToolUse` guard enforcing `--reason`, blocking container/cross-session closes and raw `bd close` without `gc.outcome` on formula step beads, and unwrapping shell wrappers (`sh -c`, `bash -c`, `eval`, `xargs`, `env -S`, `nice`, `sudo`, `$GC`).
 - **`checks/lib-check-helpers.sh`** — shared POSIX helpers (`resolve_rig_root()` with depth-aware `.gc-scripts/` handling and `GC_STORE_PATH` fallback, automatic rootless `DOCKER_HOST` fallback when unset, `run_py()`, 4-leg `gmol_ready()`, `batch_skip_beads()` stamping `gc.outcome` before close, stderr digest cap, `fail_hard()`).
-- **`checks/review-approved.sh`** — thin wrapper over `gc_ops.py evaluate-approval`, the single approval authority for kinds `design|implementation|docs-sweep|research|bugfix|report` (`gc.review.kind`; an implementation review with `review_mode=report` is evaluated as `report`). Approval needs the current attempt's closed owner step, bound by exact `gc.step_ref`; there is no root-metadata verdict fallback. Records go to `evidence/review/<kind>/attempt-<N>/approval.json` and `evidence/review/<kind>/latest-approval.json`.
+- **`checks/review-approved.sh`** — thin wrapper over `gc_ops.py evaluate-approval`, the single approval authority for kinds `design|implementation|docs-sweep|simplify-sweep|research|bugfix|report` (`gc.review.kind`; an implementation review with `review_mode=report` is evaluated as `report`). Approval needs the current attempt's closed owner step, bound by exact `gc.step_ref`; there is no root-metadata verdict fallback. Records go to `evidence/review/<kind>/attempt-<N>/approval.json` and `evidence/review/<kind>/latest-approval.json`.
 - **`checks/verify-project.sh`** — thin wrapper over `gc_ops.py run-gates --mode item|integration|repro-red|fix-green`. Gates are discovered by priority (`.gc-verify.toml` > docs > `Makefile`/`Justfile` > build manifests > linter/CI configs; `REQUIREMENTS.md` `verify` commands always additive; mutating formatters are refused). The gates run are the ones discovered in the candidate checkout; `no-gates-configured` is recorded when it has none. Results go to `evidence/checks/verify-<mode>-<step>-attempt-<N>.json`, failure streaks to `evidence/checks/streaks.json` (3 identical failures stamp `gc.failure_class=hard`). Any tracked, untracked, or `HEAD` mutation fails the run.
 - **`.gc-verify.toml`** — keys are `format`, `lint`, `typecheck`, `test`, `coverage`, at top level or under `[gates]`; every value is a list of command strings. Anything else is a hard error.
 - **`checks/worktree-commit-hygiene.sh`** — clean tree, `HEAD > base_sha`, `gc.work_dir == work_dir`, checkpoints, and `gc_ops.py gate --bundle work` via `resolve-context`.
 - **`checks/repo-guard-check.sh`** — thin `[steps.check]` wrapper over `resolve-context` and `gc_ops.py diff-guard` / `gate` (`EX_TEMPFAIL = 75`), also catching uncommitted working-tree `REQUIREMENTS.md` mutations under a bead.
-- **`checks/transition.sh`** — idempotent piggyback transition runner (`--action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown`, supporting `gc.transition.pre_checks`), with mode-specific `decomposition_path`/`plan_path` precedence, a zero-edit `docs-sweep` short-circuit that skips only the sweep's body steps, `close-anchor` (`gc.transition.mode = "build"|"docs-sweep"`) running a fixed set of mandatory pre-checks that step metadata can extend but not drop or reorder, then `gc_ops.py complete-anchor` (close first, then stamp `gc.outcome=pass`), and separate-drain child worktree cleanup in `teardown`.
+- **`checks/transition.sh`** — idempotent piggyback transition runner (`--action mint-convoy|close-anchor|integrate|setup-review|skip-on-verdict|teardown`, supporting `gc.transition.pre_checks`), with mode-specific `decomposition_path`/`plan_path` precedence, a zero-edit `docs-sweep`/`simplify-sweep` short-circuit that skips only the sweep's body steps, `close-anchor` (`gc.transition.mode = "build"|"docs-sweep"|"simplify-sweep"`) running pre-checks then `gc_ops.py complete-anchor` (close first, then stamp `gc.outcome=pass`), and separate-drain child worktree cleanup in `teardown`.
 - **`publish-research.sh`** — research publisher honoring `publish_mode = "branch" | "ff_local" | "push"`, recording `gc.research.publish_error` and preserving a recovery branch on failed `push` or `ff_local` rather than silently succeeding.
 
 Key operational behaviors:
-- **Workflow discovery & scope latch:** Coordinator prompts and skills use `gc formula catalog` so internal sub-formulas remain hidden. `compound-build`, `docs-sweep`, and `research` wrap pre-teardown work in a terminal `body` scope latch (`gc.kind = "scope"`, `gc.scope_role = "body"`) so finalization waits on publish/finalize and `teardown` runs only after settlement.
+- **Workflow discovery & scope latch:** Coordinator prompts and skills use `gc formula catalog` so internal sub-formulas remain hidden. `compound-build`, `docs-sweep`, `simplify-sweep`, and `research` wrap pre-teardown work in a terminal `body` scope latch (`gc.kind = "scope"`, `gc.scope_role = "body"`) so finalization waits on publish/finalize and `teardown` runs only after settlement.
 - **`compound-build` `tier = "tiny"` & DAG safety:** Uses a dedicated `implement-tiny` leaf step (`max_attempts = 2`), `prepare` `skip-on-verdict` short-circuiting, `tier != tiny` guards on `compound-plan-review`, and `needs = ["prepare", "decompose"]` on `prepare-shared-worktree` and `implement`.
 - **Split `ce-work` verification ownership:** On decomposed workflow items, workers run focused regression/behavior checks plus formatting on edited files while `transition.sh` owns full `verify-project.sh` verification on the committed SHA (`implement-tiny` and `integrate-implementation` defer full suites to `transition.sh --action integrate`, `max_attempts = 2`). Standalone and non-transitioned runs own full repo-discovered gates. Go's default `format` gate is `command -v gofmt >/dev/null 2>&1 && out="$(gofmt -l .)" && test -z "$out"`.
 - **Structured YAML pre-mint validation:** `gc_ops.py mint-convoy` validates `compound-build` `work_items` atomically before creating any convoy or child bead — requiring a non-empty list, non-empty repo-relative `files`, matching `metadata.plan_unit` (when plan unit IDs exist), a valid acyclic `depends_on` graph, and a minimum 40-char rendered body (omitting YAML `description` when `### <ID>` carries the full section).
@@ -105,7 +107,7 @@ Cooldown intervals are minimum eligibility windows between runs, not wall-clock 
 
 ### Skills (`skills/`)
 
-11 bundled skills: `ce-brainstorm`, `ce-plan`, `ce-doc-review`, `ce-work`, `ce-code-review`, `ce-compound`, `docker-tools`, `gascity-authoring`, `gascity-ops`, `mayor-ops`, `repo-docs`.
+13 bundled skills: `boring-engineering`, `ce-brainstorm`, `ce-plan`, `ce-doc-review`, `ce-work`, `ce-code-review`, `ce-compound`, `code-simplification`, `docker-tools`, `gascity-authoring`, `gascity-ops`, `mayor-ops`, `repo-docs`.
 
 ## Common Operations
 
@@ -132,8 +134,7 @@ gc x land <branch> --target main --merge --push
 |---|---|
 | `gc x validate --fast` | City config in a scratch copy; shell, Python, and overlay JSON syntax; six local doctor checks |
 | `gc x validate` | Scratch config and syntax checks, plus `shellcheck` (`-S warning`), `ruff` (`F,E9,B`), the isolated test suite, and live `gc doctor` |
-| `tests/run.py` | Isolated offline suite against mocks in `/tmp` — formula DAGs, metadata contracts, static portability/policy guards, `gc_ops.py` unit tests, check scripts, hooks, commands, and schemas |
-| `tests/contracts.toml` | Metadata contract registry verified against all pack files and compiled graphs |
+| `tests/run.py` | Fast offline suite (`test_contracts.py` + `test_logic.py`) — self-discovering formula DAG, metadata, CLI, and check-script contract checks plus pure-logic/temp-repo `gc_ops.py` unit tests |
 
 ```bash
 gc config show --validate

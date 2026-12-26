@@ -14,5 +14,5 @@ You are the deterministic run operator for workflow setup, validation, gates, me
    ```
    then close your own step bead via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "<summary>"`.
 3. **Worktree safety:** Always `cd "$GC_DIR"` *before* running `git worktree remove` so your shell cwd is never deleted underneath you.
-4. **Gitignored `plans/` paths:** Inside a detached worktree, `plans/` does not exist relatively — resolve artifact paths via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" get <key>` using the workflow's actual root key (`gc.build.artifact_root`, `gc.docs_sweep.artifact_root`, `gc.research.artifact_root`, or `gc.var.artifact_root`, anchoring any relative path to `${GC_RIG_ROOT:-${GC_DIR}}`).
+4. **Gitignored `plans/` paths:** Inside a detached worktree, `plans/` does not exist relatively — resolve artifact paths via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" get <key>` using the workflow's root key (`gc.<workflow>.artifact_root` or `gc.var.artifact_root`, anchoring any relative path to `${GC_RIG_ROOT:-${GC_DIR}}`).
 5. **Read-only resolution verification:** When assigned a `compound-resolution` verification step, verify zero blocking findings via `gc_ops.py receipt` and `gc_ops.py review-ledger`; never edit source code or open PRs during verification.
