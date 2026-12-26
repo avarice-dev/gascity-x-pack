@@ -4005,6 +4005,73 @@ def cmd_integrate_code(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _resolve_local_branch(repo: Path, ref: str) -> str:
+    """Return local branch name if ref names a local branch (or attached HEAD), else ''."""
+    if ref in ("HEAD", "@"):
+        sym = git_run(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+        return sym.stdout.strip() if sym.returncode == 0 else ""
+    if ref.startswith("refs/heads/"):
+        chk = git_run(repo, "show-ref", "--verify", "--quiet", ref)
+        return ref[len("refs/heads/"):] if chk.returncode == 0 else ""
+    chk = git_run(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{ref}")
+    return ref if chk.returncode == 0 else ""
+
+
+def cmd_prepare_sweep(args: argparse.Namespace) -> int:
+    """Validate simplify-sweep base_ref, mode, compare_ref, and publish_mode, and optionally write scope-diff."""
+    repo = Path(args.repo).resolve()
+    base_ref = (args.base_ref or "HEAD").strip()
+    mode = (args.mode or "sweep").strip()
+    compare_ref = (args.compare_ref or "").strip()
+    publish_mode = (args.publish_mode or "branch").strip()
+    scope_diff_out = (args.scope_diff_output or "").strip()
+
+    try:
+        if not is_git_repo(repo):
+            raise ValueError(f"not a git repository: {repo}")
+        if mode == "diff" and not compare_ref:
+            raise ValueError("mode=diff requires non-empty --compare-ref")
+
+        base_res = git_run(repo, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
+        if base_res.returncode != 0 or not base_res.stdout.strip():
+            raise ValueError(f"base_ref {base_ref!r} does not resolve to a commit")
+        base_sha = base_res.stdout.strip()
+
+        base_branch = _resolve_local_branch(repo, base_ref)
+        if publish_mode == "ff_local" and not base_branch:
+            raise ValueError(
+                f"publish_mode=ff_local requires base_ref {base_ref!r} to resolve to a local branch "
+                "(got detached HEAD or non-branch ref)"
+            )
+
+        compare_sha = ""
+        if compare_ref:
+            cmp_res = git_run(repo, "rev-parse", "--verify", "--quiet", f"{compare_ref}^{{commit}}")
+            if cmp_res.returncode != 0 or not cmp_res.stdout.strip():
+                raise ValueError(f"compare_ref {compare_ref!r} does not resolve to a commit")
+            compare_sha = cmp_res.stdout.strip()
+            if scope_diff_out:
+                diff_stat = git_run(repo, "diff", "--stat", f"{compare_sha}..{base_sha}", check=True).stdout
+                atomic_write_text(Path(scope_diff_out), diff_stat)
+    except ValueError as exc:
+        emit_stderr_digest("prepare-sweep", [str(exc)])
+        return EXIT_FAIL
+
+    print(
+        json.dumps(
+            {
+                "base_sha": base_sha,
+                "base_branch": base_branch,
+                "compare_sha": compare_sha,
+                "mode": mode,
+                "publish_mode": publish_mode,
+            },
+            sort_keys=True,
+        )
+    )
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # Unified execution context resolver (resolve-context)
 # ---------------------------------------------------------------------------
@@ -5187,7 +5254,7 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
         branch, worktree = pub.need("gc.bugfix.branch"), str(launcher)
         launcher = _launcher_repo_root(launcher) or launcher
         target_key = "gc.var.base_ref"
-    target = pub.need(target_key) if pub.mode == "ff_local" or pub.kind != "bugfix" else ""
+    target = pub.need(target_key) if pub.mode == "ff_local" or pub.kind == "build" else _meta_str(pub.meta, target_key)
 
     repo = Path(worktree)
     if not is_git_repo(repo):
@@ -5531,6 +5598,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_sub("integrate-code", cmd_integrate_code, "Cherry-pick simplified simplify-sweep commits onto sweep branch",
             ("--root", {"required": True}), ("--repo", {"default": ""}))
+
+    add_sub("prepare-sweep", cmd_prepare_sweep, "Validate simplify-sweep base_ref, mode, compare_ref, and publish_mode",
+            ("--repo", {"default": "."}), ("--base-ref", {"default": "HEAD"}),
+            ("--mode", {"choices": ("audit", "sweep", "diff"), "default": "sweep"}),
+            ("--compare-ref", {"default": ""}),
+            ("--publish-mode", {"choices": ("branch", "ff_local", "push"), "default": "branch"}),
+            ("--scope-diff-output", {"default": ""}))
 
     add_sub("resolve-context", cmd_resolve_context, "Formula-agnostic fail-closed execution context resolver",
             ("--bead-id", {"default": ""}), ("--repo", {"default": ""}), ("--base-sha", {"default": ""}),

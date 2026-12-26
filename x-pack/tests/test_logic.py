@@ -607,3 +607,102 @@ class TestSimplifySweep(unittest.TestCase):
             (rdir / "ledger.json").write_text(json.dumps({**ledger, "open_blocking": 1, "verdict": "changes_required"}), encoding="utf-8")
             _, reasons = gc_ops._reduce_simplify_sweep(gc_ops._Review("cs-1", "simplify-sweep", 1, art, root_meta, owner))
             self.assertTrue(any("open_blocking=1" in r for r in reasons))
+
+    def test_prepare_sweep_ref_branch_and_mode_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, art = root / "repo", root / "art"
+            repo.mkdir()
+            art.mkdir()
+            sha1 = _init_git_repo(repo, {"src/a.py": "x = 1\n"})
+            _git(repo, "checkout", "-b", "feat/target")
+            (repo / "src/a.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "second")
+            sha2 = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "checkout", "main")
+
+            # 1. base_ref pointing to a non-HEAD local branch resolves that branch (not launcher HEAD)
+            rc, out, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "feat/target",
+                "--mode", "sweep", "--publish-mode", "ff_local",
+            )
+            self.assertEqual(rc, 0, err)
+            res = json.loads(out)
+            self.assertEqual(res["base_sha"], sha2)
+            self.assertEqual(res["base_branch"], "feat/target")
+
+            # 2. Full refs/heads/<branch> also resolves to short local branch name
+            rc, out, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "refs/heads/feat/target",
+                "--mode", "sweep", "--publish-mode", "ff_local",
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["base_branch"], "feat/target")
+
+            # 3. mode=diff with empty compare_ref fails closed
+            rc, _, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "feat/target",
+                "--mode", "diff", "--compare-ref", "", "--publish-mode", "branch",
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("compare-ref", err)
+
+            # 4. mode=diff with valid compare_ref writes scope-diff.txt
+            scope_diff = art / "scope-diff.txt"
+            rc, out, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "feat/target",
+                "--mode", "diff", "--compare-ref", "main", "--publish-mode", "branch",
+                "--scope-diff-output", str(scope_diff),
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["compare_sha"], sha1)
+            self.assertTrue(scope_diff.is_file())
+            self.assertIn("src/a.py", scope_diff.read_text(encoding="utf-8"))
+
+            # 5. mode=diff with invalid compare_ref fails closed
+            rc, _, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "feat/target",
+                "--mode", "diff", "--compare-ref", "refs/does-not-exist", "--publish-mode", "branch",
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("compare_ref", err)
+
+            # 6. Non-branch base_ref (raw SHA) fails closed on publish_mode=ff_local, succeeds on branch
+            rc, _, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", sha2,
+                "--mode", "sweep", "--publish-mode", "ff_local",
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("ff_local", err)
+
+            rc, out, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", sha2,
+                "--mode", "sweep", "--publish-mode", "branch",
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["base_branch"], "")
+
+            # 7. Detached HEAD: ff_local fails closed, branch succeeds with empty base_branch,
+            #    and explicit branch base_ref still resolves that branch even while HEAD is detached.
+            _git(repo, "checkout", "--detach", sha1)
+            rc, _, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "HEAD",
+                "--mode", "sweep", "--publish-mode", "ff_local",
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("ff_local", err)
+
+            rc, out, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "HEAD",
+                "--mode", "sweep", "--publish-mode", "branch",
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["base_branch"], "")
+
+            rc, out, err = _run_gc_ops(
+                "prepare-sweep", "--repo", str(repo), "--base-ref", "feat/target",
+                "--mode", "sweep", "--publish-mode", "ff_local",
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["base_branch"], "feat/target")

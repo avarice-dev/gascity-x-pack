@@ -7,7 +7,10 @@ Synthesize all Compound Engineering code-review JSON lanes in `<code_review_iter
    ATTEMPT="$(python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er '.attempt')" &&
    ROOT_ID="$("$S/workflow-meta" root-id)" &&
    BIND=(--input-dir "$ITER_DIR" --manifest "$ITER_DIR/lanes-manifest.json" --workflow-id "$ROOT_ID" --attempt "$ATTEMPT" --reviewed-sha "$INT_SHA" --mode code)
-   PRIOR=(); [ "$ATTEMPT" -gt 1 ] && PRIOR=(--prior-ledger "$(dirname "$ITER_DIR")/attempt-$((ATTEMPT-1))/ledger.json")
+   PRIOR=()
+   if [ "$ATTEMPT" -gt 1 ]; then
+     PRIOR=(--prior-ledger "$(dirname "$ITER_DIR")/attempt-$((ATTEMPT-1))/ledger.json")
+   fi
    python3 "$S/gc_ops.py" findings-mechanics "${BIND[@]}" &&
    python3 "$S/gc_ops.py" review-ledger "${BIND[@]}" "${PRIOR[@]}" --max-attempts 4 --output "$ITER_DIR/ledger.json"
    ```

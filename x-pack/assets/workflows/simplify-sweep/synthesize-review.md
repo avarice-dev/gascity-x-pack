@@ -13,7 +13,10 @@ Synthesize `correctness`, `maintainability`, and `testing` review lane outputs u
 6. Run `findings-mechanics` and `review-ledger` for schema + cross-attempt tracking:
    ```bash
    BIND=(--input-dir "$REVIEW_DIR" --manifest "$REVIEW_DIR/lanes-manifest.json" --workflow-id "$ROOT_ID" --attempt "$ATTEMPT" --reviewed-sha "$REVIEWED_SHA" --mode code)
-   PRIOR=(); [ "$ATTEMPT" -gt 1 ] && PRIOR=(--prior-ledger "$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$((ATTEMPT-1))/ledger.json")
+   PRIOR=()
+   if [ "$ATTEMPT" -gt 1 ]; then
+     PRIOR=(--prior-ledger "$ARTIFACT_ROOT/evidence/review/simplify-sweep/attempt-$((ATTEMPT-1))/ledger.json")
+   fi
    python3 "$S/gc_ops.py" findings-mechanics "${BIND[@]}" &&
    python3 "$S/gc_ops.py" review-ledger "${BIND[@]}" "${PRIOR[@]}" --max-attempts 3 --output "$REVIEW_DIR/ledger.json"
    ```

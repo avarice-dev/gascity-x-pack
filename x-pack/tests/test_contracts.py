@@ -387,6 +387,43 @@ class TestPackContracts(unittest.TestCase):
         self.assertGreater(checked, 20, "expected to verify >20 gc_ops.py invocations")
         self.assertEqual(errors, [], "\n".join(errors))
 
+    def test_check_script_invocations_and_flags(self) -> None:
+        checks_dir = SCRIPTS_ROOT / "checks"
+        script_flags: dict[str, set[str]] = {}
+        for sh in sorted(checks_dir.glob("*.sh")):
+            text = sh.read_text(encoding="utf-8", errors="ignore")
+            flags = set(re.findall(r"^\s*(--[a-z][a-z0-9-]*)(?:=\*|\)|\s*\|)", text, re.MULTILINE))
+            if flags:
+                script_flags[sh.name] = flags
+        self.assertIn("verify-project.sh", script_flags)
+        self.assertIn("repo-guard-check.sh", script_flags)
+
+        names_pat = "|".join(re.escape(n) for n in sorted(script_flags))
+        invoke_re = re.compile(rf"""(?:/checks/|(?<![A-Za-z0-9_.-]))({names_pat})["']?([^\n`'|;&)]*)""")
+        errors: list[str] = []
+        checked = 0
+        for rel, path in _iter_pack_text_files():
+            if rel.startswith("overlay/.gc-scripts/checks/"):
+                continue
+            for lineno, line in _join_continued_lines(path.read_text(encoding="utf-8", errors="ignore")):
+                if line.lstrip().startswith("#"):
+                    continue
+                for m in invoke_re.finditer(line):
+                    script_name, rest = m.group(1), m.group(2)
+                    scan_rest = re.sub(r"\$\([^)]*\)", "", rest)
+                    # Stop before prose separators like " and " or " to "
+                    scan_rest = re.split(r"\s+(?:and|or|to|with|on|in|for)\s+", scan_rest, maxsplit=1)[0]
+                    found_flags = re.findall(r"(?:^|\s)(--[a-z][a-z0-9-]*)", scan_rest)
+                    if not found_flags:
+                        continue
+                    checked += 1
+                    valid = script_flags[script_name]
+                    for flag in found_flags:
+                        if flag not in valid:
+                            errors.append(f"{rel}:{lineno}: unknown flag {flag!r} for `{script_name}`")
+        self.assertGreater(checked, 0, "expected to verify check script invocations")
+        self.assertEqual(errors, [], "\n".join(errors))
+
     def test_metadata_keys_consistency(self) -> None:
         files = _iter_pack_text_files()
         engine_ns = {"var", "transition", "review", "step", "guard", "context", "verify", "worktree"}
