@@ -1,0 +1,75 @@
+---
+schema: requirements.v1
+enforce_mode: strict
+ratified_by: jane.doe
+ratified_at: "2026-01-15"
+project: bookmark-cli
+---
+
+# Project Requirements (`bookmark-cli`)
+
+> **Starter template:** Copy this file to `docs/REQUIREMENTS.md` in your target rig repository, replace the example project (`bookmark-cli`) with your own system invariants, non-goals, and components, and commit it to git.
+>
+> Validate and inspect with:
+> ```bash
+> python3 .gc-scripts/gc_ops.py validate --repo .
+> python3 .gc-scripts/gc_ops.py query --repo . --compact
+> ```
+>
+> **Validation rules enforced by `gc_ops.py`:**
+> - Canonical path is `docs/REQUIREMENTS.md` (must be git-tracked, with no symlinks).
+> - Frontmatter requires `schema: requirements.v1`, `enforce_mode: bootstrap | strict`, and a human `ratified_by` (no agent/bot names).
+> - Exactly **one** fenced `yaml` block under `## Canonical Contract`.
+> - Requirement IDs must be unique and match `SYS-*`, `NG-*`, or `<COMP>-*` (workflow prefixes such as `REQ-*`, `TASK-*`, `US-*`, `AC-*` are rejected).
+> - Component `paths` must be repo-relative POSIX globs (no leading `/` or `..`).
+> - Do not include ephemeral workflow or `gc.*` keys.
+
+## Canonical Contract
+
+```yaml
+components:
+  storage:
+    description: Local SQLite persistence and schema migrations for saved bookmarks.
+    paths:
+      - "internal/storage/**"
+      - "migrations/**"
+    verify:
+      test: "go test ./internal/storage/..."
+  cli:
+    description: Command-line parsing, search/tag subcommands, and terminal output formatting.
+    paths:
+      - "cmd/bookmark/**"
+      - "internal/cli/**"
+    verify:
+      lint: "golangci-lint run ./cmd/... ./internal/cli/..."
+      test: "go test ./cmd/... ./internal/cli/..."
+
+requirements:
+  - id: SYS-001
+    statement: All bookmark data must be stored locally in a single SQLite file with no mandatory network calls or cloud sync.
+    rationale: Offline-first design guarantees predictable latency and zero external account dependencies.
+
+  - id: SYS-002
+    statement: Every mutating CLI command must be idempotent or atomic so an interrupted process never corrupts the database file.
+    rationale: Users invoke the CLI from shell scripts and cron jobs where partial writes would lose bookmarks.
+
+  - id: NG-001
+    statement: Do not add a web server, browser extension backend, or multi-user authentication layer.
+    rationale: Keeps the binary self-contained and avoids long-running daemon surface area.
+
+  - id: STORAGE-001
+    component: storage
+    statement: Schema migrations must run forward-only inside a transaction and record the applied schema version before committing.
+
+  - id: CLI-001
+    component: cli
+    statement: Commands must support `--json` output on stdout with diagnostic messages written exclusively to stderr.
+
+  - id: CLI-002
+    component: cli
+    statement: Exit codes must be `0` on success, `2` on invalid usage/arguments, and `1` on runtime or storage errors.
+```
+
+## Change Process
+
+`docs/REQUIREMENTS.md` is the Rank-1 contract for `compound-build` and review workflows. Automated build and review lanes treat it as read-only; changes require explicit human ratification and a git commit on the repository's base branch.
