@@ -706,3 +706,212 @@ class TestSimplifySweep(unittest.TestCase):
             )
             self.assertEqual(rc, 0, err)
             self.assertEqual(json.loads(out)["base_branch"], "feat/target")
+
+    def test_validate_commit_range_and_integrate_code_invariants(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, art = root / "repo", root / "art"
+            repo.mkdir()
+            art.mkdir()
+            base_sha = _init_git_repo(repo, {"src/a.py": "x = 1\n", "src/b.py": "y = 2\n"})
+
+            # 1. Empty commit rejected
+            _git(repo, "checkout", "--detach", base_sha)
+            _git(repo, "commit", "--allow-empty", "-m", "empty commit")
+            empty_sha = _git(repo, "rev-parse", "HEAD")
+            errs = gc_ops._validate_commit_range(repo, base_sha, empty_sha, owned=["src/a.py"], label="SIMP-01")
+            self.assertTrue(any("no net file changes" in e for e in errs), errs)
+
+            # 2. Self-cancelling commits rejected
+            _git(repo, "checkout", "--detach", base_sha)
+            (repo / "src/a.py").write_text("x = 99\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "edit a")
+            (repo / "src/a.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "revert a")
+            cancel_sha = _git(repo, "rev-parse", "HEAD")
+            errs = gc_ops._validate_commit_range(repo, base_sha, cancel_sha, owned=["src/a.py"], label="SIMP-01")
+            self.assertTrue(any("no net file changes" in e for e in errs), errs)
+
+            # 3. Merge commit in base..head rejected
+            _git(repo, "checkout", "-b", "side", base_sha)
+            (repo / "src/a.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "side edit")
+            _git(repo, "checkout", "--detach", base_sha)
+            _git(repo, "merge", "--no-ff", "side", "-m", "merge side")
+            merge_sha = _git(repo, "rev-parse", "HEAD")
+            errs = gc_ops._validate_commit_range(repo, base_sha, merge_sha, owned=["src/a.py"], label="SIMP-01")
+            self.assertTrue(any("merge commit" in e for e in errs), errs)
+
+            # 4. Valid edit anchored on a DIFFERENT base commit (wrong base_sha != root_base)
+            _git(repo, "checkout", "main")
+            (repo / "src/b.py").write_text("y = 3\n", encoding="utf-8")
+            _git(repo, "add", "src/b.py")
+            _git(repo, "commit", "-m", "advance main")
+            other_base = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "checkout", "--detach", other_base)
+            (repo / "src/a.py").write_text("x = 4\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "edit on wrong base")
+            wrong_base_head = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "checkout", "main")
+
+            root_meta = {
+                "gc.work_dir": str(repo),
+                "gc.simplify_sweep.base_sha": base_sha,
+                "gc.simplify_sweep.artifact_root": str(art),
+                "gc.simplify_sweep.item_count": "1",
+                "gc.simplify_sweep.convoy_id": "conv-1",
+            }
+
+            def run_integrate(bead_meta: dict[str, str]) -> tuple[int, str, str]:
+                beads = [{"id": "b1", "status": "closed", "metadata": {"gc.outcome": "pass", "sweep_item": "SIMP-01", "owned_files": "src/a.py", **bead_meta}}]
+                def fake_bd(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+                    return subprocess.CompletedProcess(args, 0, json.dumps(beads) if args and args[0] == "list" else "", "")
+                with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta), mock.patch.object(gc_ops, "_gc_bd_run", side_effect=fake_bd):
+                    return _run_gc_ops("integrate-code", "--root", "cs-inv")
+
+            # Mismatched base_sha rejected for simplified item
+            rc, _, err = run_integrate({"disposition": "simplified", "base_sha": other_base, "commit_sha": wrong_base_head})
+            self.assertEqual(rc, 1)
+            self.assertIn("root base_sha", err)
+
+            # Mismatched base_sha rejected for unnecessary item
+            rc, _, err = run_integrate({"disposition": "unnecessary", "base_sha": other_base, "commit_sha": other_base})
+            self.assertEqual(rc, 1)
+            self.assertIn("root base_sha", err)
+
+            # Empty commit rejected in integrate-code
+            rc, _, err = run_integrate({"disposition": "simplified", "base_sha": base_sha, "commit_sha": empty_sha})
+            self.assertEqual(rc, 1)
+            self.assertIn("no net file changes", err)
+
+            # Merge commit rejected in integrate-code
+            rc, _, err = run_integrate({"disposition": "simplified", "base_sha": base_sha, "commit_sha": merge_sha})
+            self.assertEqual(rc, 1)
+            self.assertIn("merge commit", err)
+
+    def test_complete_anchor_simplify_sweep_dispositions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            base_sha = _init_git_repo(repo, {"src/a.py": "x = 1\n", "src/b.py": "y = 2\n"})
+
+            def run_complete(disp: str, cand: str, owned: str = "src/a.py") -> tuple[int, str, str, list[tuple[str, ...]]]:
+                anchor = {
+                    "id": "anc-1",
+                    "status": "open",
+                    "labels": [],
+                    "metadata": {
+                        "disposition": disp,
+                        "gc.work_dir": str(repo),
+                        "base_sha": base_sha,
+                        "owned_files": owned,
+                    },
+                }
+                bd_calls: list[tuple[str, ...]] = []
+                def fake_bd(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+                    bd_calls.append(args)
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                with mock.patch.object(gc_ops, "_fetch_anchor", return_value=anchor), mock.patch.object(gc_ops, "_gc_bd_run", side_effect=fake_bd):
+                    rc, out, err = _run_gc_ops(
+                        "complete-anchor",
+                        "--anchor-id", "anc-1",
+                        "--root-id", "root-1",
+                        "--step-id", "step-1",
+                        "--mode", "simplify-sweep",
+                        "--candidate-sha", cand,
+                    )
+                return rc, out, err, bd_calls
+
+            # 1. unnecessary and deferred at base_sha succeed
+            for disp in ("unnecessary", "deferred"):
+                rc, _, err, calls = run_complete(disp, base_sha)
+                self.assertEqual(rc, 0, err)
+                self.assertTrue(any(c[0] == "close" for c in calls))
+
+            # 2. simplified with valid owned edit succeeds
+            (repo / "src/a.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", "src/a.py")
+            _git(repo, "commit", "-m", "simplify a")
+            good_sha = _git(repo, "rev-parse", "HEAD")
+
+            rc, _, err, calls = run_complete("simplified", good_sha)
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(any(c[0] == "close" for c in calls))
+
+            # 3. unnecessary with HEAD != base_sha fails
+            rc, _, err, _ = run_complete("unnecessary", good_sha)
+            self.assertEqual(rc, 1)
+            self.assertIn("HEAD == base_sha", err)
+
+            # 4. dirty worktree fails
+            (repo / "src/a.py").write_text("x = 3\n", encoding="utf-8")
+            rc, _, err, _ = run_complete("simplified", good_sha)
+            self.assertEqual(rc, 1)
+            self.assertIn("dirty", err)
+            (repo / "src/a.py").write_text("x = 2\n", encoding="utf-8")
+
+            # 5. unowned file touched fails
+            _git(repo, "checkout", "--detach", base_sha)
+            (repo / "src/b.py").write_text("y = 9\n", encoding="utf-8")
+            _git(repo, "add", "src/b.py")
+            _git(repo, "commit", "-m", "touch unowned")
+            unowned_sha = _git(repo, "rev-parse", "HEAD")
+            rc, _, err, _ = run_complete("simplified", unowned_sha, owned="src/a.py")
+            self.assertEqual(rc, 1)
+            self.assertIn("unowned", err)
+
+            # 6. empty commit with simplified fails
+            _git(repo, "checkout", "--detach", base_sha)
+            _git(repo, "commit", "--allow-empty", "-m", "empty")
+            empty_sha = _git(repo, "rev-parse", "HEAD")
+            rc, _, err, _ = run_complete("simplified", empty_sha)
+            self.assertEqual(rc, 1)
+            self.assertIn("no net file changes", err)
+
+    def test_publish_hygiene_universal_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            base_sha = _init_git_repo(repo, {
+                ".gitignore": "deps/\n*.log\n",
+                "src/a.py": "x = 1\n",
+                "overlay/.gc-scripts/existing": "#!/bin/sh\necho ok\n",
+            })
+            art = repo / "plans" / "wf-1"
+
+            def commit_file(rel: str, content: str) -> str:
+                _git(repo, "checkout", "--detach", base_sha)
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+                _git(repo, "add", "-f", rel)
+                _git(repo, "commit", "-m", f"touch {rel}")
+                return _git(repo, "rev-parse", "HEAD")
+
+            # 1. Editing an already-tracked .gc-scripts file is allowed (e.g. x-pack itself).
+            tracked_gc = commit_file("overlay/.gc-scripts/existing", "#!/bin/sh\necho ok2\n")
+            gc_ops._require_publish_hygiene(repo, repo, base_sha, tracked_gc, art)
+
+            # 2. Newly added .gc-scripts file is rejected.
+            new_gc = commit_file(".gc-scripts/injected", "#!/bin/sh\n")
+            with self.assertRaisesRegex(gc_ops.PublishError, "newly added .gc-scripts"):
+                gc_ops._require_publish_hygiene(repo, repo, base_sha, new_gc, art)
+
+            # 3. .beads/ and .gc/ state directories are always rejected.
+            beads_sha = commit_file(".beads/state.json", "{}\n")
+            with self.assertRaisesRegex(gc_ops.PublishError, "Gas City state"):
+                gc_ops._require_publish_hygiene(repo, repo, base_sha, beads_sha, art)
+
+            # 4. Committing into workflow artifact_root is rejected.
+            art_sha = commit_file("plans/wf-1/plan.md", "# plan\n")
+            with self.assertRaisesRegex(gc_ops.PublishError, "workflow artifact_root"):
+                gc_ops._require_publish_hygiene(repo, repo, base_sha, art_sha, art)
+
+            # 5. Force-added .gitignore-matched file is rejected without hardcoded dep lists.
+            ign_sha = commit_file("deps/pkg.js", "module.exports = 1;\n")
+            with self.assertRaisesRegex(gc_ops.PublishError, r"\.gitignore"):
+                gc_ops._require_publish_hygiene(repo, repo, base_sha, ign_sha, art)

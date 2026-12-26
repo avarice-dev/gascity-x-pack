@@ -1976,8 +1976,8 @@ def _extract_git_commit_msg(cmd: str, repo: Path | None = None) -> str | None:
         if sub_idx >= len(words) or words[sub_idx] != "commit":
             continue
 
-        def read_file(fpath: str) -> None:
-            p = Path(fpath) if Path(fpath).is_absolute() else (git_cwd or Path.cwd()) / fpath
+        def read_file(fpath: str, cwd: Path | None = git_cwd) -> None:
+            p = Path(fpath) if Path(fpath).is_absolute() else (cwd or Path.cwd()) / fpath
             with contextlib.suppress(OSError):
                 if p.is_file():
                     msgs.append(p.read_text(encoding="utf-8", errors="replace"))
@@ -3800,6 +3800,41 @@ def _picked_commits(worktree: Path, base_sha: str, branch: str) -> set[str]:
     return picked
 
 
+def _validate_commit_range(
+    repo: Path,
+    base: str,
+    head: str,
+    *,
+    root_base: str | None = None,
+    owned: Sequence[str] | set[str] | frozenset[str] | None = None,
+    label: str = "",
+) -> list[str]:
+    """Validate generic cherry-pick integration invariants for a base..head commit range."""
+    prefix = f"{label}: " if label else ""
+    errors: list[str] = []
+    if root_base is not None and base != root_base:
+        errors.append(f"{prefix}base_sha {base} != root base_sha {root_base}")
+        return errors
+    if head == base or git_run(repo, "merge-base", "--is-ancestor", base, head).returncode != 0:
+        errors.append(f"{prefix}commit_sha {head} must advance cleanly above base_sha {base}")
+        return errors
+    merges = git_run(repo, "rev-list", "--merges", f"{base}..{head}", check=True).stdout.split()
+    if merges:
+        errors.append(f"{prefix}range {base}..{head} contains merge commit(s): {', '.join(merges)}")
+    changed = git_changed_files(repo, f"{base}..{head}")
+    if not changed:
+        errors.append(f"{prefix}range {base}..{head} has no net file changes (empty or self-cancelling commits)")
+    elif owned is not None:
+        owned_norm = {posixpath.normpath(f.strip()) for f in owned if f.strip()}
+        unowned = [p for p in changed if posixpath.normpath(p) not in owned_norm]
+        if unowned:
+            errors.append(f"{prefix}touched unowned file(s): {', '.join(unowned)}")
+    _, dg_findings = _check_requirements_approval(repo, f"{base}..{head}")
+    if dg_findings:
+        errors.append(f"{prefix}diff-guard failed: {'; '.join(f['message'] for f in dg_findings)}")
+    return errors
+
+
 def cmd_integrate_docs(args: argparse.Namespace) -> int:
     root_id = args.root.strip()
     meta = _fetch_root_metadata(root_id, dry_run=False)
@@ -3817,15 +3852,20 @@ def cmd_integrate_docs(args: argparse.Namespace) -> int:
     scope = _meta_str(meta, "gc.docs_sweep.scope") or "all"
     include_archive = _meta_str(meta, "gc.docs_sweep.include_archive").lower() == "true"
     try:
+        root_base = _resolve_commit_oid(repo, base_sha, "gc.docs_sweep.base_sha")
         units = _closed_edit_units(_meta_str(meta, "gc.docs_sweep.edit_convoy_id"), int(count))
         # Check every unit before the sweep branch changes.
         errors: list[str] = []
         sources: list[str] = []
         for unit in units:
-            base, head = unit["base_sha"], unit["commit_sha"]
+            base = _resolve_commit_oid(repo, unit["base_sha"], "base_sha")
+            head = _resolve_commit_oid(repo, unit["commit_sha"], "commit_sha")
             owned = [f.strip() for f in unit["owned_files"].split(",") if f.strip()]
-            if git_run(repo, "merge-base", "--is-ancestor", base, head).returncode != 0:
-                errors.append(f"{unit['edit_unit']}: base_sha {base} is not an ancestor of commit_sha {head}")
+            range_errors = _validate_commit_range(
+                repo, base, head, root_base=root_base, owned=owned, label=unit["edit_unit"]
+            )
+            if range_errors:
+                errors.extend(range_errors)
                 continue
             found = validator.commit_range_errors(repo, base, head, owned, scope, include_archive)
             errors.extend(f"{unit['edit_unit']}: {err}" for err in found)
@@ -3925,28 +3965,28 @@ def cmd_integrate_code(args: argparse.Namespace) -> int:
         return EXIT_FAIL
     repo = Path(repo_raw)
     try:
+        root_base = _resolve_commit_oid(repo, base_sha, "gc.simplify_sweep.base_sha")
         units = _closed_simplify_sweep_items(_meta_str(meta, "gc.simplify_sweep.convoy_id"), int(count))
         errors: list[str] = []
         sources: list[str] = []
         simplified_count = 0
         for u in units:
-            base, head = _resolve_commit_oid(repo, u["base_sha"], "base_sha"), _resolve_commit_oid(repo, u["commit_sha"], "commit_sha")
+            base = _resolve_commit_oid(repo, u["base_sha"], "base_sha")
+            head = _resolve_commit_oid(repo, u["commit_sha"], "commit_sha")
             if u["disposition"] in ("unnecessary", "deferred"):
-                if head != base:
+                if base != root_base:
+                    errors.append(f"{u['sweep_item']}: base_sha {base} != root base_sha {root_base}")
+                elif head != base:
                     errors.append(f"{u['sweep_item']}: {u['disposition']} item has commit_sha {head} != base_sha {base}")
                 continue
             simplified_count += 1
-            if head == base or git_run(repo, "merge-base", "--is-ancestor", base, head).returncode != 0:
-                errors.append(f"{u['sweep_item']}: simplified item must advance cleanly from base_sha {base} to {head}")
+            owned = [f.strip() for f in u["owned_files"].split(",") if f.strip()]
+            range_errors = _validate_commit_range(
+                repo, base, head, root_base=root_base, owned=owned, label=u["sweep_item"]
+            )
+            if range_errors:
+                errors.extend(range_errors)
                 continue
-            owned = {posixpath.normpath(f.strip()) for f in u["owned_files"].split(",") if f.strip()}
-            changed = git_changed_files(repo, f"{base}..{head}")
-            unowned = [p for p in changed if posixpath.normpath(p) not in owned]
-            if unowned:
-                errors.append(f"{u['sweep_item']}: touched unowned file(s): {', '.join(unowned)}")
-            _, dg_findings = _check_requirements_approval(repo, f"{base}..{head}")
-            if dg_findings:
-                errors.append(f"{u['sweep_item']}: diff-guard failed: {'; '.join(f['message'] for f in dg_findings)}")
             sources += git_run(repo, "rev-list", "--reverse", f"{base}..{head}", check=True).stdout.split()
         if errors:
             emit_stderr_digest("integrate-code", errors)
@@ -4617,16 +4657,10 @@ def _complete_anchor(args: argparse.Namespace) -> int:
             if cand != base:
                 raise ValueError(f"anchor {anchor_id} disposition={disp} must keep HEAD == base_sha ({cand} != {base})")
         else:
-            if cand == base or git_run(wt, "merge-base", "--is-ancestor", base, cand).returncode != 0:
-                raise ValueError(f"anchor {anchor_id} disposition=simplified must advance cleanly above base_sha {base}")
-            owned = {posixpath.normpath(f.strip()) for f in _meta_str(meta, "owned_files").split(",") if f.strip()}
-            changed = git_changed_files(wt, f"{base}..{cand}")
-            unowned = [p for p in changed if posixpath.normpath(p) not in owned]
-            if unowned:
-                raise ValueError(f"anchor {anchor_id} touched unowned file(s): {', '.join(unowned)}")
-            _, dg_findings = _check_requirements_approval(wt, f"{base}..{cand}")
-            if dg_findings:
-                raise ValueError(f"anchor {anchor_id} diff-guard failed: {'; '.join(f['message'] for f in dg_findings)}")
+            owned = [f.strip() for f in _meta_str(meta, "owned_files").split(",") if f.strip()]
+            range_errors = _validate_commit_range(wt, base, cand, owned=owned, label=f"anchor {anchor_id}")
+            if range_errors:
+                raise ValueError("; ".join(range_errors))
     elif args.evidence:
         evidence = str(Path(args.evidence).resolve())
 
@@ -5215,6 +5249,38 @@ def _push(repo: Path, sha: str, branch: str, *, expected_old: str | None = None)
     )
 
 
+def _require_publish_hygiene(repo: Path, launcher: Path, base: str, sha: str, artifact_root: Path) -> None:
+    """Reject Gas City state/artifacts and force-added gitignored files in any published range."""
+    changed = [p for p in _git_must(repo, "diff", "--name-only", "--no-renames", f"{base}..{sha}").splitlines() if p]
+    added = [p for p in _git_must(repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", f"{base}..{sha}").splitlines() if p]
+    art_prefix = ""
+    art_res = artifact_root.resolve()
+    for root in (repo.resolve(), launcher.resolve()):
+        if art_res.is_relative_to(root) and art_res != root:
+            art_prefix = art_res.relative_to(root).as_posix().rstrip("/") + "/"
+            break
+    bad: list[str] = []
+    for rel in changed:
+        norm = posixpath.normpath(rel)
+        parts = Path(norm).parts
+        if any(p in (".beads", ".gc") for p in parts):
+            bad.append(f"{norm}: Gas City state directory")
+        elif art_prefix and (norm + "/").startswith(art_prefix):
+            bad.append(f"{norm}: workflow artifact_root")
+    for rel in added:
+        norm = posixpath.normpath(rel)
+        if ".gc-scripts" in Path(norm).parts:
+            bad.append(f"{norm}: newly added .gc-scripts overlay")
+    if added:
+        chk = git_run(repo, "check-ignore", "--no-index", "--", *added)
+        if chk.returncode == 0 and chk.stdout.strip():
+            for ign in chk.stdout.splitlines():
+                if ign.strip():
+                    bad.append(f"{ign.strip()}: matches .gitignore")
+    if bad:
+        raise PublishError("publish hygiene violation: " + "; ".join(bad[:5]))
+
+
 def _publish_reviewed(pub: _Publication) -> list[str]:
     """build, docs-sweep, simplify-sweep, bugfix: the commit already exists in a workflow worktree on its own branch."""
     launcher = pub.launcher()
@@ -5271,6 +5337,7 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
         raise PublishError(f"branch 'refs/heads/{branch}' does not exist at {sha}")
     base = _commit(repo, pub.need(f"gc.{ns}.base_sha"), "base_sha")
     _require_diff_guard(repo, base, sha)
+    _require_publish_hygiene(repo, launcher, base, sha, pub.artifact_root(launcher))
     if pub.kind == "docs-sweep":
         validator = _load_check_module("validate_docs_sweep")
         scope = _meta_str(pub.meta, "gc.docs_sweep.scope") or "all"
