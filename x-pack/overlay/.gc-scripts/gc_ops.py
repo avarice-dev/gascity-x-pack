@@ -1184,7 +1184,7 @@ def _looks_like_bead_id(token: str) -> bool:
     # Real bead IDs are usually mixed consonant-heavy tokens or contain digits.
     if any(ch.isdigit() for ch in right):
         return True
-    vowels = sum(1 for ch in right if ch in "aeiou")
+    vowels = sum(1 for ch in right if ch in "aeiouy")
     return vowels <= 1 and len(right) >= 4
 
 
