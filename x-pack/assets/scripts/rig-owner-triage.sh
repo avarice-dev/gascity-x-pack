@@ -33,15 +33,17 @@ nudged=0
 failed=0
 while IFS= read -r sid; do
     [ -n "$sid" ] || continue
-    nudge_cmd=("$GC_BIN" --city "$CITY_DIR" session nudge "$sid"
+    nudge_cmd=("$GC_BIN" --city "$CITY_DIR" session nudge "$sid" --delivery queue
         "Triage tick: survey your rig, write rollups for anything off-baseline, refresh your status file.")
     if command -v timeout >/dev/null 2>&1; then
         nudge_cmd=(timeout "$NUDGE_TIMEOUT" "${nudge_cmd[@]}")
     fi
-    if "${nudge_cmd[@]}" >/dev/null; then
+    rc=0
+    "${nudge_cmd[@]}" >/dev/null || rc=$?
+    if [ "$rc" -eq 0 ]; then
         nudged=$((nudged + 1))
     else
-        echo "rig-owner-triage: nudge failed for session $sid" >&2
+        echo "rig-owner-triage: nudge failed for session $sid (exit $rc)" >&2
         failed=$((failed + 1))
     fi
 done <<< "$session_ids"
