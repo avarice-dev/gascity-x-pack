@@ -26,6 +26,11 @@ STATE_DIR="${GC_PACK_STATE_DIR:-${GC_CITY_RUNTIME_DIR:-$CITY/.gc/runtime}/packs/
 STATE_FILE="$STATE_DIR/notify-mayor-on-workflow-close-state.json"
 mkdir -p "$STATE_DIR"
 
+LOCK_FILE="$STATE_DIR/notify-mayor-on-workflow-close.lock"
+if [ -z "${_GC_NOTIFY_WF_LOCKED:-}" ] && command -v flock >/dev/null 2>&1; then
+    exec env _GC_NOTIFY_WF_LOCKED=1 flock -w "${GC_NOTIFY_WF_LOCK_WAIT:-30}" -o -E 0 "$LOCK_FILE" bash "$0" "$@"
+fi
+
 duration_to_seconds() {
     case "$1" in
         *h) echo $(( ${1%h} * 3600 )) ;;

@@ -31,6 +31,8 @@ RETENTION_SECONDS="${GC_STALLED_BEAD_RETENTION_SECONDS:-86400}"
 STATE_DIR="${GC_PACK_STATE_DIR:-${GC_CITY_RUNTIME_DIR:-$CITY/.gc/runtime}/packs/${GC_PACK_NAME:-x-pack}}"
 STATE_FILE="$STATE_DIR/notify-mayor-on-stalled-bead-state.json"
 mkdir -p "$STATE_DIR"
+STALLED_IDS=()
+STALLED_LINES=()
 
 NOW_EPOCH="$(date -u +%s)"
 NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -230,28 +232,44 @@ while IFS= read -r rig; do
         QUIET_MINS=$((QUIET_SECONDS / 60))
         NOTE=""
         if [ "$LOGS_UNAVAILABLE" -eq 1 ]; then
-            NOTE=" (logs unavailable — ACP or missing transcript; possible readLoop stall)"
-            INSPECT_HINT="gc session list --json (or inspect supervisor/session transcript; plain 'gc session peek' may be empty for ACP)"
+            NOTE=" (logs unavailable — ACP, usage/rate limit, or missing transcript)"
+            INSPECT_HINT="gc session list --json"
         else
+            if grep -qiE 'usage limit|rate[ -]?limit|hit your limit|quota exceeded|too many requests|((http|status|code|error)[^0-9]{1,8}429\b)|(\b429[[:space:]]+too many)' <<< "$LOG_TAIL"; then
+                NOTE=" (possible provider usage/rate limit in logs)"
+            fi
             INSPECT_HINT="gc session peek $SESSION_ID"
         fi
-        MSG="STALLED BEAD: $BEAD_ID (${QUIET_MINS}m quiet)${NOTE}
-Session: $SESSION_ID
-Inspect: $INSPECT_HINT"
-
-        if nudge_mayor "$MSG"; then
-            STATE="$(printf '%s' "$STATE" | jq \
-                --arg id "$BEAD_ID" \
-                --argjson now "$NOW_EPOCH" \
-                --arg now_iso "$NOW_ISO" \
-                '.[$id] = ((.[$id] // {}) + {last_notified_epoch: $now, last_notified_iso: $now_iso})')"
-            NOTIFIED=$((NOTIFIED + 1))
-        else
-            echo "notify-mayor-on-stalled-bead: FAILED to nudge ${RECIPIENT:-mayor (unresolved)} for $BEAD_ID" >&2
-            FAILED=$((FAILED + 1))
-        fi
+        STALLED_IDS+=("$BEAD_ID")
+        STALLED_LINES+=("$BEAD_ID (${QUIET_MINS}m quiet, session $SESSION_ID)${NOTE} — Inspect: $INSPECT_HINT")
     done <<< "$ROWS"
 done <<< "$RIG_NAMES"
+
+if [ "${#STALLED_IDS[@]}" -gt 0 ]; then
+    if [ "${#STALLED_IDS[@]}" -eq 1 ]; then
+        MSG="STALLED BEAD: ${STALLED_LINES[0]}"
+    else
+        MSG="STALLED BEADS (${#STALLED_IDS[@]}):"
+        for line in "${STALLED_LINES[@]}"; do
+            MSG="${MSG}
+- ${line}"
+        done
+    fi
+
+    if nudge_mayor "$MSG"; then
+        IDS_JSON="$(printf '%s\n' "${STALLED_IDS[@]}" | jq -R . | jq -s .)"
+        STATE="$(printf '%s' "$STATE" | jq \
+            --argjson ids "$IDS_JSON" \
+            --argjson now "$NOW_EPOCH" \
+            --arg now_iso "$NOW_ISO" '
+            reduce $ids[] as $id (.; .[$id] = ((.[$id] // {}) + {last_notified_epoch: $now, last_notified_iso: $now_iso}))
+        ')"
+        NOTIFIED=$((NOTIFIED + ${#STALLED_IDS[@]}))
+    else
+        echo "notify-mayor-on-stalled-bead: FAILED to nudge ${RECIPIENT:-mayor (unresolved)} for ${#STALLED_IDS[@]} stalled bead(s)" >&2
+        FAILED=$((FAILED + 1))
+    fi
+fi
 
 # Claim-contention check: alert if a single session holds >1 in_progress bead.
 if [ -s "$SESSION_CLAIMS_FILE" ]; then
