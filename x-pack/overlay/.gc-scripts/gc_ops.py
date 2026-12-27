@@ -61,19 +61,6 @@ SKIP_DIRS = {
     ".gc",
     ".gc-scripts",
     ".claude",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "buck-out",
-    ".next",
-    ".cache",
 }
 
 FORBIDDEN_REQ_PREFIXES = ("REQ", "TASK", "EDIT", "US", "TS", "AC", "F", "P", "R")
@@ -1217,6 +1204,19 @@ def _scan_text_for_provenance(rel_path: str, lines: list[tuple[int, str]], allow
 
 
 def _collect_full_repo_files(repo: Path, ignore_paths: list[str]) -> list[str]:
+    if is_git_repo(repo):
+        proc = git_run(repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+        if proc.returncode == 0:
+            return sorted(
+                {
+                    rel
+                    for rel in proc.stdout.split("\0")
+                    if rel
+                    and not any(part in SKIP_DIRS for part in rel.split("/")[:-1])
+                    and not (ignore_paths and _match_any_glob(rel, ignore_paths))
+                    and (repo / rel).is_file()
+                }
+            )
     out: list[str] = []
     for root, dirs, files in os.walk(repo):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
@@ -2767,7 +2767,7 @@ def cmd_repo_map(args: argparse.Namespace) -> int:
         lines.extend(f"- `{m}`" for m in manifests)
         lines.append("")
     lines.append("## Structure")
-    files = _collect_full_repo_files(repo, [])
+    files = _collect_full_repo_files(repo, load_hygiene_config(repo)["ignore_paths"])
     by_dir: dict[str, list[str]] = {}
     for rel in files:
         parent = str(Path(rel).parent)

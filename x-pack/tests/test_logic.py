@@ -1161,3 +1161,129 @@ class TestSimplifySweep(unittest.TestCase):
                 repo,
             )
             self.assertEqual(rc, 0)
+
+
+class TestCollectFullRepoFilesAndRepoMap(unittest.TestCase):
+    def test_git_repo_respects_gitignore_runtime_skips_and_ignore_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _init_git_repo(repo, {
+                ".gitignore": "plans/\ndist/\nnode_modules/\n__pycache__/\n",
+                ".gc-hygiene.toml": 'ignore_paths = ["generated/**"]\n',
+                "README.md": "# Demo\n",
+                "src/app.py": "print('ok')\n",
+                "src/deleted.py": "print('bye')\n",
+                "build/script.sh": "#!/bin/sh\necho ok\n",
+                "docs/café notes.md": "# Notes\n",
+                "generated/out.py": "x = 1\n",
+                ".beads/state.json": "{}\n",
+                ".gc-scripts/hook.sh": "#!/bin/sh\n",
+                ".claude/settings.json": "{}\n",
+                "sub/keep.py": "y = 1\n",
+            })
+            _git(repo, "config", "core.excludesfile", "/dev/null")
+
+            # Gitignored artifacts and plans/ exist on disk but are excluded.
+            for rel, text in (
+                ("plans/wf-1/notes.md", "broken [link](missing.md) TODO\n"),
+                ("dist/bundle.js", "console.log(1)\n"),
+                ("node_modules/pkg/index.js", "module.exports = {}\n"),
+                ("__pycache__/app.cpython-313.pyc", "bin"),
+                ("src/new.py", "z = 2\n"),
+                ("sub/ignored_in_root.js", "1\n"),
+            ):
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text, encoding="utf-8")
+
+            # Add sub/ignored_in_root.js to root .gitignore and delete tracked src/deleted.py.
+            (repo / ".gitignore").write_text(
+                "plans/\ndist/\nnode_modules/\n__pycache__/\nsub/ignored_in_root.js\n",
+                encoding="utf-8",
+            )
+            (repo / "src/deleted.py").unlink()
+
+            # Untracked nested git repo directory is skipped cleanly.
+            nested = repo / "nested_repo"
+            nested.mkdir()
+            _init_git_repo(nested, {"inner.txt": "nested\n"})
+
+            files = gc_ops._collect_full_repo_files(repo, ["generated/**"])
+            self.assertEqual(
+                files,
+                [
+                    ".gc-hygiene.toml",
+                    ".gitignore",
+                    "README.md",
+                    "build/script.sh",
+                    "docs/café notes.md",
+                    "src/app.py",
+                    "src/new.py",
+                    "sub/keep.py",
+                ],
+            )
+
+            # Subdirectory invocation returns subdir-relative paths and honors parent .gitignore.
+            self.assertEqual(gc_ops._collect_full_repo_files(repo / "sub", []), ["keep.py"])
+
+            # repo-map respects .gitignore, deleted files, runtime SKIP_DIRS, and .gc-hygiene.toml ignore_paths.
+            rc, out, err = _run_gc_ops("repo-map", "--repo", str(repo))
+            self.assertEqual(rc, 0, err)
+            for present in ("README.md", "build/", "script.sh", "café notes.md", "app.py", "new.py"):
+                self.assertIn(present, out)
+            for absent in ("plans/", "dist/", "node_modules/", "__pycache__", "generated/", "deleted.py", ".beads", ".gc-scripts", ".claude", "nested_repo"):
+                self.assertNotIn(absent, out)
+
+            # Hygiene checks and doc-prescan keep working and skip gitignored plans/ and dist/.
+            self.assertEqual(gc_ops.run_doc_bloat(repo, None, True, []), [])
+            self.assertEqual(gc_ops.run_provenance(repo, None, True, []), [])
+            self.assertEqual(gc_ops.run_comments(repo, None, True, []), [])
+            self.assertEqual(gc_ops.run_stale_refs(repo, None, True, []), [])
+            rc, prescan_out, err = _run_gc_ops("doc-prescan", "--repo", str(repo), "--format", "json")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(prescan_out)["error_count"], 0)
+
+    def test_plans_not_gitignored_still_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _init_git_repo(repo, {"README.md": "# Demo\n"})
+            _git(repo, "config", "core.excludesfile", "/dev/null")
+            (repo / "plans" / "wf-1").mkdir(parents=True)
+            (repo / "plans" / "wf-1" / "note.md").write_text("draft\n", encoding="utf-8")
+
+            findings = gc_ops.run_doc_bloat(repo, None, True, [])
+            self.assertTrue(any(f["rule"] == "plans_not_gitignored" for f in findings), findings)
+
+    def test_non_git_and_git_failure_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "plain"
+            for rel, text in (
+                ("README.md", "# Plain\n"),
+                ("build/script.sh", "#!/bin/sh\n"),
+                ("generated/out.py", "x = 1\n"),
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                (".beads/state.json", "{}\n"),
+                (".gc/runtime.json", "{}\n"),
+                (".gc-scripts/hook.sh", "#!/bin/sh\n"),
+                (".claude/settings.json", "{}\n"),
+            ):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text, encoding="utf-8")
+
+            self.assertEqual(
+                gc_ops._collect_full_repo_files(root, ["generated/**"]),
+                ["README.md", "build/script.sh"],
+            )
+
+            # If git ls-files fails inside a git repo, fall back cleanly to os.walk.
+            fail_proc = subprocess.CompletedProcess(["git", "ls-files"], 128, "", "corrupt index")
+            with mock.patch.object(gc_ops, "is_git_repo", return_value=True), mock.patch.object(
+                gc_ops, "git_run", return_value=fail_proc
+            ):
+                self.assertEqual(
+                    gc_ops._collect_full_repo_files(root, ["generated/**"]),
+                    ["README.md", "build/script.sh"],
+                )
