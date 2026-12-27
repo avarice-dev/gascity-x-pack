@@ -1287,3 +1287,53 @@ class TestCollectFullRepoFilesAndRepoMap(unittest.TestCase):
                     gc_ops._collect_full_repo_files(root, ["generated/**"]),
                     ["README.md", "build/script.sh"],
                 )
+
+
+class TestWorktreeRigConfigFallback(unittest.TestCase):
+    def test_worktree_resolves_untracked_main_checkout_and_dot_gc_configs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            _init_git_repo(repo)
+            wt = root / "wt"
+            _git(repo, "worktree", "add", "-b", "wt-branch", str(wt), "HEAD")
+
+            # No config anywhere -> empty defaults.
+            self.assertEqual(gc_ops.load_verify_config(wt), {})
+            self.assertEqual(gc_ops.load_hygiene_config(wt)["ignore_paths"], [])
+
+            # Level 4: <main>/.gc/{verify,hygiene}.toml (zero footprint in repo root).
+            (repo / ".gc").mkdir()
+            (repo / ".gc" / "verify.toml").write_text('test = ["make test-gc"]\n', encoding="utf-8")
+            (repo / ".gc" / "hygiene.toml").write_text('ignore_paths = ["from-gc/**"]\n', encoding="utf-8")
+            self.assertEqual(gc_ops.load_verify_config(wt), {"test": ["make test-gc"]})
+            self.assertEqual(gc_ops.load_hygiene_config(wt)["ignore_paths"], ["from-gc/**"])
+
+            # Level 3: untracked <main>/.gc-{verify,hygiene}.toml beats <main>/.gc/.
+            (repo / ".gc-verify.toml").write_text('test = ["make test-main"]\n', encoding="utf-8")
+            (repo / ".gc-hygiene.toml").write_text('ignore_paths = ["from-main/**"]\n', encoding="utf-8")
+            self.assertEqual(gc_ops.load_verify_config(wt), {"test": ["make test-main"]})
+            self.assertEqual(gc_ops.load_hygiene_config(wt)["ignore_paths"], ["from-main/**"])
+
+            # Level 2: worktree-local <wt>/.gc/{verify,hygiene}.toml beats main checkout.
+            (wt / ".gc").mkdir()
+            (wt / ".gc" / "verify.toml").write_text('test = ["make test-wt-gc"]\n', encoding="utf-8")
+            (wt / ".gc" / "hygiene.toml").write_text('ignore_paths = ["from-wt-gc/**"]\n', encoding="utf-8")
+            self.assertEqual(gc_ops.load_verify_config(wt), {"test": ["make test-wt-gc"]})
+            self.assertEqual(gc_ops.load_hygiene_config(wt)["ignore_paths"], ["from-wt-gc/**"])
+
+            # Level 1: worktree-local (e.g. committed) .gc-{verify,hygiene}.toml wins over all.
+            (wt / ".gc-verify.toml").write_text('test = ["make test-wt"]\n', encoding="utf-8")
+            (wt / ".gc-hygiene.toml").write_text('ignore_paths = ["from-wt/**"]\n', encoding="utf-8")
+            self.assertEqual(gc_ops.load_verify_config(wt), {"test": ["make test-wt"]})
+            self.assertEqual(gc_ops.load_hygiene_config(wt)["ignore_paths"], ["from-wt/**"])
+
+    def test_non_git_dir_supports_dot_gc_config_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plain"
+            (plain / ".gc").mkdir(parents=True)
+            (plain / ".gc" / "verify.toml").write_text('lint = ["ruff check ."]\n', encoding="utf-8")
+            (plain / ".gc" / "hygiene.toml").write_text('max_doc_line_growth = 123\n', encoding="utf-8")
+            self.assertEqual(gc_ops.load_verify_config(plain), {"lint": ["ruff check ."]})
+            self.assertEqual(gc_ops.load_hygiene_config(plain)["max_doc_line_growth"], 123)

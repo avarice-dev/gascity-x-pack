@@ -254,8 +254,38 @@ def load_toml_optional(path: Path) -> dict[str, Any]:
         raise OpsError(f"failed to parse {path}: {exc}") from exc
 
 
+def _main_checkout_root(repo: Path) -> Path | None:
+    if not repo.is_dir():
+        return None
+    proc = git_run(repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    if proc.returncode != 0:
+        return None
+    lines = proc.stdout.splitlines()
+    if len(lines) != 2:
+        return None
+    git_dir, common = Path(lines[0].strip()), Path(lines[1].strip())
+    if git_dir.resolve() == common.resolve():
+        return None
+    return common.parent if common.name == ".git" and common.parent.is_dir() else None
+
+
+def _resolve_rig_config(repo: Path, name: str) -> Path | None:
+    """Resolve rig config: <repo>/.gc-<name>.toml -> <repo>/.gc/<name>.toml -> <main>/.gc-<name>.toml -> <main>/.gc/<name>.toml."""
+    for path in (repo / f".gc-{name}.toml", repo / ".gc" / f"{name}.toml"):
+        if path.exists() or path.is_symlink():
+            return path
+    main = _main_checkout_root(repo)
+    if main is None:
+        return None
+    for path in (main / f".gc-{name}.toml", main / ".gc" / f"{name}.toml"):
+        if path.exists() or path.is_symlink():
+            return path
+    return None
+
+
 def load_hygiene_config(repo: Path) -> dict[str, Any]:
-    raw = load_toml_optional(repo / ".gc-hygiene.toml")
+    path = _resolve_rig_config(repo, "hygiene")
+    raw = load_toml_optional(path) if path is not None else {}
     return {
         "allow_id_prefixes": list(raw.get("allow_id_prefixes", [])),
         "allow_commit_trailers": list(raw.get("allow_commit_trailers", [])),
@@ -270,26 +300,26 @@ def load_hygiene_config(repo: Path) -> dict[str, Any]:
 
 
 def load_verify_config(repo: Path) -> dict[str, Any]:
-    """Load `.gc-verify.toml`, raising ValueError on anything outside its schema."""
-    path = repo / ".gc-verify.toml"
-    if not path.exists() and not path.is_symlink():
+    """Load `.gc-verify.toml` (or `.gc/verify.toml` fallback), raising ValueError on schema errors."""
+    path = _resolve_rig_config(repo, "verify")
+    if path is None:
         return {}
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ValueError(f"malformed .gc-verify.toml: {exc}") from exc
+        raise ValueError(f"malformed {path}: {exc}") from exc
     unknown = sorted(set(raw) - {"gates", *GATE_CATEGORIES})
     if unknown:
-        raise ValueError(f"malformed .gc-verify.toml: unknown top-level key(s): {', '.join(unknown)}")
+        raise ValueError(f"malformed {path}: unknown top-level key(s): {', '.join(unknown)}")
     table = raw.get("gates", {})
     if not isinstance(table, dict):
-        raise ValueError("malformed .gc-verify.toml: gates must be a table")
+        raise ValueError(f"malformed {path}: gates must be a table")
     unknown = sorted(set(table) - set(GATE_CATEGORIES))
     if unknown:
-        raise ValueError(f"malformed .gc-verify.toml: unknown [gates] key(s): {', '.join(unknown)}")
+        raise ValueError(f"malformed {path}: unknown [gates] key(s): {', '.join(unknown)}")
     for key, value in [*((k, v) for k, v in raw.items() if k != "gates"), *table.items()]:
         if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
-            raise ValueError(f"malformed .gc-verify.toml: {key} must be a list of non-empty command strings")
+            raise ValueError(f"malformed {path}: {key} must be a list of non-empty command strings")
     return raw
 
 
