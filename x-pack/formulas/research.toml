@@ -34,7 +34,7 @@ description = "Run hybrid repo + web research (light or deep) with schema-valida
 [vars]
 
 [vars.binding_prefix]
-description = "Import binding prefix, including the trailing dot."
+description = "Import binding prefix including the trailing dot (auto-supplied for same-binding targets; set explicitly for cross-binding or custom cook)."
 default = "x."
 
 [vars.topic]
@@ -42,38 +42,38 @@ description = "Research question, subject, or decision topic."
 required = true
 
 [vars.depth]
-description = "Research depth: light (fast single-pass) or deep (parallel multi-lane + optional spike + bounded review loop)."
+description = "Research depth: light (single-pass investigation + single fact-check; no spike, rejects run_spike=always) or deep (4 parallel lanes incl. optional Docker spike + bounded 2-attempt review/gap-fill loop)."
 default = "light"
 enum = ["light", "deep"]
 
 [vars.output_mode]
-description = "Output format: report (default) or grill-me (decision dossier with Decision Matrix)."
+description = "Output format: report (citation-backed analysis with Analysis & Synthesis) or grill-me (decision dossier requiring scope decision_axes, dossier decision_points with >=2 options, Decision Matrix, and Risks, Constraints & Non-Goals)."
 default = "report"
 enum = ["report", "grill-me"]
 
 [vars.context_path]
-description = "Optional seed brief, notes, or context doc path."
+description = "Optional seed brief, notes, or context doc path (relative paths anchor to the launcher repo root; copied to <artifact_root>/context-input.md). Blank skips seed context."
 default = ""
 
 [vars.slug]
-description = "Optional kebab-case slug for docs/research/<slug>.md."
+description = "Optional kebab-case slug (1-64 chars, [a-z0-9-]) for docs/research/<slug>.md and retention branch research/<slug>-<root-id>; derived from topic in prepare if blank."
 default = ""
 
 [vars.output_path]
-description = "Canonical final dossier path relative to repo root (defaults to docs/research/<slug>.md)."
+description = "Final dossier path relative to repo root (must be canonical docs/research/*.md with no .., \\, or .git/). Blank defaults to docs/research/<slug>.md."
 default = ""
 
 [vars.artifact_root]
-description = "Working intermediates directory (defaults to <rig-root>/plans/research-<root-bead-id>)."
+description = "Working intermediates directory (blank defaults to <rig-root>/plans/research-<root-bead-id>; relative paths anchor to the launcher repo root)."
 default = ""
 
 [vars.run_spike]
-description = "Empirical spike policy in deep mode: auto, always, or never."
+description = "Empirical rootless-Docker spike policy: auto (scope decides in deep; skipped in light), always (required in deep; rejected in depth=light), or never (always skipped)."
 default = "auto"
 enum = ["auto", "always", "never"]
 
 [vars.publish_mode]
-description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+description = "Publish strategy for the single dossier commit (no PRs/force-push; requires non-detached launcher branch): branch (keep research/<slug>-<root-id>), ff_local (fast-forward clean launcher on base_branch), or push (push to origin/<base_branch> only if still at base_sha)."
 default = "ff_local"
 enum = ["branch", "ff_local", "push"]
 

@@ -36,64 +36,64 @@ description = "Run Compound Engineering build workflow (tier-gated plan, drain, 
 [vars]
 
 [vars.binding_prefix]
-description = "Import binding prefix, including the trailing dot."
+description = "Import binding prefix including the trailing dot (auto-supplied for same-binding targets; set explicitly for cross-binding or custom cook)."
 default = "x."
 
 [vars.artifact_root]
-description = "Build artifact root directory."
+description = "Build artifact root directory (prefer absolute gitignored <rig-root>/plans/<slug>; relative paths anchor to the launcher repo root)."
 required = true
 
 [vars.base_ref]
-description = "Branch, tag, or commit to freeze the build on. Blank uses origin's default branch, or local default branch."
+description = "Branch, tag, or commit to freeze the build on (rejects HEAD, @, or - prefixed refs). Blank fetches origin's default branch, or uses the local default branch only when no origin remote exists."
 default = ""
 
 [vars.context_path]
-description = "Optional source context bundle path."
+description = "Optional source context bundle path captured verbatim into <artifact_root>/user-request.md. Blank uses gc.source_bead_id only."
 default = ""
 
 [vars.requirements_path]
-description = "Requirements artifact path to create or reuse."
+description = "Requirements artifact path to create or reuse. Blank defaults to <artifact_root>/requirements.md."
 default = ""
 
 [vars.plan_path]
-description = "Plan or design artifact path to create or reuse."
+description = "Plan or design artifact path to create or reuse. Blank defaults to <artifact_root>/implementation-plan.md."
 default = ""
 
 [vars.decomposition_path]
-description = "Task decomposition artifact path to create or reuse."
+description = "Task decomposition artifact path to create or reuse. Blank defaults to <artifact_root>/decomposition.md."
 default = ""
 
 [vars.tier]
-description = "Workflow profile tier: tiny (skip plan ceremony), standard, or deep."
+description = "Workflow tier: tiny (skips requirements/plan/plan-review/decompose; direct single-worktree edit + compact review), standard (full lifecycle; diff-sized review lanes), or deep (full lifecycle; always enables standards, maintainability, adversarial, and optional learnings review lanes)."
 default = "standard"
 enum = ["tiny", "standard", "deep"]
 
 [vars.drain_policy]
-description = "Implementation drain policy: separate or same-session."
+description = "Implementation drain policy (ignored when tier=tiny): separate (isolated worktree per convoy item via compound-work) or same-session (single shared worktree drained serially via compound-work-item; stops remaining items on failure)."
 default = "separate"
 enum = ["separate", "same-session"]
 
 [vars.interaction_mode]
-description = "Non-interactive workflow posture: autonomous or headless."
+description = "Non-interactive posture: autonomous or headless. Both forbid questions/human gates and record assumptions explicitly; no script or step currently branches between them."
 default = "autonomous"
 enum = ["autonomous", "headless"]
 
 [vars.review_mode]
-description = "Review authority: agent (bounded fix/re-review loop) or report (read-only)."
+description = "Review authority: agent (bounded 4-attempt fix/re-review loop) or report (read-only; skips apply-review-findings and allows non-passing findings). review_mode=report requires publish_mode=branch (ff_local/push rejected)."
 default = "agent"
 enum = ["agent", "report"]
 
 [vars.implementation_target]
-description = "Implementation role (base name; binding prefix applied automatically)."
+description = "Agent role base name (binding_prefix applied automatically) for implement-tiny, drained work items, integrate-implementation, and apply-review-findings."
 default = "ce-work"
 
 [vars.publish_mode]
-description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+description = "Publish strategy (no PRs/force-push): branch (keep compound-build/<root-id> locally; required for review_mode=report), ff_local (fast-forward clean launcher on frozen default branch), or push (push side branch to origin and verify remote SHA)."
 default = "ff_local"
 enum = ["branch", "ff_local", "push"]
 
 [vars.write_compound_docs]
-description = "Set true only to opt into writing distilled notes under docs/solutions/."
+description = "Set true only to opt into writing distilled notes under docs/solutions/ during finalize (requires allow_doc_dirs = [\"docs/solutions/\"] in .gc-hygiene.toml or doc-bloat fails with unsolicited_doc_dir)."
 default = "false"
 enum = ["false", "true"]
 

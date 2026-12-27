@@ -20,33 +20,33 @@ description = "Audit, simplify, fact-check, and refine repository docs in isolat
 [vars]
 
 [vars.binding_prefix]
-description = "Import binding prefix, including the trailing dot."
+description = "Import binding prefix including the trailing dot (auto-supplied for same-binding targets; set explicitly for cross-binding or custom cook)."
 default = "x."
 
 [vars.scope]
-description = "Space-separated paths or globs to sweep, or 'all' for all canonical docs (excluding docs/archive/ and plans/)."
+description = "Space-separated repo-relative paths/globs (*, ?, **), or 'all' for all *.md docs. Always excludes .git/, .beads/, .gc/, node_modules/, vendor/, .venv/, plans/, worktrees/, and read-only REQUIREMENTS.md/docs/REQUIREMENTS.md; docs/archive/ is excluded unless include_archive=true (docs/archive/README.md stays editable)."
 default = "all"
 
 [vars.mode]
-description = "Sweep focus: full (drift + simplify + links/terminology), fact-check (drift & links only), or simplify (prose tightening + loss/fact check)."
+description = "Sweep focus recorded for audit-and-plan: full (drift + simplify + links/terminology), fact-check (drift & links only), or simplify (prose tightening + loss/fact check). Review loop always runs both fact-check and loss-and-style-check."
 default = "full"
 enum = ["full", "fact-check", "simplify"]
 
 [vars.artifact_root]
-description = "Directory for sweep working artifacts. Defaults to <rig-root>/plans/docs-sweep-<root-bead-id>."
+description = "Directory for sweep working artifacts (blank defaults to <rig-root>/plans/docs-sweep-<root-bead-id>; relative paths anchor to the launcher repo root)."
 default = ""
 
 [vars.include_archive]
-description = "Set true only if docs/archive/ should be swept (default false)."
+description = "Set true only if docs/archive/ should be swept (docs/archive/README.md stays editable even when false). Pair with include_archive = true in .gc-hygiene.toml to suppress archive_hoarding advisories."
 default = "false"
 enum = ["true", "false"]
 
 [vars.worker_target]
-description = "Worker role for applying each 1-2 doc edit bead (base name; binding prefix applied automatically)."
+description = "Agent role base name (binding_prefix applied automatically) for each 1-2 doc edit bead (edit-docs) and review-loop fix-findings."
 default = "ce-work"
 
 [vars.publish_mode]
-description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+description = "Publish strategy (no PRs/force-push): branch (keep sweep branch locally), ff_local (fast-forward clean launcher on frozen base_branch), or push (push sweep branch to origin and verify remote SHA)."
 default = "ff_local"
 enum = ["branch", "ff_local", "push"]
 

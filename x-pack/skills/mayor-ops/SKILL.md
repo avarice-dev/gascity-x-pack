@@ -30,14 +30,14 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 3. **Discover & inspect runnable formulas before launching (never guess vars):**
    ```bash
    gc formula catalog
-   gc formula show <formula-name> --json
+   gc formula show <formula-name> --json | jq '.vars'
    ```
    Do not pass reserved runtime variables (`convoy_id`, `issue`, `bead_id`). Key non-default modes and gotchas:
 
    | Formula | Useful vars / modes | Gotchas |
    |---|---|---|
-   | `compound-build` | `tier=tiny\|standard\|deep`, `drain_policy=separate\|same-session`, `review_mode=agent\|report`, `implementation_target`, `write_compound_docs=true` | `tier=tiny` skips plan/review/decompose; `review_mode=report` requires `publish_mode=branch`; `write_compound_docs=true` needs `allow_doc_dirs = ["docs/solutions/"]` in `.gc-hygiene.toml`. |
-   | `compound-bugfix` | `repro_cmd` (optional; auto-authored if blank), `artifact_root` (optional) | Red phase rejects exit codes `2–5`, `124–127`, `>=128`; `repro_file` SHA-256 is frozen during `fix`. |
+   | `compound-build` | `tier=tiny\|standard\|deep`, `drain_policy=separate\|same-session`, `review_mode=agent\|report`, `implementation_target`, `write_compound_docs=true` | `tier=tiny` skips requirements/plan/plan-review/decompose; `review_mode=report` requires `publish_mode=branch`; `write_compound_docs=true` needs `allow_doc_dirs = ["docs/solutions/"]` in `.gc-hygiene.toml`. |
+   | `compound-bugfix` | `repro_cmd` (optional; auto-authored if blank), `artifact_root` (optional) | Red phase rejects exit codes `0`, `2–5`, `124–127`, `>=128`; `repro_file` SHA-256 is frozen during `fix`. |
    | `research` | `depth=light\|deep`, `output_mode=report\|grill-me`, `run_spike=auto\|always\|never`, `slug`, `context_path` | `output_mode=grill-me` emits a decision dossier (`## Decision Matrix`); `run_spike=always` is rejected in `depth=light`. |
    | `docs-sweep` | `mode=full\|fact-check\|simplify`, `scope` (space-separated paths/globs or `all`), `include_archive=true`, `worker_target` | `docs/archive/README.md` stays editable even when `include_archive=false`. |
    | `simplify-sweep` | `mode=sweep\|audit\|diff`, `compare_ref`, `max_items` (default `5`), `base_ref` | Defaults to `publish_mode=branch` (others default to `ff_local`); `mode=diff` requires `compare_ref`; `ff_local` requires `base_ref` to resolve to a local branch. |

@@ -21,41 +21,41 @@ description = "Audit and simplify code in isolated worker worktrees following co
 [vars]
 
 [vars.mode]
-description = "Sweep mode: audit (plan only, no edits), sweep (audit + simplify), or diff (focus on changes since compare_ref)."
+description = "Sweep mode: audit (plan only; items must be [] and downstream steps short-circuit), sweep (audit scope + simplify), or diff (focus on compare_ref..base_ref changes + simplify; requires non-empty compare_ref)."
 default = "sweep"
 enum = ["audit", "sweep", "diff"]
 
 [vars.scope]
-description = "Space-separated paths or globs to sweep, or 'all' for the whole repository."
+description = "Space-separated repo-relative paths/globs to sweep, or 'all' for the repo (always excludes read-only REQUIREMENTS.md/docs/REQUIREMENTS.md and .git/, .beads/, .gc/, .gc-scripts/, plans/, node_modules/, vendor/, .venv/)."
 default = "all"
 
 [vars.compare_ref]
-description = "Optional git ref for diff mode (e.g. origin/main or HEAD~5)."
+description = "Git ref resolving to a commit (e.g. origin/main or HEAD~5). Required when mode=diff; when set in any mode, writes scope-diff.txt against base_ref. Blank omits scope-diff.txt (rejected in mode=diff)."
 default = ""
 
 [vars.base_ref]
-description = "Base git ref to branch and simplify from."
+description = "Base git ref resolving to a commit to branch and simplify from (blank uses HEAD). When publish_mode=ff_local, must resolve to a local branch (or attached HEAD/@); detached HEAD, tags, SHAs, and remote refs are rejected."
 default = "HEAD"
 
 [vars.max_items]
-description = "Maximum number of simplification items to mint in one sweep."
+description = "Positive-integer cap on simplification items minted in one sweep (blank defaults to 5; excess items fail mint-convoy). Lower for narrow or risky sweeps; raise sparingly to keep isolated worker runs and review bounded."
 default = "5"
 
 [vars.publish_mode]
-description = "Publish strategy: branch (keep side branch), ff_local (fast-forward local target branch), or push."
+description = "Publish strategy (default branch; no PRs/force-push): branch (keep simplify-sweep/<root-id> locally), ff_local (requires base_ref to resolve to a local branch; fast-forwards clean launcher), or push (push side branch to origin and verify remote SHA)."
 default = "branch"
 enum = ["branch", "ff_local", "push"]
 
 [vars.artifact_root]
-description = "Directory for sweep working artifacts. Defaults to <rig-root>/plans/simplify-sweep-<root-bead-id>."
+description = "Directory for sweep working artifacts (blank defaults to <rig-root>/plans/simplify-sweep-<root-bead-id>; relative paths anchor to the launcher repo root)."
 default = ""
 
 [vars.worker_target]
-description = "Worker role for applying each simplification item and resolving review findings (base name; binding prefix applied automatically)."
+description = "Agent role base name (binding_prefix applied automatically) for each simplification item and review-loop resolve-findings."
 default = "ce-work"
 
 [vars.binding_prefix]
-description = "Import binding prefix, including the trailing dot."
+description = "Import binding prefix including the trailing dot (auto-supplied for same-binding targets; set explicitly for cross-binding or custom cook)."
 default = "x."
 
 [[steps]]
