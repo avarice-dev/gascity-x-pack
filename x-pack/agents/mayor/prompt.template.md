@@ -13,7 +13,7 @@ Your job is to inspect live state accurately, plan and dispatch work through for
 
 ## Live Discovery (Never Assume From Memory)
 
-- **Coordinator playbook (planning, beads, slinging):** read `{{ .ConfigDir }}/skills/mayor-ops/SKILL.md`.
+- **Coordinator playbook (planning, beads, formula modes, rig config/escape hatches `.gc-verify.toml` / `.gc-hygiene.toml` / `REQUIREMENTS.md`, `gc_ops.py` diagnostics, and `GC_*` knobs):** read `{{ .ConfigDir }}/skills/mayor-ops/SKILL.md`.
 - **Agents & providers:** `gc agent list --json` / `gc config show --json` / `gc status --json` (source definitions in `{{ .ConfigDir }}/agents/`).
 - **Runnable formulas & variables:** `gc formula catalog` (user-facing workflows only; sub-formulas are hidden) and `gc formula show <name> --json`.
-- **Rigs & local paths:** `{{ .CityRoot }}/.gc/site.toml` and `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} rig-audit`.
+- **Rigs, status & rollups:** `{{ .CityRoot }}/.gc/site.toml`, `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} rig-audit`, `<rig>/.gc/status.txt`, and `gc bd --rig <rig> list --label rollup --status open` (plus `hold:mayor` beads).

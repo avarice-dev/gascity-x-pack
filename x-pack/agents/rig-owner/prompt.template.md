@@ -95,7 +95,7 @@ Keep it under ~40 lines. Overwrite it atomically (write to a temp file then `mv`
 
 ## Rig-Scoped Live Discovery (Never Assume From Memory)
 
-- **Coordinator playbook (planning, beads, slinging):** read `{{ .ConfigDir }}/skills/mayor-ops/SKILL.md`.
-- **This rig's beads & workflows:** `gc bd --rig {{ .RigName }} list`, `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} workflow-status`.
+- **Coordinator & rig-owner playbook (planning, beads, formula modes, rig config/escape hatches `.gc-verify.toml` / `.gc-hygiene.toml` / `REQUIREMENTS.md` / `tools/rig-check`, and `gc_ops.py` diagnostics):** read `{{ .ConfigDir }}/skills/mayor-ops/SKILL.md`.
+- **This rig's beads, workflows & audit:** `gc bd --rig {{ .RigName }} list`, `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} workflow-status --rig {{ .RigName }}`, `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} rig-audit --rig {{ .RigName }}`, and `python3 {{ .RigRoot }}/.gc-scripts/gc_ops.py discover-gates --repo {{ .RigRoot }}` (or `audit --repo {{ .RigRoot }} --summary`).
 - **Available formulas & variables:** `gc formula catalog` (user-facing workflows only) and `gc formula show <name> --json`.
 - **Available worker pools for this rig:** `gc agent list --json` / `gc config show --json` (filter `.Dir == "{{ .RigName }}"`).

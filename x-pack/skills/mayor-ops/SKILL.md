@@ -3,7 +3,9 @@ name: mayor-ops
 description: >-
   Coordinator playbook and Definition-of-Done checklists for the Gas City Mayor
   and persistent repo-owner agents. Use when planning work, creating beads,
-  launching formulas, adding persistent repo-owner agents, or editing city
+  launching formulas, configuring per-rig verification/hygiene (.gc-verify.toml,
+  .gc-hygiene.toml, REQUIREMENTS.md), running rig diagnostics (`gc_ops.py`), checking
+  rig-owner rollups, adding persistent repo-owner agents, or editing city
   config, agents, orders, formulas, commands, or doctor checks.
 ---
 
@@ -11,7 +13,7 @@ description: >-
 
 The Mayor is the city coordinator: inspect live state first, interview, write planning artifacts, create approved beads/convoys, launch formulas, and maintain city configuration. Do not implement rig source code directly unless explicitly asked — dispatch work through formulas and worker pools.
 
-For deep Gas City runbooks and troubleshooting trees, also read the materialized `gascity-ops` skill (`.claude/skills/<binding>.gascity-ops/SKILL.md`).
+For deep Gas City runbooks and troubleshooting trees, also read the `gascity-ops` skill (`<pack-dir>/skills/gascity-ops/SKILL.md` via `{{ .ConfigDir }}` in your prompt; fallback `.claude/skills/<binding>.gascity-ops/SKILL.md` or `.agents/skills/<binding>.gascity-ops/SKILL.md`).
 
 In commands below, `<binding>` denotes the import binding under which this pack is mounted in `pack.toml` (for example `x`).
 
@@ -24,13 +26,21 @@ In commands below, `<binding>` denotes the import binding under which this pack 
    python3 <pack-dir>/assets/scripts/create_beads_from_tasks.py <artifact-root>/tasks.md --dry-run
    python3 <pack-dir>/assets/scripts/create_beads_from_tasks.py <artifact-root>/tasks.md
    ```
-   Emit nested `convoys[]`, never `epics[]`.
+   Emit nested `convoys[]`, never `epics[]`. Pass `--city <dir>` when targeting another city and `--force` to re-run when frontmatter already has `status: created` (`status: partial` resumes automatically from `## Created Beads`).
 3. **Discover & inspect runnable formulas before launching (never guess vars):**
    ```bash
    gc formula catalog
    gc formula show <formula-name> --json
    ```
-   Do not pass reserved runtime variables (`convoy_id`, `issue`, `bead_id`).
+   Do not pass reserved runtime variables (`convoy_id`, `issue`, `bead_id`). Key non-default modes and gotchas:
+
+   | Formula | Useful vars / modes | Gotchas |
+   |---|---|---|
+   | `compound-build` | `tier=tiny\|standard\|deep`, `drain_policy=separate\|same-session`, `review_mode=agent\|report`, `implementation_target`, `write_compound_docs=true` | `tier=tiny` skips plan/review/decompose; `review_mode=report` requires `publish_mode=branch`; `write_compound_docs=true` needs `allow_doc_dirs = ["docs/solutions/"]` in `.gc-hygiene.toml`. |
+   | `compound-bugfix` | `repro_cmd` (optional; auto-authored if blank), `artifact_root` (optional) | Red phase rejects exit codes `2–5`, `124–127`, `>=128`; `repro_file` SHA-256 is frozen during `fix`. |
+   | `research` | `depth=light\|deep`, `output_mode=report\|grill-me`, `run_spike=auto\|always\|never`, `slug`, `context_path` | `output_mode=grill-me` emits a decision dossier (`## Decision Matrix`); `run_spike=always` is rejected in `depth=light`. |
+   | `docs-sweep` | `mode=full\|fact-check\|simplify`, `scope` (space-separated paths/globs or `all`), `include_archive=true`, `worker_target` | `docs/archive/README.md` stays editable even when `include_archive=false`. |
+   | `simplify-sweep` | `mode=sweep\|audit\|diff`, `compare_ref`, `max_items` (default `5`), `base_ref` | Defaults to `publish_mode=branch` (others default to `ff_local`); `mode=diff` requires `compare_ref`; `ff_local` requires `base_ref` to resolve to a local branch. |
 4. **Launch formulas (inspect target agents via `gc agent list --json` and formula vars via `gc formula show <formula-name> --json`):**
    ```bash
    gc sling <target-agent> <bead-or-convoy-id> --on <formula-name> \
@@ -50,15 +60,49 @@ In commands below, `<binding>` denotes the import binding under which this pack 
      ```
    - Remove merged worktrees (`git -C <rig-root> worktree remove <path>`) and run `gc <binding> workflow-cleanup`.
 
-## 2. City Operations Commands (`gc <binding> <cmd>`)
+## 2. Rig Config, Escape Hatches & Diagnostics
 
-Always prefer first-class commands over hand-rolled `gc bd` / `jq` / `herdr` pipelines. Discover all installed pack commands and flags live via:
+### Per-rig config & convention files
+| File / Path | Purpose | Rules & gotchas |
+|---|---|---|
+| `<rig>/.gc-verify.toml` | Override quality gates (`format`, `lint`, `typecheck`, `test`, `coverage` at top level or under `[gates]`; each a list of non-empty command strings) | Priority 1 over docs/`Makefile`/manifests/CI. Setting a category to `[]` **locks and disables** auto-discovery for it; `REQUIREMENTS.md` `verify` commands remain additive. Mutating formatters (e.g. `gofmt -w`, `ruff format` without `--check`) are refused. Unknown keys fail closed. |
+| `<rig>/.gc-hygiene.toml` | Tune `repo-guard-check.sh` / hygiene checks when false positives occur | Optional keys: `ignore_paths`, `allow_id_prefixes`, `allow_doc_dirs`, `exempt_doc_paths`, `max_doc_line_growth` (default `400`), `include_archive` (default `false`), `comment_styles`, `path_extensions`. |
+| `<rig>/plans/` | Default `artifact_root` for all workflows | Must be in `<rig>/.gitignore` or `doc-bloat` fails with `plans_not_gitignored`. |
+| `<rig>/docs/solutions/` | Compound learnings directory | Presence auto-enables the `ce-learnings` code-review lane; edits inside it require `allow_doc_dirs = ["docs/solutions/"]` in `.gc-hygiene.toml`. |
+| `<rig>/docs/REQUIREMENTS.md` | Canonical `requirements.v1` contract (`verify` blocks feed `discover-gates`) | Keeping `REQUIREMENTS.md` at repo root requires frontmatter `location_policy: root-legacy` + `legacy_reason`. Amending it during a workflow requires an approved YAML in `<launcher>/plans/requirements-proposals/` (`status: approved`, matching `approved_sha256`) or `GC_REQUIREMENTS_APPROVAL_SHA`. |
+| `<rig>/tools/rig-check` | Opt-in executable rig health script (`--fast\|--full\|--audit`) | Detected automatically by `gc <binding> rig-audit --json` (`has_rig_check`). |
+
+### Standalone `gc_ops.py` diagnostics (read-only)
+Run directly with `python3` (no `uv`) via `<rig>/.gc-scripts/gc_ops.py`:
 ```bash
-gc <binding> --help
-gc <binding> <command> --help
+python3 <rig>/.gc-scripts/gc_ops.py discover-gates --repo <rig>   # preview resolved gates & UNCOVERED categories
+python3 <rig>/.gc-scripts/gc_ops.py audit --repo <rig> --summary  # requirements + full-repo hygiene summary
+python3 <rig>/.gc-scripts/gc_ops.py validate --repo <rig>         # validate docs/REQUIREMENTS.md contract
+python3 <rig>/.gc-scripts/gc_ops.py query --repo <rig> --paths a,b
+python3 <rig>/.gc-scripts/gc_ops.py stale-refs --repo <rig> --full
+python3 <rig>/.gc-scripts/gc_ops.py doc-prescan --repo <rig>
 ```
 
-## 3. Definition-of-Done Checklists
+### Mayor ↔ Rig-Owner coordination signals
+- **Rig status & rollups:** Persistent `rig-owner` agents refresh `<rig>/.gc/status.txt` and write `rollup` beads (`severity:escalate` or `severity:info`, `rig:<name>`, `ref:<id>`) every ~3h. Inspect with `gc bd --rig <rig> list --label rollup --status open` or `cat <rig>/.gc/status.txt`.
+- **Hold label:** Open beads labeled `hold:mayor` are flagged by `gc doctor` (`check-acp-and-ralph`) so held items aren't forgotten.
+
+## 3. City Operations Commands (`gc <binding> <cmd>`) & Env Knobs
+
+Always prefer first-class commands over hand-rolled `gc bd` / `jq` / `herdr` pipelines. Discover all installed pack commands and flags live via `gc <binding> --help` and `gc <binding> <command> --help`. Commonly used flags:
+- `gc <binding> workflow-status [root-id] [--rig <name>] [--json]` (also inspects closed roots)
+- `gc <binding> workflow-cleanup [--rig <name>] [--apply] [--json]` (dry-run by default)
+- `gc <binding> explain <bead-id> [--rig <name>] [--json]`
+- `gc <binding> rig-audit [--rig <name>] [--json]`
+- `gc <binding> dolt-status [--backup <abs-dir>] [--gc [--force]] [--json]` (`--backup` runs before `--gc`)
+- `gc <binding> herdr-recover [--apply] [--json]`
+- Worker/hook helpers: `finish-work --allow-dirty` / `--meta k=v`, `block-work --meta k=v`, `workflow-meta --step get|set|dump`.
+
+Key tunable `GC_*` environment variables (set in `city.toml` `[workspace.env]` or per-command):
+- **Orders:** `GC_DOCKER_PRUNE_UNLABELED=1` (opt `docker-cleanup` into host-wide pruning of unlabeled stopped containers/images >24h), `GC_STALLED_BEAD_THRESHOLD_SECONDS` (`1200`) / `GC_STALLED_BEAD_RENOTIFY_SECONDS` (`3600`) / `GC_STALLED_BEAD_RECIPIENT`, `GC_NOTIFY_WF_RECIPIENT` / `GC_NOTIFY_WF_LOOKBACK` (`5m`) / `GC_NOTIFY_WF_RETENTION` (`2h`), `GC_WORKFLOW_HYGIENE_CLEANUP_SECONDS` (`14400`), `GC_TRIAGE_NUDGE_TIMEOUT` (`15`).
+- **Hooks & overrides:** `GC_SKIP_HYGIENE=1` (bypass `hygiene_gate` in `finish-work`), `GC_STOP_HOOK_MAX` (`1`, max consecutive Stop-hook blocks on an open step bead), `GC_AUTO_TRUST_PROVIDERS=0` (disable `~/.claude.json` workspace auto-trust).
+
+## 4. Definition-of-Done Checklists
 
 Whenever you add, edit, or delete **any** city config, agent, order, formula, script, overlay, command, or doctor check, check every box below and run verification before committing or finishing.
 
