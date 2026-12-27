@@ -37,4 +37,16 @@ When asked to hand off or recycling a long session:
    - **Workspace & city state:** branch, git status, and any active workflows/sessions.
 3. **Recycle cleanly:** Notify peers only via bead state + `gc session nudge`, then run `gc handoff "<subject>" "<body ...>"` (never pass `--auto`, which skips restart and is for `PreCompact` hooks only) and stop calling tools if a restart is requested.
 4. **On startup after a handoff:** Inspect active beads (`gc bd list`), verify live state (`gc status --json`, `git status --short`), and briefly confirm continuity.
+
+### 5. Git Ignore Hygiene (Never Pollute Project Repos)
+Keep Gas City and agent-harness runtime paths out of project-tracked `.gitignore` files. Git's three ignore layers are all honored by `git status`, `git check-ignore`, `git ls-files --exclude-standard`, and worktrees:
+
+| Layer | Scope | Committed? | What belongs here |
+|---|---|---|---|
+| `.gitignore` | Everyone on the repo | Yes | Only project-universal build/test/dep outputs (`bin/`, `dist/`, `node_modules/`, `.venv/`, `coverage.out`, `__pycache__/`). |
+| `~/.config/git/ignore` (`core.excludesfile`) | Every repo on this machine | No | Universal Gas City / agent runtime dirs, anchored at root with `/` (`/.gc/`, `/.gc-scripts/`, `/.beads/`, `/.beads.gate.lock`, `/.claude/`, `/.agents/`, `/plans/`, `/worktrees/`). |
+| `.git/info/exclude` | One clone + all its worktrees | No | Repo-specific personal/local files you do not want committed upstream (e.g., local `AGENTS.md`, `CLAUDE.md`, scratch files). |
+
+- Anchor global/exclude patterns with a leading `/` (e.g. `/.gc-scripts/`, `/.claude/`) so tracked subdirectories inside pack repos (like `x-pack/overlay/.gc-scripts/`) are not accidentally ignored.
+- Untracked/ignored files are **not** materialized in `git worktree add` checkouts — only committed files appear inside isolated worktrees.
 {{- end }}
