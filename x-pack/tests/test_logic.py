@@ -427,7 +427,72 @@ class TestReceiptDocsSweep(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            rc, out, err = _run_gc_ops(
+            with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value={}):
+                rc, out, err = _run_gc_ops(
+                    "receipt",
+                    "--repo", str(repo),
+                    "--artifact-root", str(artifact_root),
+                    "--base-sha", base_sha,
+                    "--head-sha", head_sha,
+                    "--ledger", str(approval_path),
+                    "--verify-status", "not-applicable",
+                    "--publish-mode", "ff_local",
+                    "--publish-outcome", "ff_local",
+                    "--workflow-id", "wf-docs-1",
+                    "--strict",
+                )
+            self.assertEqual(rc, 0, err)
+            rec = json.loads(out)
+            self.assertEqual(rec["warnings"], [])
+            self.assertEqual(rec["verify_status"], "not-applicable")
+            self.assertEqual(rec["vars"], {})
+            self.assertTrue((artifact_root / "receipt.json").is_file())
+            self.assertTrue((artifact_root / "receipt.md").is_file())
+            self.assertNotIn("Launch Vars", (artifact_root / "receipt.md").read_text(encoding="utf-8"))
+
+    def test_receipt_launch_vars_filtering_sorting_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            artifact_root = root / "artifacts"
+            artifact_root.mkdir()
+            base_sha = _init_git_repo(repo)
+            (repo / "README.md").write_text("# Demo\nUpdated\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "update")
+            head_sha = _git(repo, "rev-parse", "HEAD")
+
+            approval_path = artifact_root / "latest-approval.json"
+            approval_path.write_text(
+                json.dumps({
+                    "schema": "gc.evidence.approval.v1",
+                    "kind": "docs-sweep",
+                    "verdict": "approved",
+                    "approved_sha": head_sha,
+                    "open_blocking": 0,
+                }),
+                encoding="utf-8",
+            )
+
+            root_meta = {
+                "gc.var.scope": "docs/**",
+                "gc.var.mode": "full",
+                "gc.var.include_archive": False,
+                "gc.var.retries": 0,
+                "gc.var.none_val": None,
+                "gc.var.repro_cmd": "check `parse()` and ```code```",
+                "gc.var.topic": "line one\n\nline two",
+                "gc.var.empty_val": "   ",
+                "gc.var.binding_prefix": "x.",
+                "gc.var.binding_name": "x",
+                "gc.var.convoy_id": "cv-1",
+                "gc.var.rig_name": "demo",
+                "gc.var.artifact_root": str(artifact_root),
+                "gc.var.": "ignored",
+                "gc.build.base_sha": base_sha,
+            }
+            base_argv = (
                 "receipt",
                 "--repo", str(repo),
                 "--artifact-root", str(artifact_root),
@@ -436,16 +501,59 @@ class TestReceiptDocsSweep(unittest.TestCase):
                 "--ledger", str(approval_path),
                 "--verify-status", "not-applicable",
                 "--publish-mode", "ff_local",
-                "--publish-outcome", "ff_local",
-                "--workflow-id", "wf-docs-1",
+                "--publish-outcome", "landed",
+                "--workflow-id", "wf-vars-1",
                 "--strict",
             )
+
+            with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta):
+                rc, out, err = _run_gc_ops(*base_argv)
             self.assertEqual(rc, 0, err)
             rec = json.loads(out)
-            self.assertEqual(rec["warnings"], [])
-            self.assertEqual(rec["verify_status"], "not-applicable")
-            self.assertTrue((artifact_root / "receipt.json").is_file())
-            self.assertTrue((artifact_root / "receipt.md").is_file())
+            expected_vars = {
+                "include_archive": "false",
+                "mode": "full",
+                "repro_cmd": "check `parse()` and ```code```",
+                "retries": "0",
+                "scope": "docs/**",
+                "topic": "line one\n\nline two",
+            }
+            self.assertEqual(rec["vars"], expected_vars)
+            disk_text = (artifact_root / "receipt.json").read_text(encoding="utf-8")
+            self.assertEqual(json.loads(disk_text)["vars"], expected_vars)
+            self.assertEqual(list(json.loads(disk_text)["vars"].keys()), sorted(expected_vars))
+            md_text = (artifact_root / "receipt.md").read_text(encoding="utf-8")
+            self.assertIn(
+                "- **Launch Vars:** `include_archive=false`, `mode=full`, ```` repro_cmd=check `parse()` and ```code``` ````, `retries=0`, `scope=docs/**`, `topic=line one line two`",
+                md_text,
+            )
+
+            # Unreachable bd / OpsError must not break receipt generation (even under --strict).
+            with mock.patch.object(gc_ops, "_fetch_root_metadata", side_effect=gc_ops.OpsError("bd unavailable")):
+                rc, out, err = _run_gc_ops(*base_argv)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["vars"], {})
+            self.assertNotIn("Launch Vars", (artifact_root / "receipt.md").read_text(encoding="utf-8"))
+
+            # Teardown passes already-fetched root metadata directly without calling _fetch_root_metadata.
+            t_args = argparse.Namespace(root_id="wf-vars-1", artifact_root=str(artifact_root), tier="standard")
+            with mock.patch.object(gc_ops, "_fetch_root_metadata", side_effect=AssertionError("unexpected fetch")):
+                rc = gc_ops._teardown_receipt(
+                    t_args,
+                    {
+                        **root_meta,
+                        "gc.docs_sweep.base_sha": base_sha,
+                        "gc.docs_sweep.final_sha": head_sha,
+                    },
+                    repo,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads((artifact_root / "receipt.json").read_text(encoding="utf-8"))["vars"], expected_vars)
+
+            # Only internal keys -> empty vars dict and no Launch Vars line.
+            internal_only = {k: v for k, v in root_meta.items() if k.endswith(("binding_prefix", "binding_name", "convoy_id", "rig_name", "artifact_root"))}
+            self.assertEqual(gc_ops._extract_launch_vars(internal_only), {})
+            self.assertEqual(gc_ops._extract_launch_vars(None), {})
 
 
 class TestSimplifySweep(unittest.TestCase):

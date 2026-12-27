@@ -2807,7 +2807,40 @@ def _latest_verify_evidence(artifact_root: str, mode: str, head_sha: str) -> str
     return ""
 
 
-def cmd_receipt(args: argparse.Namespace) -> int:
+_RECEIPT_INTERNAL_VARS = frozenset({
+    "binding_prefix",
+    "binding_name",
+    "convoy_id",
+    "rig_name",
+    "artifact_root",
+})
+
+
+def _extract_launch_vars(meta: Mapping[str, Any] | None) -> dict[str, str]:
+    """Return sorted, non-empty gc.var.* launch variables minus internal plumbing keys."""
+    if not isinstance(meta, Mapping):
+        return {}
+    prefix = "gc.var."
+    out: dict[str, str] = {}
+    for key in sorted(k for k in meta if isinstance(k, str) and k.startswith(prefix)):
+        name = key[len(prefix):]
+        if not name or name in _RECEIPT_INTERNAL_VARS:
+            continue
+        val = _meta_str(meta, key)
+        if val:
+            out[name] = val
+    return out
+
+
+def _md_code_span(text: str) -> str:
+    """Wrap text in a CommonMark-safe inline code span."""
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith(("`", " ")) or text.endswith(("`", " ")) else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def cmd_receipt(args: argparse.Namespace, *, root_meta: Mapping[str, Any] | None = None) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
         emit_stderr_digest("receipt", [f"repo not found: {repo}"])
@@ -2857,6 +2890,17 @@ def cmd_receipt(args: argparse.Namespace) -> int:
             warnings.append(f"verification candidate_sha ({verification.get('candidate_sha') or '<missing>'}) != receipt head_sha ({head_sha})")
         warnings.extend(f"verification: {err}" for err in _validate_verify_evidence(verification))
 
+    if args.strict and warnings:
+        emit_stderr_digest("receipt", warnings)
+        return EXIT_FAIL
+
+    if root_meta is None and args.workflow_id:
+        try:
+            root_meta = _fetch_root_metadata(args.workflow_id, dry_run=True)
+        except OpsError:
+            root_meta = {}
+    launch_vars = _extract_launch_vars(root_meta)
+
     rec = {
         "schema": "gc.receipt.v1", "workflow_id": args.workflow_id or "", "tier": args.tier or "",
         "publish_mode": args.publish_mode or "ff_local", "publish_outcome": publish_outcome,
@@ -2868,6 +2912,7 @@ def cmd_receipt(args: argparse.Namespace) -> int:
             k: review.get(k, 0 if k.endswith(("blocking", "advisory", "count")) else "")
             for k in ("verdict", "reviewed_sha", "open_blocking", "open_advisory", "resolved_count")
         } if review else {},
+        "vars": launch_vars,
         "warnings": warnings,
     }
     md_lines = [
@@ -2881,15 +2926,18 @@ def cmd_receipt(args: argparse.Namespace) -> int:
     ]
     if rec["review"]:
         md_lines.append(f"- **Review:** `{rec['review']['verdict']}` (blocking={rec['review']['open_blocking']}, resolved={rec['review']['resolved_count']})")
+    if launch_vars:
+        formatted = ", ".join(
+            _md_code_span(f"{k}={' '.join(v.split())}")
+            for k, v in launch_vars.items()
+        )
+        md_lines.append(f"- **Launch Vars:** {formatted}")
     if warnings:
         md_lines.extend(["", "## Warnings", *[f"- {w}" for w in warnings]])
     if commits:
         md_lines.extend(["", "## Commits", *[f"- {c}" for c in commits]])
     md = "\n".join(md_lines) + "\n"
 
-    if args.strict and warnings:
-        emit_stderr_digest("receipt", warnings)
-        return EXIT_FAIL
     if args.artifact_root:
         art = Path(args.artifact_root)
         atomic_write_json(art / "receipt.json", rec)
@@ -3136,7 +3184,7 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
         argv += ["--verify-status", "not-applicable"]
     parsed = build_parser().parse_args(argv)
     with contextlib.redirect_stdout(io.StringIO()):
-        return int(parsed.func(parsed))
+        return int(cmd_receipt(parsed, root_meta=root))
 
 
 def cmd_teardown(args: argparse.Namespace) -> int:
