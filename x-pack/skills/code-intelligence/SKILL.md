@@ -80,6 +80,7 @@ Example Serena v2 REPL MCP server entry (single Python REPL tool, lazy LSP start
 ```
 
 ### 3. Language Server Notes (Python, Go, Rust)
+- **Idle LSP teardown (recommended):** Set `ls_idle_shutdown_minutes: 5` in `~/.serena/serena_config.yml` (default is `None`). Ephemeral ACP sessions tear down their LSPs when `sleep_after_idle` drains them, but persistent sessions (`x.mayor`, `x.rig-owner`) and reused worktree workers will otherwise keep idle LSPs resident in RAM indefinitely.
 - **Python:** Serena manages `pyright` automatically (pre-fetch with `serena download-ls-dependencies python`).
 - **Go:** Requires `go` on the host; `GOMODCACHE` is shared across worktrees so `gopls` resolves dependencies immediately.
 - **Rust:** Uses host `rustup` (`rustup component add rust-analyzer`); avoid sharing `CARGO_TARGET_DIR` across concurrent `rust-analyzer` worktrees to prevent lock contention.
