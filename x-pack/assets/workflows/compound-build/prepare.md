@@ -19,7 +19,7 @@ Prepare the workflow run: validate inputs, resolve canonical `REQUIREMENTS.md`, 
    - If missing, record `gc.requirements.status=bootstrap` (unless `enforce_mode: strict`).
 6. Generate bounded `repo-map.md` (`<= 40KB` for ACP safety):
    `python3 "$S/gc_ops.py" repo-map --repo "$LAUNCHER_ROOT" --output "$ARTIFACT_ROOT/repo-map.md" --max-bytes 40000`
-7. Freeze `BASE` via `"$S/resolve-base" "$BASE_REF"` only on first attempt (if `gc.context.base_sha` is already recorded on the root, reuse both `gc.context.base_sha` and `gc.context.base_branch` unchanged). When freezing `gc.context.base_branch`, strip `refs/heads/` and require an actual local branch (`CAND="${BASE_NAME#refs/heads/}"`; `git -C "$LAUNCHER_ROOT" show-ref --verify --quiet "refs/heads/$CAND"`), setting `""` on detached HEAD, tag, raw SHA, or remote-only ref. Persist plain scalars via `"$S/workflow-meta" set`:
+7. Freeze `BASE` only on first attempt (if `gc.context.base_sha` is already recorded on the root, reuse both `gc.context.base_sha` and `gc.context.base_branch` unchanged). Otherwise extract `BASE_REF="$(printf '%s\n' "$ROOT_DUMP" | jq -r '.["gc.var.base_ref"] // ""')"` and run `"$S/resolve-base" "$BASE_REF"`. When freezing `gc.context.base_branch`, strip `refs/heads/` and require an actual local branch (`CAND="${BASE_NAME#refs/heads/}"`; `git -C "$LAUNCHER_ROOT" show-ref --verify --quiet "refs/heads/$CAND"`), setting `""` on detached HEAD, tag, raw SHA, or remote-only ref. Persist plain scalars via `"$S/workflow-meta" set`:
    - `work_dir=$LAUNCHER_ROOT`, `gc.work_dir=$LAUNCHER_ROOT` (dual-written identically)
    - `gc.context.base_branch`, `gc.context.base_sha`, `gc.context.artifact_root=$ARTIFACT_ROOT`
    - `gc.requirements.{path,sha256,status,mode}`

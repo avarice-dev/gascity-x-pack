@@ -1,8 +1,8 @@
-Verify deterministic review resolution for Compound Engineering finalization (`review_mode={review_mode}`, routed to `run-operator`).
+Verify deterministic review resolution for Compound Engineering finalization (`gc.var.review_mode`, routed to `run-operator`).
 
 This step is **strictly read-only** — do NOT edit source files, create commits, or invoke remediation.
 
-1. Read workflow root metadata via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && "$S/workflow-meta" dump`.
+1. Read workflow root metadata via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && ROOT_DUMP="$("$S/workflow-meta" dump)"`.
 2. Confirm `gc.context.head_sha` is set and passing integration verify evidence exists under `$ARTIFACT_ROOT/evidence/checks/`.
    Then require the approval record for `$INT_SHA` and take its attempt (stop with `--outcome fail` if this prints nothing):
    ```bash
@@ -12,6 +12,8 @@ This step is **strictly read-only** — do NOT edit source files, create commits
    ```
 3. Generate and strictly verify the local receipt against the review ledger and the integration verification evidence for `$INT_SHA` (enforces matching reviewed/verified SHAs, zero open blockers, zero coverage errors, and passing verification):
    ```bash
+   TIER="$(printf '%s\n' "$ROOT_DUMP" | jq -r '.["gc.var.tier"] // ""')"
+   PUBLISH_MODE="$(printf '%s\n' "$ROOT_DUMP" | jq -r '.["gc.var.publish_mode"] // ""')"
    python3 "$S/gc_ops.py" receipt \
      --repo "$INT_WT" \
      --artifact-root "$ARTIFACT_ROOT" \

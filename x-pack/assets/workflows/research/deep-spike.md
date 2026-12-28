@@ -1,6 +1,6 @@
 Deep research lane: run an optional isolated empirical spike or benchmark when requested by `scope.md`.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`, `gc.var.run_spike`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`).
 2. Read `"$ARTIFACT_ROOT/scope.md"` and inspect `spike_needed` and `spike_spec` in its YAML frontmatter.
 3. **If `spike_needed` is `false`:**
    - Do NOT run any containers or experiments. Write `"$ARTIFACT_ROOT/spike.md"` (`schema: research.spike.v1`, `status: skipped`, `hypothesis: ""`, `verdict: skipped`).

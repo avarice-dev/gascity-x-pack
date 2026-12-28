@@ -7,11 +7,9 @@ Prepare the simplify-sweep baseline, repo map, and discovered quality gates.
    ROOT_DUMP="$("$S/workflow-meta" dump)" &&
    LAUNCHER_ROOT="$(git -C "${GC_RIG_ROOT:-${GC_DIR:-.}}" rev-parse --show-toplevel)" &&
    SWEEP_MODE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.mode"] // "sweep"')" &&
-   SCOPE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.scope"] // "all"')" &&
    COMPARE_REF="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.compare_ref"] // ""')" &&
    BASE_REF="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.base_ref"] // "HEAD"')" &&
    PUBLISH_MODE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.publish_mode"] // "branch"')" &&
-   MAX_ITEMS="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.max_items"] // "5"')" &&
    RAW_ART="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.artifact_root"] // ""')" &&
    if [ -n "$RAW_ART" ]; then
      case "$RAW_ART" in /*) ARTIFACT_ROOT="$RAW_ART" ;; *) ARTIFACT_ROOT="$LAUNCHER_ROOT/$RAW_ART" ;; esac

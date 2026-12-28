@@ -1,6 +1,6 @@
 Deep research lane: analyze repository architecture, constraints, existing patterns, git history, and test coverage relevant to the scoped topic.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`, `gc.var.depth`, `gc.var.output_mode`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`, `gc.var.depth`).
 2. Read `"$ARTIFACT_ROOT/scope.md"` (and `"$ARTIFACT_ROOT/context-input.md"` if present).
 3. Inspect relevant repository code, configs, tests, docs, and git history. Do NOT modify tracked repository files.
 4. Stay anchored to the scoped topic:

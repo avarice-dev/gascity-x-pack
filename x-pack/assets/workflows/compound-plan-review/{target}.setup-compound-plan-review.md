@@ -9,7 +9,7 @@ Prepare the per-iteration Compound Engineering plan-review context inside an iso
    Then write `$ITER_DIR/context.md` containing:
    - `$ARTIFACT_ROOT/user-request.md`
    - `gc.requirements.{path,sha256}` + compact query output (Rank 1 — immutable!)
-   - `$ARTIFACT_ROOT/requirements.md`, `$ARTIFACT_ROOT/implementation-plan.md`, optional `context_path`
+   - `$ARTIFACT_ROOT/requirements.md`, `$ARTIFACT_ROOT/implementation-plan.md`
    - prior iteration `apply-summary.md` / `report.md` (from `attempt-$((ATTEMPT-1))/`, when `ATTEMPT > 1`).
 5. Validate context bundle size (`<= 500KB` for ACP safety) via:
    `python3 "$S/gc_ops.py" validate-context --path "$ITER_DIR/context.md" --max-bytes 500000`

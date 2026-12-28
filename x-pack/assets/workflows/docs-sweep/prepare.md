@@ -7,7 +7,6 @@ Prepare the documentation sweep baseline, inventory, deterministic `doc-prescan`
    ROOT_DUMP="$("$S/workflow-meta" dump)" &&
    LAUNCHER_ROOT="$(git -C "${GC_RIG_ROOT:-${GC_DIR:-.}}" rev-parse --show-toplevel)" &&
    SCOPE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.scope"] // "all"')" &&
-   SWEEP_MODE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.mode"] // "full"')" &&
    INCLUDE_ARCHIVE="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.include_archive"] // "false"')" &&
    RAW_ART="$(printf '%s' "$ROOT_DUMP" | jq -r '.["gc.var.artifact_root"] // ""')" &&
    if [ -n "$RAW_ART" ]; then
