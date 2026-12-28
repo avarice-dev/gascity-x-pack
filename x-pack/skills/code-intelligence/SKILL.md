@@ -11,8 +11,8 @@ description: Optional two-tier code-intelligence guidance (semantic LSP/REPL for
 
 | Tier | Fragment | Intended Roles | Tool Class |
 |---|---|---|---|
-| **Semantic** | `code-intel-semantic` | `mayor`, `rig-owner`, `ce-plan`, `ce-work` | LSP / symbol-graph tools (e.g., Serena REPL `--agent-interface REPL --project-from-cwd`, or any equivalent LSP MCP/CLI) |
-| **Structural** | `code-intel-structural` | All other agents (reviewers, `ce-brainstorm`, `ce-compound`, `researcher`, synthesizers, etc.) | Stateless AST search CLIs (e.g., `ast-grep` on `PATH`, or any equivalent structural search tool) |
+| **Semantic** | `code-intel-semantic` | `mayor`, `rig-owner`, `ce-plan`, `ce-work`, code-reading reviewers (`ce-corr-rev`, `ce-sec-rev`, `ce-perf-rev`, `ce-maint-rev`, `ce-std-rev`, `ce-adv-rev`, `ce-test-rev`, `ce-api-rev`, `ce-rel-rev`, `ce-mig-rev`, `ce-fe-race-rev`, `ce-agent-rev`), `ce-brainstorm`, `researcher` | LSP / symbol-graph tools (e.g., Serena REPL) for outlines, symbol bodies, callers/references, and targeted edits; `ast-grep` as a fast pattern extra |
+| **Structural** | `code-intel-structural` | Artifact, ops, and plan-review roles (`run-operator`, `ce-cr-synth`, `ce-pr-synth`, `ce-compound`, `ce-deploy-ver`, `ce-coher-rev`, `ce-feas-rev`, `ce-scope-rev`, `ce-learnings`) | Stateless AST search CLIs (e.g., `ast-grep` on `PATH`) without spinning up an LSP |
 
 Neither fragment is enabled in `x-pack/pack.toml` `[agent_defaults]`. Both degrade cleanly: if no semantic or structural tool is available in a session, agents fall back to standard file read/search tools without failing.
 

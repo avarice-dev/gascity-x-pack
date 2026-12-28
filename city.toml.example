@@ -141,11 +141,12 @@ port = 3307
 #
 # Optional code-intelligence opt-in (see `x-pack/skills/code-intelligence/SKILL.md`):
 # - Add `append_fragments = ["code-intel-semantic"]` on `x.mayor`, `x.rig-owner`,
-#   `x.ce-plan`, and `x.ce-work` (and optionally route them to a provider alias
-#   with a semantic/LSP MCP server such as Serena REPL).
-# - Add `append_fragments = ["code-intel-structural"]` on all other agents
-#   (reviewers, researchers, etc.) and install a structural AST CLI (e.g., `ast-grep`)
-#   on `PATH`.
+#   `x.ce-plan`, `x.ce-work`, code-reading reviewers, `x.ce-brainstorm`, and
+#   `x.researcher` (uses `x-pack/overlay/.mcp.json` Serena REPL + `ast-grep`).
+# - Add `append_fragments = ["code-intel-structural"]` on artifact/ops/plan-review
+#   roles (`x.run-operator`, `x.ce-cr-synth`, `x.ce-pr-synth`, `x.ce-compound`,
+#   `x.ce-deploy-ver`, `x.ce-coher-rev`, `x.ce-feas-rev`, `x.ce-scope-rev`,
+#   `x.ce-learnings`).
 [[patches.agent]]
 name = "x.mayor"
 sleep_after_idle = "off"
