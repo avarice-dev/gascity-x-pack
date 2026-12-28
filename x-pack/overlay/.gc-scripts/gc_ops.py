@@ -3336,12 +3336,19 @@ def _plan_items(fm: dict[str, Any], list_key: str) -> list[dict[str, Any]]:
     return items
 
 
-def _simplify_sweep_units(fm: Mapping[str, Any], items: list[dict[str, Any]], body: str, max_items: int) -> list[dict[str, Any]]:
+def _simplify_sweep_units(
+    fm: Mapping[str, Any],
+    items: list[dict[str, Any]],
+    body: str,
+    max_items: int,
+    scope: str = "all",
+) -> list[dict[str, Any]]:
     """Validate and parse simplify-sweep.plan.v1 items with disjoint repo-relative files."""
     if fm.get("schema") != "simplify-sweep.plan.v1":
         raise ValueError(f"simplify-sweep plan schema must be 'simplify-sweep.plan.v1', got {fm.get('schema')!r}")
     if len(items) > max_items:
         raise ValueError(f"plan has {len(items)} items, exceeding max_items={max_items}")
+    in_scope = _load_check_module("validate_docs_sweep")._in_scope if scope != "all" else None
     parsed: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     claimed_files: dict[str, str] = {}
@@ -3369,6 +3376,8 @@ def _simplify_sweep_units(fm: Mapping[str, Any], items: list[dict[str, Any]], bo
                 raise ValueError(f"{uid}: REQUIREMENTS.md is read-only ({rel!r})")
             if any(part in _SIMPLIFY_SWEEP_EXCLUDED_DIRS for part in parts):
                 raise ValueError(f"{uid}: path in excluded directory ({rel!r})")
+            if in_scope is not None and not in_scope(rel, scope):
+                raise ValueError(f"{uid}: path {rel!r} is outside the sweep scope {scope!r}")
             if rel in claimed_files:
                 raise ValueError(f"{uid}: file {rel!r} overlaps with {claimed_files[rel]!r}")
             claimed_files[rel] = uid
@@ -3673,7 +3682,8 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             raw_max = _meta_str(root_meta, "gc.var.max_items") or "5"
             if not raw_max.isdigit() or int(raw_max) < 1:
                 raise ValueError(f"invalid max_items {raw_max!r} (expected positive integer)")
-            units = _simplify_sweep_units(fm, items, body, int(raw_max))
+            scope = _meta_str(root_meta, "gc.var.scope") or "all"
+            units = _simplify_sweep_units(fm, items, body, int(raw_max), scope=scope)
         else:
             units = (_build_units if is_build_mode else _docs_sweep_units)(items, body)
     except (ValueError, TypeError) as exc:

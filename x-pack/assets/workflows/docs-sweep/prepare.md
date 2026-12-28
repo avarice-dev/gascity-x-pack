@@ -30,7 +30,9 @@ Prepare the documentation sweep baseline, inventory, deterministic `doc-prescan`
 3. Read the target/source bead (two-step `bd show`, never `2>/dev/null | jq`) if `gc.source_bead_id` / `gc.input_convoy_id` is set.
 4. Run deterministic pre-scan and full stale-reference audit:
    ```bash
-   python3 "$S/gc_ops.py" doc-prescan --repo "$LAUNCHER_ROOT" --output "$ARTIFACT_ROOT/pre-scan.json" --format json &&
+   PRESCAN_ARGS=()
+   if [ "$INCLUDE_ARCHIVE" = "true" ]; then PRESCAN_ARGS=(--include-archive); fi
+   python3 "$S/gc_ops.py" doc-prescan --repo "$LAUNCHER_ROOT" ${PRESCAN_ARGS[@]+"${PRESCAN_ARGS[@]}"} --output "$ARTIFACT_ROOT/pre-scan.json" --format json &&
    python3 "$S/gc_ops.py" stale-refs --repo "$LAUNCHER_ROOT" --full --output "$ARTIFACT_ROOT/stale-refs.json" --no-fail-on-findings
    ```
 5. Inventory scoped `*.md` files (excluding `.git/`, `.beads/`, `.gc/`, `plans/`, `worktrees/`, `node_modules/`, `vendor/`, `.venv/`). **Exclude `docs/REQUIREMENTS.md` and root `REQUIREMENTS.md` from editable inventory** (authoritative read-only input, never scheduled for `EDIT-NN`!). Separate `docs/archive/` unless `INCLUDE_ARCHIVE == "true"`.

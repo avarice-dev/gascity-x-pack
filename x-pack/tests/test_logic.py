@@ -661,6 +661,30 @@ class TestSimplifySweep(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("max_items=2", err)
 
+            # gc.var.scope enforcement: directory prefix, globs, and "all"
+            scoped_plan = (
+                "---\nschema: simplify-sweep.plan.v1\nmode: sweep\nitems:\n"
+                "  - id: SIMP-01\n    title: A\n    files: [src/a.py]\n"
+                "  - id: SIMP-02\n    title: B\n    files: [lib/sub/b.py]\n---\n"
+            )
+            rc, _, err = run_mint(scoped_plan, {"gc.var.max_items": "2", "gc.var.scope": "src/"})
+            self.assertEqual(rc, 1)
+            self.assertIn("outside the sweep scope", err)
+            self.assertIn("lib/sub/b.py", err)
+
+            rc, out, err = run_mint(scoped_plan, {"gc.var.max_items": "2", "gc.var.scope": "src/*.py lib/**/*.py"})
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["items"], ["SIMP-01", "SIMP-02"])
+
+            rc, _, err = run_mint(scoped_plan, {"gc.var.max_items": "2", "gc.var.scope": "src/*.py lib/*.py"})
+            self.assertEqual(rc, 1)
+            self.assertIn("outside the sweep scope", err)
+            self.assertIn("lib/sub/b.py", err)
+
+            rc, out, err = run_mint(scoped_plan, {"gc.var.max_items": "2", "gc.var.scope": "all"})
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["items"], ["SIMP-01", "SIMP-02"])
+
     def test_integrate_code_dispositions_and_no_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
