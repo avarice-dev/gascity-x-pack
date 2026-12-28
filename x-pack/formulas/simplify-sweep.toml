@@ -51,7 +51,7 @@ description = "Directory for sweep working artifacts (blank defaults to <rig-roo
 default = ""
 
 [vars.worker_target]
-description = "Agent role base name (binding_prefix applied automatically) for each simplification item and review-loop resolve-findings."
+description = "Agent role base name (binding_prefix applied automatically) for review-loop resolve-findings. Note: [steps.drain] does not forward worker_target to drained child workflows (simplify-sweep-item), which use their own default unless launched separately."
 default = "ce-work"
 
 [vars.binding_prefix]

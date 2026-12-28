@@ -97,7 +97,7 @@ ROOT_JSON="$BEAD_JSON"
 [ -n "$REPO_PATH" ] || REPO_PATH="$(resolve_rig_root "$SCRIPT_DIR")"
 
 ARTIFACT_ROOT_ARG="$ARTIFACT_ROOT"
-[ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(first_meta "$ROOT_JSON" gc.context.artifact_root gc.var.artifact_root)"
+[ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
 
 resolve_attempt() {
   ATTEMPT="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" | jq -r '.attempt // ""')"

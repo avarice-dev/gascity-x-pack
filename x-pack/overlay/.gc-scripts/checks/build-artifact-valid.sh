@@ -6,8 +6,8 @@ set -euo pipefail
 # The checked formula step names its artifact contract in step metadata:
 #   gc.artifact.schema - expected schema id (e.g. gc.build.requirements.v1)
 #
-# Artifact paths are derived by convention from gc.context.artifact_root
-# (fallback gc.var.artifact_root), schema, anchor_id, and attempt.
+# Artifact paths are derived by convention from gc.context.artifact_root,
+# schema, anchor_id, and attempt.
 #
 # The step bead (and the ralph control bead cloned from it) carries that
 # metadata, so this script reads $GC_BEAD_ID, resolves the workflow root via
@@ -76,9 +76,8 @@ CTX_JSON="$(resolve_context_json "$SCRIPT_DIR/../gc_ops.py" --bead-id "$BEAD_ID"
 ANCHOR_ID="$(printf '%s' "$CTX_JSON" | jq -r '.anchor_id // ""')"
 
 ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
-[ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.var.artifact_root")"
 [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(printf '%s' "$CTX_JSON" | jq -r '.artifact_root // ""')"
-[ -n "$ARTIFACT_ROOT" ] || fail "no artifact_root recorded on workflow root ${ROOT_ID:-$BEAD_ID} (checked gc.context.artifact_root, gc.var.artifact_root)"
+[ -n "$ARTIFACT_ROOT" ] || fail "no gc.context.artifact_root recorded on workflow root ${ROOT_ID:-$BEAD_ID}"
 
 case "$ARTIFACT_ROOT" in
   /*) ;;

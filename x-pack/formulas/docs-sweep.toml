@@ -42,7 +42,7 @@ default = "false"
 enum = ["true", "false"]
 
 [vars.worker_target]
-description = "Agent role base name (binding_prefix applied automatically) for each 1-2 doc edit bead (edit-docs) and review-loop fix-findings."
+description = "Agent role base name (binding_prefix applied automatically) for review-loop fix-findings. Note: [steps.drain] does not forward worker_target to drained child workflows (docs-sweep-edit), which use their own default unless launched separately."
 default = "ce-work"
 
 [vars.publish_mode]

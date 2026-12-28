@@ -1897,3 +1897,75 @@ class TestBugfixCanonicalFlow(unittest.TestCase):
             ):
                 ctx_anchor = gc_ops.resolve_execution_context(bead_id="step-item")
             self.assertEqual(ctx_anchor["repo_path"], str(anchor_wt))
+
+    def test_resolve_context_requires_canonical_artifact_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wf_id = "wf-art-canon"
+            launcher, wt, art, base_sha, _head_sha = self._setup_bugfix_repo(Path(tmp), wf_id)
+            root_meta = {
+                "gc.work_dir": str(launcher),
+                "gc.context.worktree": str(wt),
+                "gc.context.base_sha": base_sha,
+                "gc.var.artifact_root": str(art),
+            }
+            step_meta = {"gc.root_bead_id": wf_id, "gc.work_dir": str(launcher)}
+            with mock.patch.object(
+                gc_ops,
+                "_fetch_bead_meta_with_retry",
+                side_effect=[({}, step_meta), ({}, root_meta)],
+            ):
+                ctx = gc_ops.resolve_execution_context(bead_id="step-post-prepare")
+            self.assertEqual(ctx["artifact_root"], "")
+
+            root_with_canonical = {**root_meta, "gc.context.artifact_root": str(art / "canon")}
+            with mock.patch.object(
+                gc_ops,
+                "_fetch_bead_meta_with_retry",
+                side_effect=[({}, step_meta), ({}, root_with_canonical)],
+            ):
+                ctx_canon = gc_ops.resolve_execution_context(bead_id="step-post-prepare")
+            self.assertEqual(ctx_canon["artifact_root"], str(art / "canon"))
+
+    def test_formula_defaults_and_cmd_publish_fails_closed_without_mode(self) -> None:
+        expected = {
+            "compound-build": ("ff_local", "standard"),
+            "compound-bugfix": ("ff_local", "tiny"),
+            "docs-sweep": ("ff_local", "standard"),
+            "simplify-sweep": ("branch", "standard"),
+        }
+        self.assertEqual(gc_ops._FORMULA_DEFAULTS, expected)
+        for name, (want_mode, want_tier) in expected.items():
+            root = {
+                "gc.formula_name": f"x.{name}",
+                "gc.context.base_branch": "main",
+                "gc.context.branch": f"{name}/wf-1",
+            }
+            self.assertEqual(gc_ops._formula_defaults(root), (want_mode, want_tier))
+            refs = gc_ops._destination_refs(root)
+            if want_mode == "branch":
+                self.assertIn(f"refs/heads/{name}/wf-1", refs)
+            else:
+                self.assertNotIn(f"refs/heads/{name}/wf-1", refs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wf_id = "wf-no-mode"
+            launcher, wt, art, base_sha, head_sha = self._setup_bugfix_repo(Path(tmp), wf_id)
+            meta = {
+                "gc.formula_name": "x.compound-bugfix",
+                "gc.work_dir": str(launcher),
+                "gc.context.artifact_root": str(art),
+                "gc.context.worktree": str(wt),
+                "gc.context.branch": f"bugfix/{wf_id}",
+                "gc.context.base_sha": base_sha,
+                "gc.context.base_branch": "main",
+                "gc.context.head_sha": head_sha,
+            }
+            recorded_meta: list[str] = []
+            with (
+                mock.patch.object(gc_ops, "_fetch_bead_meta_with_retry", return_value=({}, meta)),
+                mock.patch.object(gc_ops, "_set_root_meta", side_effect=lambda _r, u: recorded_meta.extend(u)),
+            ):
+                rc = gc_ops.cmd_publish(argparse.Namespace(kind="bugfix", root_id=wf_id))
+            self.assertNotEqual(rc, gc_ops.EXIT_OK)
+            self.assertIn("gc.publish.outcome=failed", recorded_meta)
+            self.assertTrue(any("gc.var.publish_mode" in u for u in recorded_meta))

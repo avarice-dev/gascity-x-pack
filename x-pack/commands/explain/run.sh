@@ -78,6 +78,7 @@ result = {
     "formula": str(meta.get("gc.formula_name") or ""),
     "kind": str(meta.get("gc.kind") or ""),
     "work_dir": str(meta.get("gc.work_dir") or bead.get("work_dir") or ""),
+    # Fall back to gc.var.artifact_root only for pre-prepare failures before gc.context.artifact_root is written.
     "artifact_root": str(meta.get("gc.context.artifact_root") or meta.get("gc.var.artifact_root") or ""),
     "metadata": meta,
 }

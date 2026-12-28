@@ -41,6 +41,8 @@ In commands below, `<binding>` denotes the import binding under which this pack 
    | `research` | `depth=light\|deep`, `output_mode=report\|grill-me`, `run_spike=auto\|always\|never`, `slug`, `context_path` (optional), `artifact_root` (optional) | `output_mode=grill-me` emits a decision dossier (`## Decision Matrix`); `run_spike=always` is rejected in `depth=light`. |
    | `docs-sweep` | `mode=full\|fact-check\|simplify`, `scope` (space-separated paths/globs or `all`), `include_archive=true`, `worker_target`, `artifact_root` (optional) | `docs/archive/README.md` stays editable even when `include_archive=false`. |
    | `simplify-sweep` | `mode=sweep\|audit\|diff`, `compare_ref`, `max_items` (default `5`), `base_ref`, `worker_target`, `artifact_root` (optional) | Defaults to `publish_mode=branch` (others default to `ff_local`); `mode=diff` requires `compare_ref`; `ff_local` requires `base_ref` to resolve to a local branch. |
+
+   > **Note on `worker_target` inheritance:** Gas City v1.5.1 `[steps.drain]` only auto-inherits `binding_prefix` — it does **not** forward parent launch vars such as `worker_target` to drained child workflows (`compound-work`, `compound-work-item`, `docs-sweep-edit`, `simplify-sweep-item`). `--var worker_target=...` applies only to in-formula and `expand_vars`-forwarded steps (`implement-tiny`, `integrate-implementation`, `apply-review-findings`, `fix-findings`, `resolve-findings`).
 4. **Launch formulas (inspect target agents via `gc agent list --json` and formula vars via `gc formula show <formula-name> --json`):**
    ```bash
    gc sling <target-agent> <bead-or-convoy-id> --on <formula-name> \

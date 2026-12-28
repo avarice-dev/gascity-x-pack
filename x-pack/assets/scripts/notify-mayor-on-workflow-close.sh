@@ -179,6 +179,7 @@ if [ -n "$CANDIDATE_IDS" ]; then
         FORMULA="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.formula_name" // .title // ""')"
         STEP_ID="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.step_id" // ""')"
         ROOT_ID="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.root_bead_id" // ""')"
+        # Fall back to gc.var.artifact_root only when a workflow closes before prepare writes gc.context.artifact_root.
         ARTIFACT_ROOT="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.context.artifact_root" // .metadata."gc.var.artifact_root" // ""')"
         FINAL_REPORT=""
         if [ -n "$ARTIFACT_ROOT" ] && [ -f "${ARTIFACT_ROOT%/}/factory-run.md" ]; then

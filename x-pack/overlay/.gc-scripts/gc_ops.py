@@ -2995,8 +2995,10 @@ def _list_beads(*selector: str) -> list[dict[str, Any]]:
 
 
 _FORMULA_DEFAULTS: dict[str, tuple[str, str]] = {
-    "simplify-sweep": ("branch", "standard"),
+    "compound-build": ("ff_local", "standard"),
     "compound-bugfix": ("ff_local", "tiny"),
+    "docs-sweep": ("ff_local", "standard"),
+    "simplify-sweep": ("branch", "standard"),
 }
 
 
@@ -4243,7 +4245,7 @@ _CTX_WORKTREE_KEYS = ("gc.context.worktree",)
 _CTX_WD_KEYS = (*_CTX_WORKTREE_KEYS, "gc.work_dir", "work_dir")
 _CTX_BASE_KEYS = ("gc.context.base_sha", "base_sha")
 _CTX_HEAD_KEYS = ("gc.context.head_sha", "commit_sha", "head_sha")
-_CTX_ART_KEYS = ("gc.context.artifact_root", "gc.var.artifact_root")
+_CTX_ART_KEYS = ("gc.context.artifact_root",)
 
 
 def resolve_execution_context(
@@ -5402,6 +5404,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
     root_id = args.root_id or os.environ.get("GC_ROOT_BEAD_ID") or _current_root_id()
     pub = _Publication(args.kind, root_id, _fetch_bead_meta_with_retry(root_id)[1])
     try:
+        # Fail closed when gc.var.publish_mode is unset: never silently mutate launcher git state
+        # from an inferred default (teardown/receipt use _FORMULA_DEFAULTS for read-only reporting).
         pub.mode = pub.need("gc.var.publish_mode")
         if pub.mode not in PUBLISH_MODES:
             raise PublishError(f"invalid publish_mode '{pub.mode}' (expected {'|'.join(PUBLISH_MODES)})")

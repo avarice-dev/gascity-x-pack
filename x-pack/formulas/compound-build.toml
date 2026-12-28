@@ -63,7 +63,7 @@ default = "agent"
 enum = ["agent", "report"]
 
 [vars.worker_target]
-description = "Agent role base name (binding_prefix applied automatically) for implement-tiny, drained work items, integrate-implementation, and apply-review-findings."
+description = "Agent role base name (binding_prefix applied automatically) for implement-tiny, integrate-implementation, and apply-review-findings (via expand_vars). Note: [steps.drain] does not forward worker_target to drained child workflows (compound-work / compound-work-item), which use their own default unless launched separately."
 default = "ce-work"
 
 [vars.publish_mode]
