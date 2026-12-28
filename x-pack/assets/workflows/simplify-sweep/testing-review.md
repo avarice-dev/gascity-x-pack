@@ -1,7 +1,7 @@
 Review the integrated `simplify-sweep` diff for **testing** (verification strength, preserved assertions, regression coverage on simplified paths).
 
-1. Read `gc.simplify_sweep.{artifact_root,worktree,base_sha,no_changes}` from workflow root (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && ROOT_ID="$("$S/workflow-meta" root-id)" && "$S/workflow-meta" dump`).
-2. If `gc.simplify_sweep.no_changes == "true"`, close immediately via `"$S/finish-work" --outcome pass "No code changes to review (no_changes=true)"`.
+1. Read `gc.context.{artifact_root,worktree,base_sha,no_changes}` from workflow root (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && ROOT_ID="$("$S/workflow-meta" root-id)" && "$S/workflow-meta" dump`).
+2. If `gc.context.no_changes == "true"`, close immediately via `"$S/finish-work" --outcome pass "No code changes to review (no_changes=true)"`.
 3. Resolve `ATTEMPT`, `REVIEWED_SHA`, and `REVIEW_DIR`:
    ```bash
    ATTEMPT="$(python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt)" &&

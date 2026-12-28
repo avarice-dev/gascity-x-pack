@@ -1,7 +1,7 @@
 Synthesize `correctness`, `maintainability`, and `testing` review lane outputs using `gc_ops.py review-ledger`.
 
-1. Read `gc.simplify_sweep.{artifact_root,worktree,no_changes}` from workflow root (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && ROOT_ID="$("$S/workflow-meta" root-id)" && "$S/workflow-meta" dump`).
-2. If `gc.simplify_sweep.no_changes == "true"`, record `gc.simplify_sweep.review_verdict=pass` on workflow root and close via `"$S/finish-work" --outcome pass --meta "gc.simplify_sweep.review_verdict=pass" "No code changes to synthesize"`.
+1. Read `gc.context.{artifact_root,worktree,no_changes}` from workflow root (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && ROOT_ID="$("$S/workflow-meta" root-id)" && "$S/workflow-meta" dump`).
+2. If `gc.context.no_changes == "true"`, close via `"$S/finish-work" --outcome pass "No code changes to synthesize"`.
 3. Resolve `ATTEMPT`, `REVIEWED_SHA`, and `REVIEW_DIR`:
    ```bash
    ATTEMPT="$(python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt)" &&
@@ -20,10 +20,5 @@ Synthesize `correctness`, `maintainability`, and `testing` review lane outputs u
    python3 "$S/gc_ops.py" findings-mechanics "${BIND[@]}" &&
    python3 "$S/gc_ops.py" review-ledger "${BIND[@]}" "${PRIOR[@]}" --max-attempts 3 --output "$REVIEW_DIR/ledger.json"
    ```
-7. Set `VERDICT=pass` if `ledger.json` has `verdict == "approved"` and `open_blocking == 0`, else `needs-fixes`. Record on workflow root:
-   ```bash
-   "$S/workflow-meta" set "gc.simplify_sweep.review_verdict=$VERDICT" \
-     "gc.simplify_sweep.reviewed_sha=$REVIEWED_SHA" \
-     "gc.simplify_sweep.review_ledger_path=$REVIEW_DIR/ledger.json"
-   ```
-8. Close via `"$S/finish-work" --outcome pass --meta "gc.simplify_sweep.review_verdict=$VERDICT" "Review synthesis complete (verdict=$VERDICT)"`.
+7. Set `VERDICT=pass` if `ledger.json` has `verdict == "approved"` and `open_blocking == 0`, else `needs-fixes`. (`review-approved.sh` reads `$REVIEW_DIR/ledger.json` directly.)
+8. Close via `"$S/finish-work" --outcome pass "Review synthesis complete (verdict=$VERDICT)"`.

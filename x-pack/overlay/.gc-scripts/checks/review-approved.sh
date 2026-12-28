@@ -51,10 +51,7 @@ ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
 
 case "$KIND" in
   design|implementation|report) ROOT_KEY="gc.build.artifact_root" ;;
-  docs-sweep) ROOT_KEY="gc.docs_sweep.artifact_root" ;;
-  simplify-sweep) ROOT_KEY="gc.simplify_sweep.artifact_root" ;;
-  research) ROOT_KEY="gc.context.artifact_root" ;;
-  bugfix) ROOT_KEY="gc.context.artifact_root" ;;
+  docs-sweep|simplify-sweep|research|bugfix) ROOT_KEY="gc.context.artifact_root" ;;
   *)
     echo "review-approved: invalid or missing --kind / gc.review.kind '$KIND'" >&2
     usage >&2

@@ -5,7 +5,7 @@ Load BOTH `code-simplification/SKILL.md` AND `boring-engineering/SKILL.md` (`{{.
 ## Task: Evaluate and simplify your assigned item
 
 1. Resolve `<source-anchor-id>` (`gc.input_convoy_id` -> `gc.drain_member_id` if synthetic drain-unit convoy; two-step `bd show`).
-2. Read `gc.work_dir` (verify equal to `work_dir`), `base_sha`, `owned_files` (**hard boundary**, never `REQUIREMENTS.md` or `docs/REQUIREMENTS.md`), `gc.simplify_sweep.artifact_root`, `sweep_item`, and the item description. `cd "$WORKTREE"` (never edit the launcher checkout).
+2. Read `gc.work_dir` (verify equal to `work_dir`), `base_sha`, `owned_files` (**hard boundary**, never `REQUIREMENTS.md` or `docs/REQUIREMENTS.md`), `gc.context.artifact_root` (propagated by `mint-convoy`), `sweep_item`, and the item description. `cd "$WORKTREE"` (never edit the launcher checkout).
 3. Inspect the code, callers, and tests. Choose one of three clean dispositions:
    - **`simplified`**: apply the smallest coherent simplification strictly inside `owned_files`, verify observable behavior is preserved by running relevant project checks/tests, verify `git status --porcelain` is clean after committing only `owned_files`, and record `commit_sha=$(git rev-parse HEAD)` and `disposition=simplified` on `<source-anchor-id>`.
    - **`unnecessary`**: current code is already clear or the proposed change only shifts complexity. Leave the worktree clean at `HEAD == base_sha`, and record `commit_sha=$BASE_SHA`, `disposition=unnecessary`, and `disposition_reason=<brief reason>` on `<source-anchor-id>`.

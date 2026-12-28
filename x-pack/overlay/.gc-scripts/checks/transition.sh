@@ -98,8 +98,7 @@ ROOT_JSON="$BEAD_JSON"
 
 ARTIFACT_ROOT_ARG="$ARTIFACT_ROOT"
 [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(first_meta "$ROOT_JSON" \
-  gc.context.artifact_root gc.artifact_root gc.build.artifact_root \
-  gc.docs_sweep.artifact_root gc.simplify_sweep.artifact_root gc.var.artifact_root)"
+  gc.context.artifact_root gc.artifact_root gc.build.artifact_root gc.var.artifact_root)"
 
 resolve_attempt() {
   ATTEMPT="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" | jq -r '.attempt // ""')"
@@ -188,11 +187,8 @@ case "$ACTION" in
       build)
         PLAN_PATH="${PLAN_ARG:-$(first_meta "$ROOT_JSON" gc.build.decomposition_path gc.decomposition_path gc.plan_path gc.build.plan_path gc.var.plan_path)}"
         ;;
-      docs-sweep)
-        PLAN_PATH="${PLAN_ARG:-$(first_meta "$ROOT_JSON" gc.docs_sweep.plan_path gc.plan_path gc.decomposition_path gc.var.plan_path gc.build.decomposition_path)}"
-        ;;
-      simplify-sweep)
-        PLAN_PATH="${PLAN_ARG:-$(first_meta "$ROOT_JSON" gc.simplify_sweep.plan_path gc.plan_path gc.var.plan_path)}"
+      docs-sweep|simplify-sweep)
+        PLAN_PATH="${PLAN_ARG:-${ARTIFACT_ROOT:+$ARTIFACT_ROOT/sweep-plan.md}}"
         ;;
       *) fail_artifact "mint-convoy requires gc.transition.mode=build|docs-sweep|simplify-sweep (got '${MINT_MODE:-<unset>}')" ;;
     esac

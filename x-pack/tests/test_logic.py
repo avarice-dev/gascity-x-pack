@@ -542,13 +542,59 @@ class TestReceiptDocsSweep(unittest.TestCase):
                     t_args,
                     {
                         **root_meta,
-                        "gc.docs_sweep.base_sha": base_sha,
-                        "gc.docs_sweep.final_sha": head_sha,
+                        "gc.context.base_sha": base_sha,
+                        "gc.context.head_sha": head_sha,
                     },
                     repo,
                 )
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads((artifact_root / "receipt.json").read_text(encoding="utf-8"))["vars"], expected_vars)
+
+            # docs-sweep count=0 short-circuit receipt: no approval file, gc.publish.outcome=skipped -> verify_status=not-applicable.
+            ds_art = root / "ds-empty"
+            ds_art.mkdir()
+            ds_args = argparse.Namespace(root_id="wf-docs-empty", artifact_root=str(ds_art), tier="standard")
+            rc = gc_ops._teardown_receipt(
+                ds_args,
+                {
+                    "gc.formula": "x.docs-sweep",
+                    "gc.context.base_sha": base_sha,
+                    "gc.context.head_sha": base_sha,
+                    "gc.context.no_changes": "true",
+                    "gc.mint.item_count": "0",
+                    "gc.publish.outcome": "skipped",
+                },
+                repo,
+            )
+            self.assertEqual(rc, 0)
+            ds_rec = json.loads((ds_art / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(ds_rec["verify_status"], "not-applicable")
+            self.assertEqual(ds_rec["publish_outcome"], "skipped")
+
+            # _reduce_docs_sweep derives review paths and enforces frontmatter verdict + blocking_count without root verdict key.
+            ds_rev = ds_art / "evidence" / "review" / "docs-sweep" / "attempt-1"
+            ds_rev.mkdir(parents=True)
+            for fname, stage, verdict in (
+                ("fact-check.md", "fact-check", "pass"),
+                ("loss-and-style-check.md", "loss-and-style-check", "pass"),
+                ("review-synthesis.md", "synthesize-review", "pass"),
+            ):
+                (ds_rev / fname).write_text(
+                    f"---\nschema: docs-sweep.review.v1\nstage: {stage}\nverdict: {verdict}\n"
+                    f"workflow_id: wf-docs-1\nattempt: 1\nreviewed_sha: {head_sha}\n"
+                    f"blocking_count: 0\nnon_blocking_count: 0\nfindings: []\n---\n\nOK.\n",
+                    encoding="utf-8",
+                )
+            ds_owner = {"id": "s-ds-1", "metadata": {"gc.outcome": "pass"}}
+            ds_review = gc_ops._Review(
+                "wf-docs-1", "docs-sweep", 1, ds_art,
+                {"gc.context.base_sha": base_sha, "gc.context.worktree": str(repo)},
+                ds_owner,
+            )
+            rec_ds, reasons_ds = gc_ops._reduce_docs_sweep(ds_review)
+            self.assertEqual(reasons_ds, [])
+            self.assertEqual(rec_ds["open_blocking"], 0)
+            self.assertEqual(rec_ds["completed_reviews"], ["fact-check", "loss-and-style-check", "synthesize-review"])
 
             # Only internal keys -> empty vars dict and no Launch Vars line.
             internal_only = {k: v for k, v in root_meta.items() if k.endswith(("binding_prefix", "binding_name", "convoy_id", "rig_name", "artifact_root"))}
@@ -564,7 +610,7 @@ class TestSimplifySweep(unittest.TestCase):
             def run_mint(plan_text: str, root_meta: dict[str, Any] | None = None) -> tuple[int, str, str]:
                 plan = root / "sweep-plan.md"
                 plan.write_text(plan_text, encoding="utf-8")
-                with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta or {"gc.simplify_sweep.max_items": "2"}):
+                with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta or {"gc.var.max_items": "2"}):
                     return _run_gc_ops("mint-convoy", "--root", "cs-1", "--plan", str(plan), "--mode", "simplify-sweep", "--dry-run")
 
             # Valid disjoint items pass
@@ -624,10 +670,10 @@ class TestSimplifySweep(unittest.TestCase):
             base_sha = _init_git_repo(repo, {"src/a.py": "x = 1\n", "src/b.py": "y = 2\n"})
             root_meta = {
                 "gc.work_dir": str(repo),
-                "gc.simplify_sweep.base_sha": base_sha,
-                "gc.simplify_sweep.artifact_root": str(art),
-                "gc.simplify_sweep.item_count": "2",
-                "gc.simplify_sweep.convoy_id": "conv-1",
+                "gc.context.base_sha": base_sha,
+                "gc.context.artifact_root": str(art),
+                "gc.mint.item_count": "2",
+                "gc.mint.convoy_id": "conv-1",
             }
 
             # Case 1: all items unnecessary / deferred -> clean no_changes=True
@@ -650,7 +696,7 @@ class TestSimplifySweep(unittest.TestCase):
             res = json.loads(out)
             self.assertTrue(res["no_changes"])
             self.assertEqual(res["simplified"], 0)
-            self.assertTrue(any("gc.simplify_sweep.no_changes=true" in c for c in bd_calls))
+            self.assertTrue(any("gc.context.no_changes=true" in c for c in bd_calls))
 
             # Case 2: one simplified commit + one deferred -> cherry-picks onto simplify-sweep/cs-1
             _git(repo, "checkout", "--detach", base_sha)
@@ -685,10 +731,10 @@ class TestSimplifySweep(unittest.TestCase):
             _git(repo, "commit", "-m", "simplify")
             head_sha = _git(repo, "rev-parse", "HEAD")
 
-            owner = {"id": "s-1", "metadata": {"gc.outcome": "pass", "gc.simplify_sweep.review_verdict": "pass"}}
+            owner = {"id": "s-1", "metadata": {"gc.outcome": "pass"}}
 
             # 1. Clean no_changes approves without requiring ledger files
-            nc_review = gc_ops._Review("cs-1", "simplify-sweep", 1, art, {"gc.simplify_sweep.base_sha": base_sha, "gc.simplify_sweep.no_changes": "true"}, owner)
+            nc_review = gc_ops._Review("cs-1", "simplify-sweep", 1, art, {"gc.context.base_sha": base_sha, "gc.context.no_changes": "true"}, owner)
             rec, reasons = gc_ops._reduce_simplify_sweep(nc_review)
             self.assertEqual(reasons, [])
             self.assertEqual(rec["open_blocking"], 0)
@@ -702,11 +748,10 @@ class TestSimplifySweep(unittest.TestCase):
             (rdir / "ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
 
             root_meta = {
-                "gc.simplify_sweep.base_sha": base_sha,
-                "gc.simplify_sweep.worktree": str(repo),
-                "gc.simplify_sweep.final_sha": head_sha,
-                "gc.simplify_sweep.reviewed_sha": head_sha,
-                "gc.simplify_sweep.no_changes": "false",
+                "gc.context.base_sha": base_sha,
+                "gc.context.worktree": str(repo),
+                "gc.context.head_sha": head_sha,
+                "gc.context.no_changes": "false",
             }
             rec, reasons = gc_ops._reduce_simplify_sweep(gc_ops._Review("cs-1", "simplify-sweep", 1, art, root_meta, owner))
             self.assertEqual(reasons, [])
@@ -716,6 +761,9 @@ class TestSimplifySweep(unittest.TestCase):
             (rdir / "ledger.json").write_text(json.dumps({**ledger, "open_blocking": 1, "verdict": "changes_required"}), encoding="utf-8")
             _, reasons = gc_ops._reduce_simplify_sweep(gc_ops._Review("cs-1", "simplify-sweep", 1, art, root_meta, owner))
             self.assertTrue(any("open_blocking=1" in r for r in reasons))
+
+            # 4. x.simplify-sweep default publish_mode is "branch"
+            self.assertEqual(gc_ops._formula_defaults({"gc.formula": "x.simplify-sweep"}), ("branch", "standard"))
 
     def test_prepare_sweep_ref_branch_and_mode_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -869,10 +917,10 @@ class TestSimplifySweep(unittest.TestCase):
 
             root_meta = {
                 "gc.work_dir": str(repo),
-                "gc.simplify_sweep.base_sha": base_sha,
-                "gc.simplify_sweep.artifact_root": str(art),
-                "gc.simplify_sweep.item_count": "1",
-                "gc.simplify_sweep.convoy_id": "conv-1",
+                "gc.context.base_sha": base_sha,
+                "gc.context.artifact_root": str(art),
+                "gc.mint.item_count": "1",
+                "gc.mint.convoy_id": "conv-1",
             }
 
             def run_integrate(bead_meta: dict[str, str]) -> tuple[int, str, str]:
@@ -1044,7 +1092,7 @@ class TestSimplifySweep(unittest.TestCase):
             audit_meta = {
                 "gc.var.mode": "audit",
                 "gc.var.max_items": "5",
-                "gc.simplify_sweep.base_sha": base_sha,
+                "gc.context.base_sha": base_sha,
             }
             with mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=audit_meta):
                 rc, _, err = _run_gc_ops(
@@ -1077,14 +1125,14 @@ class TestSimplifySweep(unittest.TestCase):
                 root_id="r-pub", kind="simplify-sweep", mode="branch",
                 meta={
                     "gc.work_dir": str(repo),
-                    "gc.simplify_sweep.artifact_root": str(art),
-                    "gc.simplify_sweep.base_sha": base_sha,
-                    "gc.simplify_sweep.no_changes": "true",
+                    "gc.context.artifact_root": str(art),
+                    "gc.context.base_sha": base_sha,
+                    "gc.context.no_changes": "true",
                 },
             )
             updates = gc_ops._publish_reviewed(pub_no_changes)
-            self.assertIn("gc.simplify_sweep.publish_action=no_changes", updates)
-            self.assertIn(f"gc.simplify_sweep.published_sha={base_sha}", updates)
+            self.assertIn("gc.publish.outcome=skipped", updates)
+            self.assertIn(f"gc.context.head_sha={base_sha}", updates)
 
             # Normal branch + ff_local publish using an isolated sweep worktree.
             _git(repo, "checkout", "main")
@@ -1100,24 +1148,23 @@ class TestSimplifySweep(unittest.TestCase):
             }), encoding="utf-8")
             base_pub_meta = {
                 "gc.work_dir": str(repo),
-                "gc.simplify_sweep.artifact_root": str(art),
-                "gc.simplify_sweep.base_sha": base_sha,
-                "gc.simplify_sweep.base_branch": "main",
-                "gc.simplify_sweep.branch": "simplify-sweep/r-pub",
-                "gc.simplify_sweep.worktree": str(wt),
-                "gc.simplify_sweep.final_sha": head_sha,
-                "gc.simplify_sweep.review_verdict": "pass",
+                "gc.context.artifact_root": str(art),
+                "gc.context.base_sha": base_sha,
+                "gc.context.base_branch": "main",
+                "gc.context.branch": "simplify-sweep/r-pub",
+                "gc.context.worktree": str(wt),
+                "gc.context.head_sha": head_sha,
             }
             branch_updates = gc_ops._publish_reviewed(
                 gc_ops._Publication(root_id="r-pub", kind="simplify-sweep", mode="branch", meta=base_pub_meta)
             )
-            self.assertIn("gc.simplify_sweep.publish_action=branch_kept", branch_updates)
+            self.assertIn("gc.publish.outcome=retained", branch_updates)
             self.assertEqual(_git(repo, "rev-parse", "main"), base_sha)
 
             ff_updates = gc_ops._publish_reviewed(
                 gc_ops._Publication(root_id="r-pub", kind="simplify-sweep", mode="ff_local", meta=base_pub_meta)
             )
-            self.assertIn("gc.simplify_sweep.publish_action=ff_local", ff_updates)
+            self.assertIn("gc.publish.outcome=landed", ff_updates)
             self.assertEqual(_git(repo, "rev-parse", "main"), head_sha)
 
             # 3. _teardown_receipt across normal ledger, no_changes approval, and count=0 short-circuit.
@@ -1131,7 +1178,7 @@ class TestSimplifySweep(unittest.TestCase):
                 "blocking_open": 0,
                 "findings": [],
             }), encoding="utf-8")
-            rc = gc_ops._teardown_receipt(t_args, {**base_pub_meta, "gc.simplify_sweep.publish_status": "published"}, repo)
+            rc = gc_ops._teardown_receipt(t_args, {**base_pub_meta, "gc.publish.outcome": "landed"}, repo)
             self.assertEqual(rc, 0)
             self.assertTrue((art / "receipt.json").is_file())
 
@@ -1140,10 +1187,10 @@ class TestSimplifySweep(unittest.TestCase):
             rc = gc_ops._teardown_receipt(
                 t_args,
                 {
-                    "gc.simplify_sweep.base_sha": base_sha,
-                    "gc.simplify_sweep.final_sha": base_sha,
-                    "gc.simplify_sweep.no_changes": "true",
-                    "gc.simplify_sweep.publish_status": "noop",
+                    "gc.context.base_sha": base_sha,
+                    "gc.context.head_sha": base_sha,
+                    "gc.context.no_changes": "true",
+                    "gc.publish.outcome": "skipped",
                 },
                 repo,
             )
@@ -1154,13 +1201,17 @@ class TestSimplifySweep(unittest.TestCase):
             rc = gc_ops._teardown_receipt(
                 t_args,
                 {
-                    "gc.simplify_sweep.base_sha": base_sha,
-                    "gc.simplify_sweep.final_sha": base_sha,
-                    "gc.simplify_sweep.no_changes": "true",
+                    "gc.context.base_sha": base_sha,
+                    "gc.context.head_sha": base_sha,
+                    "gc.context.no_changes": "true",
+                    "gc.publish.outcome": "skipped",
                 },
                 repo,
             )
             self.assertEqual(rc, 0)
+            nc_rec = json.loads((art / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(nc_rec["verify_status"], "not-applicable")
+            self.assertEqual(nc_rec["publish_outcome"], "skipped")
 
 
 class TestCollectFullRepoFilesAndRepoMap(unittest.TestCase):

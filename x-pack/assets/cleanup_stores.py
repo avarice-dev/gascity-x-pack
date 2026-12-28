@@ -14,7 +14,7 @@ WORKFLOW_KIND = """JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.kind"')) = 'workfl
 REFERENCE_KEYS = (
     "gc.input_convoy_id", "gc.var.convoy_id", "gc.source_bead_id",
     "gc.drain_member_id",
-    "gc.build.implementation_convoy_id", "gc.docs_sweep.edit_convoy_id",
+    "gc.build.implementation_convoy_id", "gc.mint.convoy_id",
 )
 
 

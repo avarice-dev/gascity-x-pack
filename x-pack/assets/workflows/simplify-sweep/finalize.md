@@ -1,4 +1,4 @@
-Verify and publish the completed `simplify-sweep` branch per `gc.var.publish_mode` (`branch` | `ff_local` | `push`), or record clean `noop` when `gc.simplify_sweep.no_changes == "true"`. Zero PR creation, zero mail.
+Verify and publish the completed `simplify-sweep` branch per `gc.var.publish_mode` (`branch` | `ff_local` | `push`), or record `gc.publish.outcome=skipped` when `gc.context.no_changes == "true"`. Zero PR creation, zero mail.
 
 Run the deterministic publish helper from the launcher checkout:
 
@@ -13,7 +13,7 @@ done
 if [ "$RC" -eq 0 ]; then
   "$S/finish-work" --outcome pass "Published simplify-sweep result"
 else
-  "$S/finish-work" --allow-dirty --outcome fail "simplify-sweep publish failed (see gc.simplify_sweep.publish_error)"
+  "$S/finish-work" --allow-dirty --outcome fail "simplify-sweep publish failed (see gc.publish.error)"
 fi
 ```
 

@@ -5,7 +5,7 @@ Load `repo-docs` (`SKILL.md`, `references/simplification.md`, `references/termin
 ## Task: Edit your assigned 1–2 documentation files
 
 1. Resolve `<source-anchor-id>` (`gc.input_convoy_id` -> `gc.drain_member_id` if synthetic drain-unit convoy; two-step `bd show`).
-2. Read `gc.work_dir` (verify equal to `work_dir`), `owned_files` (**hard boundary: 1–2 files max**, never `REQUIREMENTS.md`), `gc.docs_sweep.artifact_root`, `edit_unit`, `Planned Moves`, and `Do Not Drop`. `cd "$WORKTREE"` (never edit launcher checkout).
+2. Read `gc.work_dir` (verify equal to `work_dir`), `owned_files` (**hard boundary: 1–2 files max**, never `REQUIREMENTS.md`), `gc.context.artifact_root` (propagated by `mint-convoy`), `edit_unit`, `Planned Moves`, and `Do Not Drop`. `cd "$WORKTREE"` (never edit launcher checkout).
 3. Measure baseline `wc -w`, then **independently audit your entire 1–2 `owned_files` against live code and `repo-docs`** — treat `Planned Moves` as starting leads rather than an exhaustive checklist. Verify and apply planned edits, fix any additional confirmed factual errors, omissions, stale references, or bloat you uncover in your `owned_files` (noting extras in your summary), keep every live-code `Do Not Drop` item (delete stale/dead/provenance prose cleanly), and run per-file loss, link/anchor, fence, and `git status --porcelain` boundary checks.
 4. Commit only owned files in `$WORKTREE`:
    `git add <owned_file_1> [<owned_file_2>] && git commit -m "docs: <concise summary>" && COMMIT_SHA="$(git rev-parse HEAD)"`

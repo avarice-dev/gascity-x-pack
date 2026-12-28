@@ -33,10 +33,8 @@ Prepare the simplify-sweep baseline, repo map, and discovered quality gates.
    BASE_BRANCH="$(printf '%s' "$PREP_JSON" | jq -r '.base_branch // ""')" &&
    "$S/workflow-meta" set \
      "work_dir=$LAUNCHER_ROOT" "gc.work_dir=$LAUNCHER_ROOT" \
-     "gc.simplify_sweep.artifact_root=$ARTIFACT_ROOT" "gc.simplify_sweep.base_sha=$BASE_SHA" \
-     "gc.simplify_sweep.base_branch=$BASE_BRANCH" "gc.simplify_sweep.mode=$SWEEP_MODE" \
-     "gc.simplify_sweep.scope=$SCOPE" "gc.simplify_sweep.compare_ref=$COMPARE_REF" \
-     "gc.simplify_sweep.max_items=$MAX_ITEMS"
+     "gc.context.artifact_root=$ARTIFACT_ROOT" "gc.context.base_sha=$BASE_SHA" \
+     "gc.context.base_branch=$BASE_BRANCH"
    ```
 3. Generate the repo map and discover quality gates:
    ```bash

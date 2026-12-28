@@ -402,7 +402,7 @@ def validate_review(
             errors.append(f"synthesize-review verdict must be 'pass' or 'needs-fixes', got {verdict!r}")
         if root_verdict and root_verdict != verdict:
             errors.append(
-                f"workflow root gc.docs_sweep.review_verdict ({root_verdict!r}) "
+                f"expected review verdict ({root_verdict!r}) "
                 f"does not match artifact verdict ({verdict!r})"
             )
     else:
@@ -470,15 +470,15 @@ def main() -> int:
     )
     parser.add_argument("--artifact", default="", help="Path to markdown artifact")
     parser.add_argument("--repo-root", default="", help="Repository root for file existence checks")
-    parser.add_argument("--include-archive", default="false", help="true|false (gc.docs_sweep.include_archive)")
-    parser.add_argument("--scope", default="all", help="gc.docs_sweep.scope")
+    parser.add_argument("--include-archive", default="false", help="true|false (gc.var.include_archive)")
+    parser.add_argument("--scope", default="all", help="gc.var.scope")
     parser.add_argument("--scan", action="append", default=[], help="Scan result an empty plan is checked against")
     parser.add_argument("--work-dir", default="", help="Worktree path for edit validation")
     parser.add_argument("--owned-files", default="", help="Comma-separated owned files for edit validation")
     parser.add_argument("--commit-sha", default="", help="Expected commit SHA for edit validation")
     parser.add_argument("--base-sha", default="", help="Base commit SHA for full base..HEAD range validation")
     parser.add_argument("--stage", default="", help="Expected review stage name")
-    parser.add_argument("--root-verdict", default="", help="Recorded gc.docs_sweep.review_verdict on root")
+    parser.add_argument("--root-verdict", default="", help="Optional expected review verdict on root")
     parser.add_argument("--workflow-id", default="", help="Workflow root a review must name")
     parser.add_argument("--attempt", type=int, default=0, help="Current review attempt")
     parser.add_argument("--reviewed-sha", default="", help="Live HEAD of the sweep worktree")

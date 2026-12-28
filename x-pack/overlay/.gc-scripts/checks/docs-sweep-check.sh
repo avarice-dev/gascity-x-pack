@@ -4,9 +4,8 @@ set -euo pipefail
 # Deterministic schema and boundary check gate for docs-sweep steps.
 #
 # Step metadata contract:
-#   gc.docs_sweep.schema            - docs-sweep.plan.v1 | docs-sweep.edit.v1 | docs-sweep.review.v1
-#   gc.docs_sweep.artifact_path_key - root metadata key holding the artifact path (plan/review)
-#   gc.docs_sweep.review_stage      - optional expected stage name for docs-sweep.review.v1
+#   gc.artifact.schema - docs-sweep.plan.v1 | docs-sweep.edit.v1 | docs-sweep.review.v1
+# Artifact paths are derived by convention from gc.context.artifact_root and gc.step_id leaf.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC2034
@@ -29,8 +28,8 @@ trap 'rm -f "$GC_ERR"' EXIT INT TERM HUP
 
 SHOW_JSON="$(fetch_bead_json "$BEAD_ID" "$GC_ERR")"
 
-SCHEMA="$(metadata_value "$SHOW_JSON" "gc.docs_sweep.schema")"
-[ -n "$SCHEMA" ] || fail_infra "step metadata gc.docs_sweep.schema is missing on $BEAD_ID"
+SCHEMA="$(metadata_value "$SHOW_JSON" "gc.artifact.schema")"
+[ -n "$SCHEMA" ] || fail_infra "step metadata gc.artifact.schema is missing on $BEAD_ID"
 
 ROOT_ID="$(metadata_value "$SHOW_JSON" "gc.root_bead_id")"
 ROOT_JSON="$SHOW_JSON"
@@ -42,28 +41,20 @@ REPO_ROOT="$(resolve_rig_root "$SCRIPT_DIR")"
 
 case "$SCHEMA" in
   docs-sweep.plan.v1)
-    PATH_KEY="$(metadata_value "$SHOW_JSON" "gc.docs_sweep.artifact_path_key")"
-    [ -n "$PATH_KEY" ] || PATH_KEY="gc.docs_sweep.plan_path"
-    ARTIFACT_PATH="$(metadata_value "$ROOT_JSON" "$PATH_KEY")"
-    [ -n "$ARTIFACT_PATH" ] || fail "missing $PATH_KEY on workflow root ${ROOT_ID:-$BEAD_ID}"
-    ARTIFACT_PATH="$(resolve_artifact_path "$ARTIFACT_PATH" "$REPO_ROOT")"
-    INCLUDE_ARCHIVE="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.include_archive")"
-    SCOPE="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.scope")"
-    # The scans an empty plan is checked against sit beside the plan unless an artifact root is recorded.
-    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.artifact_root")"
-    if [ -n "$ARTIFACT_ROOT" ]; then
-      SCAN_DIR="$(resolve_artifact_path "$ARTIFACT_ROOT" "$REPO_ROOT")"
-    else
-      SCAN_DIR="$(dirname "$ARTIFACT_PATH")"
-    fi
+    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
+    [ -n "$ARTIFACT_ROOT" ] || fail "missing gc.context.artifact_root on workflow root ${ROOT_ID:-$BEAD_ID}"
+    ARTIFACT_ROOT="$(resolve_artifact_path "$ARTIFACT_ROOT" "$REPO_ROOT")"
+    ARTIFACT_PATH="$ARTIFACT_ROOT/sweep-plan.md"
+    INCLUDE_ARCHIVE="$(metadata_value "$ROOT_JSON" "gc.var.include_archive")"
+    SCOPE="$(metadata_value "$ROOT_JSON" "gc.var.scope")"
     run_check_validator "$VALIDATOR" \
       --schema "$SCHEMA" \
       --artifact "$ARTIFACT_PATH" \
       --repo-root "$REPO_ROOT" \
       --include-archive "${INCLUDE_ARCHIVE:-false}" \
       --scope "${SCOPE:-all}" \
-      --scan "$SCAN_DIR/pre-scan.json" \
-      --scan "$SCAN_DIR/stale-refs.json"
+      --scan "$ARTIFACT_ROOT/pre-scan.json" \
+      --scan "$ARTIFACT_ROOT/stale-refs.json"
     ;;
 
   docs-sweep.edit.v1)
@@ -85,14 +76,14 @@ case "$SCHEMA" in
     SUMMARY_PATH="$(metadata_value "$ANCHOR_JSON" "summary_path")"
     # Scope, archive policy and the fallback base belong to the sweep that minted the anchor.
     SWEEP_JSON="$ROOT_JSON"
-    PARENT_ID="$(metadata_value "$ANCHOR_JSON" "gc.docs_sweep.root_bead_id")"
+    PARENT_ID="$(metadata_value "$ANCHOR_JSON" "gc.parent_workflow_id")"
     if [ -n "$PARENT_ID" ]; then
       SWEEP_JSON="$(fetch_bead_json "$PARENT_ID" "$GC_ERR")"
     fi
-    INCLUDE_ARCHIVE="$(metadata_value "$SWEEP_JSON" "gc.docs_sweep.include_archive")"
-    SCOPE="$(metadata_value "$SWEEP_JSON" "gc.docs_sweep.scope")"
+    INCLUDE_ARCHIVE="$(metadata_value "$SWEEP_JSON" "gc.var.include_archive")"
+    SCOPE="$(metadata_value "$SWEEP_JSON" "gc.var.scope")"
     BASE_SHA="$(metadata_value "$ANCHOR_JSON" "base_sha")"
-    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$SWEEP_JSON" "gc.docs_sweep.base_sha")"
+    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$SWEEP_JSON" "gc.context.base_sha")"
     [ -n "$BASE_SHA" ] || fail "missing base_sha for source anchor $ANCHOR_ID"
     [ -n "$WORK_DIR" ] || fail "missing work_dir on source anchor $ANCHOR_ID"
     [ -n "$OWNED_FILES" ] || fail "missing owned_files on source anchor $ANCHOR_ID"
@@ -111,37 +102,37 @@ case "$SCHEMA" in
     ;;
 
   docs-sweep.review.v1)
-    PATH_KEY="$(metadata_value "$SHOW_JSON" "gc.docs_sweep.artifact_path_key")"
-    [ -n "$PATH_KEY" ] || fail "missing gc.docs_sweep.artifact_path_key on step $BEAD_ID"
-    ARTIFACT_PATH="$(metadata_value "$ROOT_JSON" "$PATH_KEY")"
-    [ -n "$ARTIFACT_PATH" ] || fail "missing $PATH_KEY on workflow root ${ROOT_ID:-$BEAD_ID}"
-    ARTIFACT_PATH="$(resolve_artifact_path "$ARTIFACT_PATH" "$REPO_ROOT")"
-    STAGE="$(metadata_value "$SHOW_JSON" "gc.docs_sweep.review_stage")"
-    ROOT_VERDICT=""
-    if [ "$STAGE" = "synthesize-review" ]; then
-      ROOT_VERDICT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.review_verdict")"
-      [ -n "$ROOT_VERDICT" ] || fail "missing gc.docs_sweep.review_verdict on workflow root ${ROOT_ID:-$BEAD_ID}"
-    fi
+    RAW_STEP_ID="$(metadata_value "$SHOW_JSON" "gc.step_id")"
+    [ -n "$RAW_STEP_ID" ] || fail "missing gc.step_id on step $BEAD_ID"
+    STAGE="$(printf '%s' "$RAW_STEP_ID" | sed -E 's/\.(iteration|attempt)\.[0-9]+$//; s/.*\.//')"
+    case "$STAGE" in
+      fact-check) REVIEW_FILE="fact-check.md" ;;
+      loss-and-style-check) REVIEW_FILE="loss-and-style-check.md" ;;
+      synthesize-review) REVIEW_FILE="review-synthesis.md" ;;
+      *) fail "unsupported docs-sweep review stage '$STAGE' derived from gc.step_id '$RAW_STEP_ID'" ;;
+    esac
+    ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
+    [ -n "$ARTIFACT_ROOT" ] || fail "missing gc.context.artifact_root on workflow root ${ROOT_ID:-$BEAD_ID}"
+    ARTIFACT_ROOT="$(resolve_artifact_path "$ARTIFACT_ROOT" "$REPO_ROOT")"
     # Reviews are bound to the sweep worktree's live HEAD, never the launcher checkout.
-    SWEEP_WT="$(metadata_value "$ROOT_JSON" "gc.docs_sweep.worktree")"
-    [ -n "$SWEEP_WT" ] && [ -d "$SWEEP_WT" ] || fail "gc.docs_sweep.worktree is not a directory: ${SWEEP_WT:-<unset>}"
+    SWEEP_WT="$(metadata_value "$ROOT_JSON" "gc.context.worktree")"
+    [ -n "$SWEEP_WT" ] && [ -d "$SWEEP_WT" ] || fail "gc.context.worktree is not a directory: ${SWEEP_WT:-<unset>}"
     REVIEWED_SHA="$(git -C "$SWEEP_WT" rev-parse --verify HEAD 2>/dev/null)" || \
       fail "cannot resolve live HEAD in $SWEEP_WT"
     CTX="$(resolve_context_json "$SCRIPT_DIR/../gc_ops.py" --bead-id "$BEAD_ID")"
-    REVIEW_ARGS=(--schema "$SCHEMA" --artifact "$ARTIFACT_PATH" --stage "$STAGE" --root-verdict "$ROOT_VERDICT"
-      --workflow-id "${ROOT_ID:-$BEAD_ID}" --attempt "$(printf '%s' "$CTX" | jq -r '.attempt // "0"')"
+    ATTEMPT="$(printf '%s' "$CTX" | jq -r '.attempt // "0"')"
+    REVIEW_DIR="$ARTIFACT_ROOT/evidence/review/docs-sweep/attempt-$ATTEMPT"
+    ARTIFACT_PATH="$REVIEW_DIR/$REVIEW_FILE"
+    REVIEW_ARGS=(--schema "$SCHEMA" --artifact "$ARTIFACT_PATH" --stage "$STAGE"
+      --workflow-id "${ROOT_ID:-$BEAD_ID}" --attempt "$ATTEMPT"
       --reviewed-sha "$REVIEWED_SHA")
     if [ "$STAGE" = "synthesize-review" ]; then
-      for _key in gc.docs_sweep.fact_check_path gc.docs_sweep.loss_style_path; do
-        _input="$(metadata_value "$ROOT_JSON" "$_key")"
-        [ -n "$_input" ] || fail "missing $_key on workflow root ${ROOT_ID:-$BEAD_ID}"
-        REVIEW_ARGS+=(--inputs "$(resolve_artifact_path "$_input" "$REPO_ROOT")")
-      done
+      REVIEW_ARGS+=(--inputs "$REVIEW_DIR/fact-check.md" --inputs "$REVIEW_DIR/loss-and-style-check.md")
     fi
     run_check_validator "$VALIDATOR" "${REVIEW_ARGS[@]}"
     ;;
 
   *)
-    fail "unsupported gc.docs_sweep.schema: $SCHEMA"
+    fail "unsupported gc.artifact.schema: $SCHEMA"
     ;;
 esac

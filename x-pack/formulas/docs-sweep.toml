@@ -60,7 +60,7 @@ description_file = "../assets/workflows/docs-sweep/prepare.md"
 id = "audit-and-plan"
 title = "Audit docs, plan 1-2 file batches, and mint edit convoy"
 needs = ["prepare"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.docs_sweep.schema" = "docs-sweep.plan.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.plan_path", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "docs-sweep", "gc.transition.pre_checks" = "docs-sweep-check.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "docs-sweep.plan.v1", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "docs-sweep", "gc.transition.pre_checks" = "docs-sweep-check.sh" }
 description_file = "../assets/workflows/docs-sweep/audit-and-plan.md"
 
 [steps.check]
@@ -106,20 +106,20 @@ timeout = "10m"
 [[steps.children]]
 id = "fact-check"
 title = "Doc fact-check (all claims on touched docs) and link/fence verification"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-coher-rev", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.fact_check_path", "gc.docs_sweep.review_stage" = "fact-check" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-coher-rev", "gc.artifact.schema" = "docs-sweep.review.v1" }
 description_file = "../assets/workflows/docs-sweep/fact-check.md"
 
 [[steps.children]]
 id = "loss-and-style-check"
 title = "Loss-check and repo-docs style/terminology review"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.loss_style_path", "gc.docs_sweep.review_stage" = "loss-and-style-check" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.artifact.schema" = "docs-sweep.review.v1" }
 description_file = "../assets/workflows/docs-sweep/loss-and-style-check.md"
 
 [[steps.children]]
 id = "synthesize-review"
 title = "Synthesize review findings and filter false positives"
 needs = ["fact-check", "loss-and-style-check"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.docs_sweep.schema" = "docs-sweep.review.v1", "gc.docs_sweep.artifact_path_key" = "gc.docs_sweep.review_synthesis_path", "gc.docs_sweep.review_stage" = "synthesize-review" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.artifact.schema" = "docs-sweep.review.v1" }
 description_file = "../assets/workflows/docs-sweep/synthesize-review.md"
 
 [[steps.children]]

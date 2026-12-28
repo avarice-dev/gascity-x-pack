@@ -3005,8 +3005,6 @@ def _formula_defaults(root: Mapping[str, Any]) -> tuple[str, str]:
     leaf = raw.rpartition(".")[-1] if raw else ""
     if leaf in _FORMULA_DEFAULTS:
         return _FORMULA_DEFAULTS[leaf]
-    if _meta_str(root, "gc.simplify_sweep.base_sha"):
-        return ("branch", "standard")
     return ("ff_local", "standard")
 
 
@@ -3016,14 +3014,14 @@ def _workflow_worktree_claims(root_id: str, root: Mapping[str, Any]) -> tuple[se
         _meta_str(root, key)
         for key in (
             "gc.context.worktree", "gc.build.integration_worktree", "gc.build.integration_work_dir",
-            "gc.build.shared_worktree", "gc.docs_sweep.worktree", "gc.simplify_sweep.worktree",
+            "gc.build.shared_worktree",
         )
     }
     items: list[dict[str, Any]] = []
-    for key in ("gc.build.implementation_convoy_id", "gc.docs_sweep.edit_convoy_id", "gc.simplify_sweep.convoy_id", "gc.input_convoy_id"):
+    for key in ("gc.mint.convoy_id", "gc.build.implementation_convoy_id", "gc.input_convoy_id"):
         if _meta_str(root, key):
             items += _list_beads("--parent", _meta_str(root, key))
-    for key in ("gc.build.root_bead_id", "gc.docs_sweep.root_bead_id", "gc.simplify_sweep.root_bead_id"):
+    for key in ("gc.parent_workflow_id", "gc.build.root_bead_id"):
         items += _list_beads("--metadata-field", f"{key}={root_id}")
     recorded_heads: dict[str, set[str]] = {}
     for item in items:
@@ -3067,8 +3065,8 @@ def _destination_refs(root: Mapping[str, Any]) -> list[str]:
     """Refs that hold this workflow's published result."""
     default_mode, _ = _formula_defaults(root)
     mode = _meta_str(root, "gc.var.publish_mode") or default_mode
-    base = _first_meta(root, ("gc.context.base_branch", "gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.simplify_sweep.base_branch"))
-    branch = _first_meta(root, ("gc.context.branch", "gc.build.integration_branch", "gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch", "gc.simplify_sweep.branch"))
+    base = _first_meta(root, ("gc.context.base_branch", "gc.build.default_branch"))
+    branch = _first_meta(root, ("gc.context.branch", "gc.build.integration_branch"))
     refs = [f"refs/heads/{base}", f"refs/remotes/origin/{base}"] if base else []
     if branch and mode == "push":
         refs.append(f"refs/remotes/origin/{branch}")
@@ -3136,7 +3134,7 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
     protected = {os.path.realpath(launcher), os.path.realpath(entries[0]["worktree"])}
     if _meta_str(root, "gc.build.launcher_root"):
         protected.add(os.path.realpath(_meta_str(root, "gc.build.launcher_root")))
-    if _meta_str(root, "gc.docs_sweep.base_sha") or _meta_str(root, "gc.simplify_sweep.base_sha") or _meta_str(root, "gc.context.base_sha"):
+    if _meta_str(root, "gc.context.base_sha"):
         protected.add(os.path.realpath(_meta_str(root, "gc.work_dir") or str(launcher)))
     busy = _live_session_dirs()
     refs = _destination_refs(root)
@@ -3175,7 +3173,7 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
 def _publish_outcome(root: Mapping[str, Any]) -> str:
     if _meta_str(root, "gc.publish.outcome"):
         return _meta_str(root, "gc.publish.outcome")
-    status = _first_meta(root, ("gc.build.publish_status", "gc.docs_sweep.publish_status", "gc.simplify_sweep.publish_status"))
+    status = _meta_str(root, "gc.build.publish_status")
     if status == "failed":
         return "failed"
     if status in ("published", "noop"):
@@ -3192,11 +3190,8 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
         "--tier", args.tier or _meta_str(root, "gc.var.tier") or default_tier,
         "--publish-mode", _meta_str(root, "gc.var.publish_mode") or default_mode,
         "--publish-outcome", _publish_outcome(root),
-        "--base-sha", _first_meta(root, (
-            "gc.context.base_sha", "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha")),
-        "--head-sha", _first_meta(root, (
-            "gc.context.head_sha", "gc.build.integration_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha",
-            "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha")),
+        "--base-sha", _first_meta(root, ("gc.context.base_sha", "gc.build.base_sha")),
+        "--head-sha", _first_meta(root, ("gc.context.head_sha", "gc.build.integration_sha")),
     ]
     # The ledger (for code review) or approval record (for docs-sweep / research) of the latest review.
     found_review = False
@@ -3223,7 +3218,10 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
                     argv += ["--verify-status", "not-applicable"]
                 found_review = True
                 break
-    if not found_review and _meta_str(root, "gc.simplify_sweep.no_changes").lower() == "true":
+    if not found_review and (
+        _meta_str(root, "gc.publish.outcome") == "skipped"
+        or _meta_str(root, "gc.context.no_changes").lower() == "true"
+    ):
         argv += ["--verify-status", "not-applicable"]
     parsed = build_parser().parse_args(argv)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -3670,7 +3668,11 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     plan_sha256 = sha256_file(plan_path)
     root_meta = _fetch_root_metadata(root_id, dry_run=args.dry_run)
     var_convoy = _meta_str(root_meta, "gc.var.convoy_id")
-    artifact_root = args.artifact_root or _first_meta(root_meta, (f"gc.{ns}.artifact_root", "gc.artifact_root"))
+    artifact_root = args.artifact_root or (
+        _first_meta(root_meta, ("gc.build.artifact_root", "gc.artifact_root"))
+        if is_build_mode
+        else _meta_str(root_meta, "gc.context.artifact_root")
+    )
     if is_build_mode:
         digest_errors = _approved_plan_digest_errors(root_id, root_meta, artifact_root, plan_path)
         if digest_errors:
@@ -3678,17 +3680,18 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             return EXIT_FAIL
 
     # gc.input_convoy_id is not proof of an earlier mint: sling may set it.
-    candidate_keys = (
-        "gc.docs_sweep.edit_convoy_id" if ns == "docs_sweep" else "gc.build.implementation_convoy_id" if ns == "build" else "",
-        f"gc.{ns}.convoy_id",
-    )
-    existing = next((v for ck in candidate_keys if ck and (v := _meta_str(root_meta, ck)) and v != var_convoy), "")
+    candidate_keys = ("gc.mint.convoy_id", "gc.build.implementation_convoy_id") if is_build_mode else ("gc.mint.convoy_id",)
+    existing = next((v for ck in candidate_keys if (v := _meta_str(root_meta, ck)) and v != var_convoy), "")
     if existing:
-        recorded_plan_sha = _meta_str(root_meta, f"gc.{ns}.plan_sha256")
+        recorded_plan_sha = _meta_str(root_meta, "gc.mint.plan_sha256")
         if recorded_plan_sha and recorded_plan_sha != plan_sha256:
             emit_stderr_digest("mint-convoy", [f"plan changed after convoy {existing} was minted ({recorded_plan_sha[:12]} != {plan_sha256[:12]})"])
             return EXIT_FAIL
-        count_val = _first_meta(root_meta, (f"gc.{ns}.item_count", "gc.docs_sweep.edit_count" if ns == "docs_sweep" else "gc.build.work_item_count")) or "0"
+        count_val = (
+            _first_meta(root_meta, ("gc.mint.item_count", "gc.build.work_item_count"))
+            if is_build_mode
+            else _meta_str(root_meta, "gc.mint.item_count")
+        ) or "0"
         out = {"convoy_id": existing, "namespace": ns, "count": int(count_val), "plan_sha256": plan_sha256, "short_circuit": False, "idempotent_skip": True}
         print(json.dumps(out, sort_keys=True) if args.format == "json" else f"idempotent convoy_id={existing}")
         return EXIT_OK
@@ -3699,19 +3702,19 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             validator = _load_check_module("validate_docs_sweep")
             plan_errors = validator.validate_plan(
                 plan_path,
-                str(root_meta.get("gc.docs_sweep.include_archive") or "").lower() == "true",
+                _meta_str(root_meta, "gc.var.include_archive").lower() == "true",
                 None,
-                str(root_meta.get("gc.docs_sweep.scope") or "all"),
+                _meta_str(root_meta, "gc.var.scope") or "all",
             )
             if plan_errors:
                 emit_stderr_digest("mint-convoy", plan_errors)
                 return EXIT_FAIL
         items = _plan_items(fm, list_key)
         if mode == "simplify-sweep":
-            sweep_mode = _first_meta(root_meta, ("gc.simplify_sweep.mode", "gc.var.mode")) or str(fm.get("mode") or "")
+            sweep_mode = _meta_str(root_meta, "gc.var.mode") or str(fm.get("mode") or "")
             if sweep_mode == "audit" and items:
                 raise ValueError("simplify-sweep mode=audit forbids executable items (items must be [])")
-            raw_max = _first_meta(root_meta, ("gc.simplify_sweep.max_items", "gc.var.max_items")) or "5"
+            raw_max = _meta_str(root_meta, "gc.var.max_items") or "5"
             if not raw_max.isdigit() or int(raw_max) < 1:
                 raise ValueError(f"invalid max_items {raw_max!r} (expected positive integer)")
             units = _simplify_sweep_units(fm, items, body, int(raw_max))
@@ -3726,15 +3729,14 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
             emit_stderr_digest("mint-convoy", ["build decomposition must contain at least one work item (empty work_items rejected)"])
             return EXIT_FAIL
         if not args.dry_run:
-            empty_meta: dict[str, str] = {f"gc.{ns}.item_count": "0"}
-            if ns == "docs_sweep":
-                empty_meta["gc.docs_sweep.edit_count"] = "0"
-            elif ns == "simplify_sweep":
-                empty_meta["gc.simplify_sweep.no_changes"] = "true"
-                empty_meta["gc.simplify_sweep.publish_status"] = "noop"
-                base_sha = _meta_str(root_meta, "gc.simplify_sweep.base_sha")
-                if base_sha:
-                    empty_meta["gc.simplify_sweep.final_sha"] = base_sha
+            empty_meta: dict[str, str] = {
+                "gc.mint.item_count": "0",
+                "gc.publish.outcome": "skipped",
+                "gc.context.no_changes": "true",
+            }
+            base_sha = _meta_str(root_meta, "gc.context.base_sha")
+            if base_sha:
+                empty_meta["gc.context.head_sha"] = base_sha
             empty_args: list[str] = []
             for k, v in sorted(empty_meta.items()):
                 empty_args.extend(["--set-metadata", f"{k}={v}"])
@@ -3766,13 +3768,16 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         "gc.root_bead_id": root_id,
         "gc.mint.mode": mode,
         "gc.mint.namespace": ns,
-        f"gc.{ns}.root_bead_id": root_id,
-        f"gc.{ns}.plan_path": str(plan_path),
+        "gc.parent_workflow_id": root_id,
     }
-    if artifact_root:
-        convoy_meta[f"gc.{ns}.artifact_root"] = artifact_root
-    if ns == "build":
+    if is_build_mode:
+        convoy_meta["gc.build.root_bead_id"] = root_id
+        convoy_meta["gc.build.plan_path"] = str(plan_path)
         convoy_meta["gc.build.decomposition_path"] = str(plan_path)
+        if artifact_root:
+            convoy_meta["gc.build.artifact_root"] = artifact_root
+    elif artifact_root:
+        convoy_meta["gc.context.artifact_root"] = artifact_root
 
     c_out = _gc_bd_run("create", "--json", convoy_title, "-t", "convoy", "--metadata", json.dumps(convoy_meta, sort_keys=True)).stdout
     convoy_id = _extract_bead_id(c_out)
@@ -3781,16 +3786,19 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     for u in units:
         meta: dict[str, str] = {
             item_label: u["id"],
-            f"gc.{ns}.root_bead_id": root_id,
-            f"gc.{ns}.plan_path": str(plan_path),
+            "gc.parent_workflow_id": root_id,
             **u.get("metadata", {}),
         }
         if u.get("files"):
             meta["owned_files"] = ",".join(u["files"])
-        if artifact_root:
-            meta[f"gc.{ns}.artifact_root"] = artifact_root
-        if ns == "build":
+        if is_build_mode:
+            meta["gc.build.root_bead_id"] = root_id
+            meta["gc.build.plan_path"] = str(plan_path)
             meta["gc.build.decomposition_path"] = str(plan_path)
+            if artifact_root:
+                meta["gc.build.artifact_root"] = artifact_root
+        elif artifact_root:
+            meta["gc.context.artifact_root"] = artifact_root
         b_out = _gc_bd_run(
             "create", "--json", f"{u['id']}: {u['title']}", "-t", "task",
             "--description", u["description"], "--metadata", json.dumps(meta, sort_keys=True),
@@ -3805,16 +3813,13 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
 
     root_update: dict[str, str] = {
         "gc.input_convoy_id": convoy_id,
-        f"gc.{ns}.convoy_id": convoy_id,
-        f"gc.{ns}.item_count": str(len(units)),
-        f"gc.{ns}.plan_sha256": plan_sha256,
+        "gc.mint.convoy_id": convoy_id,
+        "gc.mint.item_count": str(len(units)),
+        "gc.mint.plan_sha256": plan_sha256,
     }
-    if ns == "build":
+    if is_build_mode:
         root_update["gc.build.implementation_convoy_id"] = convoy_id
         root_update["gc.build.work_item_count"] = str(len(units))
-    elif ns == "docs_sweep":
-        root_update["gc.docs_sweep.edit_convoy_id"] = convoy_id
-        root_update["gc.docs_sweep.edit_count"] = str(len(units))
     _gc_bd_run("update", root_id, "--metadata", json.dumps(root_update, sort_keys=True))
 
     out = {"convoy_id": convoy_id, "namespace": ns, "count": len(units), "plan_sha256": plan_sha256, "short_circuit": False}
@@ -3927,21 +3932,21 @@ def cmd_integrate_docs(args: argparse.Namespace) -> int:
     root_id = args.root.strip()
     meta = _fetch_root_metadata(root_id, dry_run=False)
     repo_raw = args.repo or _meta_str(meta, "gc.work_dir")
-    base_sha = _meta_str(meta, "gc.docs_sweep.base_sha")
-    artifact_root = _meta_str(meta, "gc.docs_sweep.artifact_root")
-    count = _meta_str(meta, "gc.docs_sweep.edit_count")
+    base_sha = _meta_str(meta, "gc.context.base_sha")
+    artifact_root = _meta_str(meta, "gc.context.artifact_root")
+    count = _meta_str(meta, "gc.mint.item_count")
     if not (repo_raw and base_sha and artifact_root and count.isdigit()):
         emit_stderr_digest("integrate-docs", [
-            f"{root_id} needs gc.work_dir and gc.docs_sweep.{{base_sha,artifact_root,edit_count}}"
+            f"{root_id} needs gc.work_dir, gc.context.{{base_sha,artifact_root}}, and gc.mint.item_count"
         ])
         return EXIT_FAIL
     repo = Path(repo_raw)
     validator = _load_check_module("validate_docs_sweep")
-    scope = _meta_str(meta, "gc.docs_sweep.scope") or "all"
-    include_archive = _meta_str(meta, "gc.docs_sweep.include_archive").lower() == "true"
+    scope = _meta_str(meta, "gc.var.scope") or "all"
+    include_archive = _meta_str(meta, "gc.var.include_archive").lower() == "true"
     try:
-        root_base = _resolve_commit_oid(repo, base_sha, "gc.docs_sweep.base_sha")
-        units = _closed_edit_units(_meta_str(meta, "gc.docs_sweep.edit_convoy_id"), int(count))
+        root_base = _resolve_commit_oid(repo, base_sha, "gc.context.base_sha")
+        units = _closed_edit_units(_meta_str(meta, "gc.mint.convoy_id"), int(count))
         # Check every unit before the sweep branch changes.
         errors: list[str] = []
         sources: list[str] = []
@@ -4001,9 +4006,9 @@ def cmd_integrate_docs(args: argparse.Namespace) -> int:
     ))
     _gc_bd_run(
         "update", root_id,
-        "--set-metadata", f"gc.docs_sweep.branch={branch}",
-        "--set-metadata", f"gc.docs_sweep.worktree={worktree}",
-        "--set-metadata", f"gc.docs_sweep.final_sha={final_sha}",
+        "--set-metadata", f"gc.context.branch={branch}",
+        "--set-metadata", f"gc.context.worktree={worktree}",
+        "--set-metadata", f"gc.context.head_sha={final_sha}",
     )
     print(json.dumps({"branch": branch, "worktree": str(worktree), "final_sha": final_sha, "units": len(units)}, sort_keys=True))
     return EXIT_OK
@@ -4043,18 +4048,18 @@ def cmd_integrate_code(args: argparse.Namespace) -> int:
     root_id = args.root.strip()
     meta = _fetch_root_metadata(root_id, dry_run=False)
     repo_raw = args.repo or _meta_str(meta, "gc.work_dir")
-    base_sha = _meta_str(meta, "gc.simplify_sweep.base_sha")
-    artifact_root = _meta_str(meta, "gc.simplify_sweep.artifact_root")
-    count = _meta_str(meta, "gc.simplify_sweep.item_count")
+    base_sha = _meta_str(meta, "gc.context.base_sha")
+    artifact_root = _meta_str(meta, "gc.context.artifact_root")
+    count = _meta_str(meta, "gc.mint.item_count")
     if not (repo_raw and base_sha and artifact_root and count.isdigit()):
         emit_stderr_digest("integrate-code", [
-            f"{root_id} needs gc.work_dir and gc.simplify_sweep.{{base_sha,artifact_root,item_count}}"
+            f"{root_id} needs gc.work_dir, gc.context.{{base_sha,artifact_root}}, and gc.mint.item_count"
         ])
         return EXIT_FAIL
     repo = Path(repo_raw)
     try:
-        root_base = _resolve_commit_oid(repo, base_sha, "gc.simplify_sweep.base_sha")
-        units = _closed_simplify_sweep_items(_meta_str(meta, "gc.simplify_sweep.convoy_id"), int(count))
+        root_base = _resolve_commit_oid(repo, base_sha, "gc.context.base_sha")
+        units = _closed_simplify_sweep_items(_meta_str(meta, "gc.mint.convoy_id"), int(count))
         errors: list[str] = []
         sources: list[str] = []
         simplified_count = 0
@@ -4087,8 +4092,8 @@ def cmd_integrate_code(args: argparse.Namespace) -> int:
             ))
             _gc_bd_run(
                 "update", root_id,
-                "--set-metadata", "gc.simplify_sweep.no_changes=true",
-                "--set-metadata", f"gc.simplify_sweep.final_sha={base_sha}",
+                "--set-metadata", "gc.context.no_changes=true",
+                "--set-metadata", f"gc.context.head_sha={base_sha}",
             )
             print(json.dumps({"no_changes": True, "final_sha": base_sha, "simplified": 0, "units": len(units)}, sort_keys=True))
             return EXIT_OK
@@ -4124,10 +4129,10 @@ def cmd_integrate_code(args: argparse.Namespace) -> int:
     ))
     _gc_bd_run(
         "update", root_id,
-        "--set-metadata", f"gc.simplify_sweep.branch={branch}",
-        "--set-metadata", f"gc.simplify_sweep.worktree={worktree}",
-        "--set-metadata", f"gc.simplify_sweep.final_sha={final_sha}",
-        "--set-metadata", "gc.simplify_sweep.no_changes=false",
+        "--set-metadata", f"gc.context.branch={branch}",
+        "--set-metadata", f"gc.context.worktree={worktree}",
+        "--set-metadata", f"gc.context.head_sha={final_sha}",
+        "--set-metadata", "gc.context.no_changes=false",
     )
     print(json.dumps({"branch": branch, "worktree": str(worktree), "final_sha": final_sha, "no_changes": False, "simplified": simplified_count, "units": len(units)}, sort_keys=True))
     return EXIT_OK
@@ -4285,22 +4290,19 @@ def _fetch_bead_meta_with_retry(bead_id: str) -> tuple[dict[str, Any], dict[str,
 
 _CTX_WORKTREE_KEYS = (
     "gc.context.worktree", "gc.context.work_dir", "gc.build.integration_worktree",
-    "gc.build.integration_work_dir", "gc.build.shared_worktree", "gc.docs_sweep.worktree",
-    "gc.simplify_sweep.worktree",
+    "gc.build.integration_work_dir", "gc.build.shared_worktree",
 )
 _CTX_WD_KEYS = (*_CTX_WORKTREE_KEYS, "gc.work_dir", "work_dir")
 _CTX_BASE_KEYS = (
     "gc.context.base_sha", "gc.implementation.base_sha", "gc.base_sha",
-    "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "base_sha",
+    "gc.build.base_sha", "base_sha",
 )
 _CTX_HEAD_KEYS = (
     "gc.context.head_sha", "gc.implementation.head_sha", "gc.head_sha",
-    "gc.build.integration_sha", "gc.docs_sweep.final_sha",
-    "gc.docs_sweep.head_sha", "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha", "commit_sha", "head_sha",
+    "gc.build.integration_sha", "commit_sha", "head_sha",
 )
 _CTX_ART_KEYS = (
     "gc.context.artifact_root", "gc.artifact_root", "gc.build.artifact_root",
-    "gc.docs_sweep.artifact_root", "gc.simplify_sweep.artifact_root",
     "gc.var.artifact_root",
 )
 
@@ -5054,24 +5056,21 @@ def _reduce_report(review: _Review) -> tuple[dict[str, Any], str]:
 
 
 def _reduce_docs_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
-    head, dirty = _checkout_state(review.root("gc.docs_sweep.worktree"), "docs-sweep")
-    reasons = _owner_reasons(review.owner, "gc.docs_sweep.review_verdict", ("pass",))
+    head, dirty = _checkout_state(review.root("gc.context.worktree"), "docs-sweep")
+    reasons = _owner_reasons(review.owner, "", ())
     if dirty:
         reasons.append("docs-sweep worktree is dirty")
     validator = _load_check_module("validate_docs_sweep")
+    review_dir = review.artifact_root / "evidence" / "review" / "docs-sweep" / f"attempt-{review.attempt}"
     stages = (
-        ("fact-check", "gc.docs_sweep.fact_check_path"),
-        ("loss-and-style-check", "gc.docs_sweep.loss_style_path"),
-        ("synthesize-review", "gc.docs_sweep.review_synthesis_path"),
+        ("fact-check", "fact-check.md"),
+        ("loss-and-style-check", "loss-and-style-check.md"),
+        ("synthesize-review", "review-synthesis.md"),
     )
     completed: list[str] = []
     open_blocking = 0
-    for stage, key in stages:
-        raw = review.root(key)
-        if not raw:
-            reasons.append(f"{key} is not recorded")
-            continue
-        path = Path(raw) if Path(raw).is_absolute() else Path(review.root("gc.work_dir") or ".") / raw
+    for stage, filename in stages:
+        path = review_dir / filename
         errors = validator.validate_review(
             path, stage, None, workflow_id=review.root_id, attempt=review.attempt, reviewed_sha=head
         )
@@ -5084,8 +5083,10 @@ def _reduce_docs_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
             open_blocking = fm["blocking_count"]
             if fm["verdict"] != "pass":
                 reasons.append(f"synthesis verdict is {fm['verdict']!r}")
+            if open_blocking != 0:
+                reasons.append(f"synthesis has {open_blocking} blocking finding(s)")
     return {
-        "base_sha": review.root("gc.docs_sweep.base_sha"),
+        "base_sha": review.root("gc.context.base_sha"),
         "candidate_sha": head,
         "required_reviews": [s for s, _ in stages],
         "completed_reviews": completed,
@@ -5094,9 +5095,9 @@ def _reduce_docs_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
 
 
 def _reduce_simplify_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
-    reasons = _owner_reasons(review.owner, "gc.simplify_sweep.review_verdict", ("pass",))
-    base_sha = review.root("gc.simplify_sweep.base_sha")
-    if review.root("gc.simplify_sweep.no_changes") == "true":
+    reasons = _owner_reasons(review.owner, "", ())
+    base_sha = review.root("gc.context.base_sha")
+    if review.root("gc.context.no_changes") == "true":
         return {
             "base_sha": base_sha,
             "candidate_sha": base_sha,
@@ -5104,18 +5105,15 @@ def _reduce_simplify_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
             "completed_reviews": [],
             "open_blocking": 0,
         }, reasons
-    head, dirty = _checkout_state(review.root("gc.simplify_sweep.worktree"), "simplify-sweep")
-    final_sha = review.root("gc.simplify_sweep.final_sha")
-    reviewed_sha = review.root("gc.simplify_sweep.reviewed_sha")
+    head, dirty = _checkout_state(review.root("gc.context.worktree"), "simplify-sweep")
+    head_sha = review.root("gc.context.head_sha")
     if dirty:
         reasons.append("simplify-sweep worktree is dirty")
-    if not final_sha or head != final_sha:
-        reasons.append(f"live HEAD {head} does not match gc.simplify_sweep.final_sha {final_sha or '<missing>'}")
-    if not reviewed_sha or reviewed_sha != final_sha:
-        reasons.append(f"reviewed SHA {reviewed_sha or '<missing>'} does not match final_sha {final_sha or '<missing>'}")
+    if not head_sha or head != head_sha:
+        reasons.append(f"live HEAD {head} does not match gc.context.head_sha {head_sha or '<missing>'}")
     record, ledger_reasons = _ledger_record(*_review_round(review.artifact_root, "simplify-sweep", review.attempt))
-    if record["candidate_sha"] != reviewed_sha:
-        ledger_reasons.append(f"ledger reviewed {record['candidate_sha']}, not gc.simplify_sweep.reviewed_sha")
+    if record["candidate_sha"] != head_sha:
+        ledger_reasons.append(f"ledger reviewed {record['candidate_sha']}, not gc.context.head_sha")
     record.update(base_sha=base_sha, candidate_sha=head)
     return record, reasons + ledger_reasons
 
@@ -5261,11 +5259,8 @@ class _Publication:
         return root
 
     def artifact_root(self, launcher: Path) -> Path:
-        if self.kind == "bugfix":
-            root = launcher / self.need("gc.context.artifact_root")  # an absolute value replaces launcher
-        else:
-            ns = self.kind.replace("-", "_")
-            root = launcher / self.need(f"gc.{ns}.artifact_root")  # an absolute value replaces launcher
+        key = "gc.build.artifact_root" if self.kind == "build" else "gc.context.artifact_root"
+        root = launcher / self.need(key)  # an absolute value replaces launcher
         if root.exists() and not root.is_dir():
             raise PublishError(f"artifact directory is not a directory: {root}")
         return root
@@ -5389,15 +5384,14 @@ def _require_publish_hygiene(repo: Path, launcher: Path, base: str, sha: str, ar
 def _publish_reviewed(pub: _Publication) -> list[str]:
     """build, docs-sweep, simplify-sweep, bugfix: the commit already exists in a workflow worktree on its own branch."""
     launcher = pub.launcher()
-    ns = pub.kind.replace("-", "_")
     approval_kind = pub.kind
-    if pub.kind == "simplify-sweep" and _meta_str(pub.meta, "gc.simplify_sweep.no_changes") == "true":
+    if pub.kind == "simplify-sweep" and _meta_str(pub.meta, "gc.context.no_changes") == "true":
         _approval(pub, launcher, "simplify-sweep")
-        base_sha = _commit(launcher, pub.need("gc.simplify_sweep.base_sha"), "base_sha")
+        base_sha = _commit(launcher, pub.need("gc.context.base_sha"), "base_sha")
         return [
-            "gc.simplify_sweep.publish_status=noop", "gc.simplify_sweep.publish_action=no_changes",
-            f"gc.simplify_sweep.published_sha={base_sha}", f"gc.simplify_sweep.final_sha={base_sha}",
-            "gc.simplify_sweep.pushed=false", "gc.simplify_sweep.publish_error=",
+            "gc.publish.outcome=skipped",
+            f"gc.context.head_sha={base_sha}",
+            "gc.publish.error=",
         ]
     if pub.kind == "build":
         review_mode = _meta_str(pub.meta, "gc.var.review_mode") or "agent"
@@ -5410,16 +5404,6 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
         if _meta_str(pub.meta, "gc.build.integration_verified") != "true":
             raise PublishError("gc.build.integration_verified is not 'true'")
         branch, worktree, target_key = pub.need("gc.build.integration_branch"), pub.need("gc.build.integration_worktree"), "gc.build.default_branch"
-    elif pub.kind == "docs-sweep":
-        if _meta_str(pub.meta, "gc.docs_sweep.review_verdict") != "pass":
-            raise PublishError("gc.docs_sweep.review_verdict is not 'pass'")
-        sha_key, recorded = "final_sha", pub.need("gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha")
-        branch, worktree, target_key = pub.need("gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch"), pub.need("gc.docs_sweep.worktree"), "gc.docs_sweep.base_branch"
-    elif pub.kind == "simplify-sweep":
-        if _meta_str(pub.meta, "gc.simplify_sweep.review_verdict") != "pass":
-            raise PublishError("gc.simplify_sweep.review_verdict is not 'pass'")
-        sha_key, recorded = "final_sha", pub.need("gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha")
-        branch, worktree, target_key = pub.need("gc.simplify_sweep.branch"), pub.need("gc.simplify_sweep.worktree"), "gc.simplify_sweep.base_branch"
     else:
         sha_key, recorded = "head_sha", pub.need("gc.context.head_sha")
         branch, worktree = pub.need("gc.context.branch"), pub.need("gc.context.worktree")
@@ -5439,13 +5423,13 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
     _require_clean(repo, "worktree")
     if _ref_oid(repo, f"refs/heads/{branch}") != sha:
         raise PublishError(f"branch 'refs/heads/{branch}' does not exist at {sha}")
-    base = _commit(repo, pub.need("gc.context.base_sha" if pub.kind == "bugfix" else f"gc.{ns}.base_sha"), "base_sha")
+    base = _commit(repo, pub.need("gc.build.base_sha" if pub.kind == "build" else "gc.context.base_sha"), "base_sha")
     _require_diff_guard(repo, base, sha)
     _require_publish_hygiene(repo, launcher, base, sha, pub.artifact_root(launcher))
     if pub.kind == "docs-sweep":
         validator = _load_check_module("validate_docs_sweep")
-        scope = _meta_str(pub.meta, "gc.docs_sweep.scope") or "all"
-        include_archive = _meta_str(pub.meta, "gc.docs_sweep.include_archive").lower() == "true"
+        scope = _meta_str(pub.meta, "gc.var.scope") or "all"
+        include_archive = _meta_str(pub.meta, "gc.var.include_archive").lower() == "true"
         changed = _git_must(repo, "diff", "--name-only", "--no-renames", f"{base}..{sha}").splitlines()
         bad = [f"{rel}: {err}" for rel in changed if rel and (err := validator.path_rule_error(rel, scope, include_archive))]
         if bad:
@@ -5461,14 +5445,8 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
 
     status = "noop" if pub.mode == "branch" else "published"
     action = "branch_kept" if pub.mode == "branch" else pub.mode
-    if pub.kind == "bugfix":
+    if pub.kind in ("bugfix", "docs-sweep", "simplify-sweep"):
         return [f"gc.publish.outcome={'retained' if pub.mode == 'branch' else 'landed'}", f"gc.context.head_sha={sha}", "gc.publish.error="]
-    if pub.kind in ("docs-sweep", "simplify-sweep"):
-        return [
-            f"gc.{ns}.publish_status={status}", f"gc.{ns}.publish_action={action}",
-            f"gc.{ns}.published_sha={sha}", f"gc.{ns}.final_sha={sha}",
-            f"gc.{ns}.pushed={'true' if pub.mode == 'push' else 'false'}", f"gc.{ns}.publish_error=",
-        ]
     reason = {
         "branch": f"Preserved integration branch {branch} at {sha}",
         "ff_local": f"Fast-forwarded {target} to {sha}",
@@ -5496,14 +5474,8 @@ def _set_root_meta(root_id: str, updates: Sequence[str]) -> None:
 
 
 def _publish_failure_meta(kind: str, message: str, remote: bool) -> list[str]:
-    if kind == "bugfix":
+    if kind in ("bugfix", "docs-sweep", "simplify-sweep"):
         return ["gc.publish.outcome=failed", f"gc.publish.error={message}"]
-    if kind in ("docs-sweep", "simplify-sweep"):
-        ns = kind.replace("-", "_")
-        return [
-            f"gc.{ns}.publish_status=failed", f"gc.{ns}.publish_action=failed",
-            f"gc.{ns}.publish_error={message}", *([f"gc.{ns}.pushed=false"] if remote else []),
-        ]
     return [
         "gc.build.publish_status=failed", "gc.build.publish_action=failed", f"gc.build.publish_error={message}",
         f"gc.build.publish_reason={message}", f"gc.build.publish_recorded_at={utc_now()}",
