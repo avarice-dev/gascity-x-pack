@@ -132,6 +132,14 @@ All formulas default `binding_prefix = "x."`. When importing under another bindi
 - Same-binding `gc sling` injects `binding_prefix = "demo."` automatically (drained child runs inherit it).
 - Direct previews (`gc formula show compound-build --var binding_prefix=demo. --json`) or cross-binding launches must pass `--var binding_prefix=demo.` explicitly.
 
+### Optional code intelligence (`code-intel-semantic` / `code-intel-structural`)
+
+`x-pack` ships two opt-in prompt fragments (not enabled in `pack.toml` `[agent_defaults]`) and a portable guide in [`skills/code-intelligence/SKILL.md`](skills/code-intelligence/SKILL.md):
+
+- **Semantic tier (`append_fragments = ["code-intel-semantic"]`):** Attach to `x.mayor`, `x.rig-owner`, `x.ce-plan`, and `x.ce-work` via `[[patches.agent]]` in `city.toml`, and register a semantic/LSP MCP server (for example Serena v2 REPL in `<city>/mcp/serena.toml` without `--project-from-cwd` so worktree workers explicitly activate `$WORKTREE`).
+- **Structural tier (`append_fragments = ["code-intel-structural"]`):** Attach to all other agents (reviewers, researchers, etc.) and install a stateless AST search CLI (such as `ast-grep`) on `PATH`.
+- Both fragments degrade gracefully to standard file read/search tools when no LSP or AST tool is present.
+
 ## Claude + ACP operational caveats (`gc v1.5.1`)
 
 | Constraint | Workaround / Requirement |
