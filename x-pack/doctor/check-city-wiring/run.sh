@@ -105,14 +105,13 @@ for base, is_local in [(city_dir / "agents", False), (pack_dir / "agents", True)
             except Exception as e:
                 fails.append(f"{rel}/agent.toml: TOML error: {e}")
                 continue
-            # Require paired work_query + scale_check + pre_start (worker pool roles only).
+            # Require paired work_query + pre_start (worker pool roles only;
+            # pool scaling uses gc v1.5.1's native in-process demand evaluator).
             # City agents and persistent owners legitimately have none — skip them.
             compiled = agent_by_name.get(adir.name) or [{}]
             c0 = compiled[0]
             if not (ad.get("work_query") or c0.get("WorkQuery")):
                 continue
-            if not (ad.get("scale_check") or c0.get("ScaleCheck")):
-                fails.append(f"{rel}: missing scale_check")
             if not (ad.get("pre_start") or c0.get("PreStart")):
                 fails.append(f"{rel}: missing pre_start")
 

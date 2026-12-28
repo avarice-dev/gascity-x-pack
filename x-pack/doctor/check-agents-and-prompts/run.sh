@@ -140,7 +140,7 @@ for pt_path in (city_dir / "pack.toml", pack_dir / "pack.toml"):
             pass
 
 required_worker_keys = [
-    "scope", "pre_start", "work_query", "scale_check",
+    "scope", "pre_start", "work_query",
     "auto_reclaim_stale_claims", "assigned_work_defer_limit",
     "max_session_age", "max_session_age_jitter",
 ]

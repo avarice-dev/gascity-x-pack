@@ -56,7 +56,7 @@ In commands below, `<binding>` denotes the import binding under which this pack 
    ```
 
 ### B. Adding or Editing a Rig Worker Role (`<pack>/agents/<name>/`)
-1. Copy an existing sibling `<pack>/agents/*/agent.toml` so required worker keys are present (`scope`, `pre_start`, `work_query`, `scale_check`, `auto_reclaim_stale_claims`, `assigned_work_defer_limit`, `max_session_age`, `max_session_age_jitter`).
+1. Copy an existing sibling `<pack>/agents/*/agent.toml` so required worker keys are present (`scope`, `pre_start`, `work_query`, `auto_reclaim_stale_claims`, `assigned_work_defer_limit`, `max_session_age`, `max_session_age_jitter`; omit `scale_check` so `gc v1.5.1` uses its native in-process demand evaluator).
 2. Keep `prompt.template.md` free of top-of-file YAML `---` frontmatter; embed `{{ template "gc-role-worker" . }}` (or `ce-skill-worker` / `ce-json-reviewer`).
 3. Verify:
    ```bash
