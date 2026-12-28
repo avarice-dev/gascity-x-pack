@@ -237,7 +237,7 @@ id = "teardown"
 title = "Post-settlement teardown and receipt"
 needs = ["body"]
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown" }
-description_file = "../assets/workflows/research/teardown.md"
+description_file = "../assets/workflows/shared/teardown.md"
 
 [steps.check]
 max_attempts = 4

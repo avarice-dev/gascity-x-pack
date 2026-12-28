@@ -2994,12 +2994,28 @@ def _list_beads(*selector: str) -> list[dict[str, Any]]:
     return rows
 
 
+_FORMULA_DEFAULTS: dict[str, tuple[str, str]] = {
+    "simplify-sweep": ("branch", "standard"),
+    "compound-bugfix": ("ff_local", "tiny"),
+}
+
+
+def _formula_defaults(root: Mapping[str, Any]) -> tuple[str, str]:
+    raw = _first_meta(root, ("gc.formula", "gc.formula_name"))
+    leaf = raw.rpartition(".")[-1] if raw else ""
+    if leaf in _FORMULA_DEFAULTS:
+        return _FORMULA_DEFAULTS[leaf]
+    if _meta_str(root, "gc.simplify_sweep.base_sha"):
+        return ("branch", "standard")
+    return ("ff_local", "standard")
+
+
 def _workflow_worktree_claims(root_id: str, root: Mapping[str, Any]) -> tuple[set[str], set[str], dict[str, set[str]]]:
     """Ids of this workflow's beads, recorded worktree paths, and each item worktree's recorded completed SHAs."""
     paths = {
         _meta_str(root, key)
         for key in (
-            "gc.build.integration_worktree", "gc.build.integration_work_dir",
+            "gc.context.worktree", "gc.build.integration_worktree", "gc.build.integration_work_dir",
             "gc.build.shared_worktree", "gc.docs_sweep.worktree", "gc.simplify_sweep.worktree",
         )
     }
@@ -3049,10 +3065,10 @@ def _live_session_dirs() -> list[str]:
 
 def _destination_refs(root: Mapping[str, Any]) -> list[str]:
     """Refs that hold this workflow's published result."""
-    default_mode = "branch" if _meta_str(root, "gc.simplify_sweep.base_sha") else "ff_local"
+    default_mode, _ = _formula_defaults(root)
     mode = _meta_str(root, "gc.var.publish_mode") or default_mode
-    base = _first_meta(root, ("gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.simplify_sweep.base_branch"))
-    branch = _first_meta(root, ("gc.build.integration_branch", "gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch", "gc.simplify_sweep.branch"))
+    base = _first_meta(root, ("gc.context.base_branch", "gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.simplify_sweep.base_branch"))
+    branch = _first_meta(root, ("gc.context.branch", "gc.build.integration_branch", "gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch", "gc.simplify_sweep.branch"))
     refs = [f"refs/heads/{base}", f"refs/remotes/origin/{base}"] if base else []
     if branch and mode == "push":
         refs.append(f"refs/remotes/origin/{branch}")
@@ -3170,17 +3186,17 @@ def _publish_outcome(root: Mapping[str, Any]) -> str:
 def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launcher: Path) -> int:
     art = Path(args.artifact_root)
     art = art if art.is_absolute() else launcher / art
-    default_mode = "branch" if _meta_str(root, "gc.simplify_sweep.base_sha") else "ff_local"
+    default_mode, default_tier = _formula_defaults(root)
     argv = [
         "receipt", "--repo", str(launcher), "--artifact-root", str(art), "--workflow-id", args.root_id,
-        "--tier", args.tier or _meta_str(root, "gc.var.tier") or "standard",
+        "--tier", args.tier or _meta_str(root, "gc.var.tier") or default_tier,
         "--publish-mode", _meta_str(root, "gc.var.publish_mode") or default_mode,
         "--publish-outcome", _publish_outcome(root),
         "--base-sha", _first_meta(root, (
-            "gc.context.base_sha", "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "gc.bugfix.base_sha")),
+            "gc.context.base_sha", "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha")),
         "--head-sha", _first_meta(root, (
             "gc.context.head_sha", "gc.build.integration_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha",
-            "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha", "gc.bugfix.head_sha")),
+            "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha")),
     ]
     # The ledger (for code review) or approval record (for docs-sweep / research) of the latest review.
     found_review = False
@@ -3199,10 +3215,12 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
             found_review = True
             break
     if not found_review:
-        for kind in ("docs-sweep", "simplify-sweep", "research"):
+        for kind in ("docs-sweep", "simplify-sweep", "research", "bugfix"):
             approval = art / "evidence" / "review" / kind / "latest-approval.json"
             if approval.is_file():
-                argv += ["--ledger", str(approval), "--verify-status", "not-applicable"]
+                argv += ["--ledger", str(approval)]
+                if kind != "bugfix":
+                    argv += ["--verify-status", "not-applicable"]
                 found_review = True
                 break
     if not found_review and _meta_str(root, "gc.simplify_sweep.no_changes").lower() == "true":
@@ -4265,22 +4283,24 @@ def _fetch_bead_meta_with_retry(bead_id: str) -> tuple[dict[str, Any], dict[str,
     raise OpsError(f"gc bd show {bead_id} failed after 3 attempts: {last_err}")
 
 
-_CTX_WD_KEYS = (
-    "gc.context.work_dir", "gc.build.integration_worktree", "gc.build.integration_work_dir",
-    "gc.build.shared_worktree", "gc.docs_sweep.worktree", "gc.simplify_sweep.worktree", "gc.work_dir", "work_dir",
+_CTX_WORKTREE_KEYS = (
+    "gc.context.worktree", "gc.context.work_dir", "gc.build.integration_worktree",
+    "gc.build.integration_work_dir", "gc.build.shared_worktree", "gc.docs_sweep.worktree",
+    "gc.simplify_sweep.worktree",
 )
+_CTX_WD_KEYS = (*_CTX_WORKTREE_KEYS, "gc.work_dir", "work_dir")
 _CTX_BASE_KEYS = (
     "gc.context.base_sha", "gc.implementation.base_sha", "gc.base_sha",
-    "gc.build.base_sha", "gc.bugfix.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "base_sha",
+    "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "base_sha",
 )
 _CTX_HEAD_KEYS = (
     "gc.context.head_sha", "gc.implementation.head_sha", "gc.head_sha",
-    "gc.build.integration_sha", "gc.bugfix.head_sha", "gc.docs_sweep.final_sha",
+    "gc.build.integration_sha", "gc.docs_sweep.final_sha",
     "gc.docs_sweep.head_sha", "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha", "commit_sha", "head_sha",
 )
 _CTX_ART_KEYS = (
     "gc.context.artifact_root", "gc.artifact_root", "gc.build.artifact_root",
-    "gc.bugfix.artifact_root", "gc.docs_sweep.artifact_root", "gc.simplify_sweep.artifact_root",
+    "gc.docs_sweep.artifact_root", "gc.simplify_sweep.artifact_root",
     "gc.var.artifact_root",
 )
 
@@ -4339,8 +4359,22 @@ def resolve_execution_context(
             return override.strip()
         return next((v for src in (*sources, *extra) if (v := _first_meta(src, keys))), "")
 
-    wd_keys = ("gc.context.work_dir", "gc.work_dir", "work_dir") if eff_scope == "root" else _CTX_WD_KEYS
-    repo_path = lookup(repo_override, wd_keys) or fallback_repo.strip()
+    if repo_override.strip():
+        repo_path = repo_override.strip()
+    elif eff_scope == "root":
+        repo_path = _first_meta(root_meta, ("gc.context.work_dir", "gc.work_dir", "work_dir")) or fallback_repo.strip()
+    elif eff_scope == "anchor":
+        repo_path = _first_meta(anchor_meta, _CTX_WD_KEYS) or fallback_repo.strip()
+    else:
+        # Check explicit worktree keys and anchor_meta before step/root gc.work_dir
+        # so a step's launcher gc.work_dir never shadows root gc.context.worktree.
+        repo_path = (
+            _first_meta(step_meta, _CTX_WORKTREE_KEYS)
+            or (_first_meta(anchor_meta, _CTX_WD_KEYS) if eff_scope == "step" else "")
+            or _first_meta(root_meta, _CTX_WORKTREE_KEYS)
+            or lookup("", ("gc.work_dir", "work_dir"))
+            or fallback_repo.strip()
+        )
     if eff_scope == "anchor" and not repo_path:
         raise ValueError(f"source anchor {anchor_id} records no work_dir")
 
@@ -4605,18 +4639,17 @@ def _run_gates(args: argparse.Namespace) -> int:
 
     if mode in ("repro-red", "fix-green"):
         if args.workflow_id == "local":
-            raise ValueError(f"{mode} needs a workflow root carrying gc.bugfix.* evidence")
+            raise ValueError(f"{mode} needs a workflow root carrying gc.verify.* evidence")
         _, root_meta = _fetch_bead_meta_with_retry(args.workflow_id)
-        repro_cmd = _meta_str(root_meta, "gc.bugfix.repro_cmd")
-        repro_file = _meta_str(root_meta, "gc.bugfix.repro_file")
-        red_sha = _meta_str(root_meta, "gc.bugfix.repro_sha256")
-        red_verified = _meta_str(root_meta, "gc.bugfix.repro_red_verified")
+        repro_cmd = _meta_str(root_meta, "gc.verify.repro_cmd")
+        repro_file = _meta_str(root_meta, "gc.verify.repro_file")
+        red_sha = _meta_str(root_meta, "gc.verify.repro_sha256")
         if not repro_cmd:
-            raise ValueError("missing gc.bugfix.repro_cmd on workflow root")
+            raise ValueError("missing gc.verify.repro_cmd on workflow root")
         file_sha = sha256_file(_validate_repro_file(repo, repro_file))
         if mode == "fix-green":
-            if red_verified != "true" or not red_sha:
-                raise ValueError("fix-green requires verified Red phase (gc.bugfix.repro_red_verified=true and repro_sha256)")
+            if not red_sha:
+                raise ValueError("fix-green requires verified Red phase (gc.verify.repro_sha256 written by repro-red)")
             if file_sha != red_sha:
                 reason = f"repro file {repro_file} was modified ({file_sha} != {red_sha})"
                 _stamp_hard_failure(step_id, reason)
@@ -4630,8 +4663,7 @@ def _run_gates(args: argparse.Namespace) -> int:
                 raise ValueError(f"repro-red command failed with infra/runner-setup/signal error (exit {rc}): {output[:300]}")
             _gc_bd_run(
                 "update", args.workflow_id,
-                "--set-metadata", f"gc.bugfix.repro_sha256={file_sha}",
-                "--set-metadata", "gc.bugfix.repro_red_verified=true",
+                "--set-metadata", f"gc.verify.repro_sha256={file_sha}",
             )
             finish("pass")
             print(f"verify-project (repro-red): confirmed reproducer fails (exit {rc}, sha256={file_sha[:12]})")
@@ -5122,14 +5154,14 @@ def _reduce_research(review: _Review) -> tuple[dict[str, Any], list[str]]:
 
 def _reduce_bugfix(review: _Review) -> tuple[dict[str, Any], list[str]]:
     reasons = _owner_reasons(review.owner, "", ())
-    claimed = review.root("gc.bugfix.head_sha")
-    head, dirty = _checkout_state(review.root("gc.work_dir"), "bugfix")
+    claimed = review.root("gc.context.head_sha")
+    head, dirty = _checkout_state(review.root("gc.context.worktree"), "bugfix")
     if head != claimed:
-        reasons.append(f"live HEAD {head} does not match gc.bugfix.head_sha {claimed or '<missing>'}")
+        reasons.append(f"live HEAD {head} does not match gc.context.head_sha {claimed or '<missing>'}")
     if dirty:
         reasons.append("bugfix worktree is dirty")
     verify_reasons = _verify_reasons(review.artifact_root, "fix-green", head)
-    record = {"base_sha": review.root("gc.bugfix.base_sha"), "candidate_sha": head}
+    record = {"base_sha": review.root("gc.context.base_sha"), "candidate_sha": head}
     if not verify_reasons:
         record["verified_sha"] = head
     return record, reasons + verify_reasons
@@ -5229,8 +5261,11 @@ class _Publication:
         return root
 
     def artifact_root(self, launcher: Path) -> Path:
-        ns = self.kind.replace("-", "_")
-        root = launcher / self.need(f"gc.{ns}.artifact_root")  # an absolute value replaces launcher
+        if self.kind == "bugfix":
+            root = launcher / self.need("gc.context.artifact_root")  # an absolute value replaces launcher
+        else:
+            ns = self.kind.replace("-", "_")
+            root = launcher / self.need(f"gc.{ns}.artifact_root")  # an absolute value replaces launcher
         if root.exists() and not root.is_dir():
             raise PublishError(f"artifact directory is not a directory: {root}")
         return root
@@ -5386,10 +5421,9 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
         sha_key, recorded = "final_sha", pub.need("gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha")
         branch, worktree, target_key = pub.need("gc.simplify_sweep.branch"), pub.need("gc.simplify_sweep.worktree"), "gc.simplify_sweep.base_branch"
     else:
-        sha_key, recorded = "head_sha", pub.need("gc.bugfix.head_sha")
-        branch, worktree = pub.need("gc.bugfix.branch"), str(launcher)
-        launcher = _launcher_repo_root(launcher) or launcher
-        target_key = "gc.var.base_ref"
+        sha_key, recorded = "head_sha", pub.need("gc.context.head_sha")
+        branch, worktree = pub.need("gc.context.branch"), pub.need("gc.context.worktree")
+        target_key = "gc.context.base_branch"
     target = pub.need(target_key) if pub.mode == "ff_local" or pub.kind == "build" else _meta_str(pub.meta, target_key)
 
     repo = Path(worktree)
@@ -5405,7 +5439,7 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
     _require_clean(repo, "worktree")
     if _ref_oid(repo, f"refs/heads/{branch}") != sha:
         raise PublishError(f"branch 'refs/heads/{branch}' does not exist at {sha}")
-    base = _commit(repo, pub.need(f"gc.{ns}.base_sha"), "base_sha")
+    base = _commit(repo, pub.need("gc.context.base_sha" if pub.kind == "bugfix" else f"gc.{ns}.base_sha"), "base_sha")
     _require_diff_guard(repo, base, sha)
     _require_publish_hygiene(repo, launcher, base, sha, pub.artifact_root(launcher))
     if pub.kind == "docs-sweep":
@@ -5428,7 +5462,7 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
     status = "noop" if pub.mode == "branch" else "published"
     action = "branch_kept" if pub.mode == "branch" else pub.mode
     if pub.kind == "bugfix":
-        return [f"gc.publish.outcome={'retained' if pub.mode == 'branch' else 'landed'}", "gc.bugfix.publish_error="]
+        return [f"gc.publish.outcome={'retained' if pub.mode == 'branch' else 'landed'}", f"gc.context.head_sha={sha}", "gc.publish.error="]
     if pub.kind in ("docs-sweep", "simplify-sweep"):
         return [
             f"gc.{ns}.publish_status={status}", f"gc.{ns}.publish_action={action}",
@@ -5463,7 +5497,7 @@ def _set_root_meta(root_id: str, updates: Sequence[str]) -> None:
 
 def _publish_failure_meta(kind: str, message: str, remote: bool) -> list[str]:
     if kind == "bugfix":
-        return ["gc.publish.outcome=failed", f"gc.bugfix.publish_error={message}"]
+        return ["gc.publish.outcome=failed", f"gc.publish.error={message}"]
     if kind in ("docs-sweep", "simplify-sweep"):
         ns = kind.replace("-", "_")
         return [

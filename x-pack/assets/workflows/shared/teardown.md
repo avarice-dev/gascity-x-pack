@@ -1,4 +1,4 @@
-Post-settlement simplify-sweep teardown step (`gc.scope_role = "teardown"`, `gc.kind = "cleanup"`). Its outcome never re-grades the workflow root.
+Post-settlement workflow teardown step (`gc.scope_role = "teardown"`, `gc.kind = "cleanup"`). Its outcome never re-grades the workflow root.
 
 Do not run teardown yourself and do not remove any worktree. This step's `[steps.check]` runs `transition.sh --action teardown` after you close: it waits (exit 75) for the workflow root to close, writes `<artifact_root>/receipt.{json,md}`, and removes only this workflow's clean, landed, unused worktrees.
 

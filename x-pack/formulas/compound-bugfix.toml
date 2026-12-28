@@ -1,10 +1,12 @@
 description = """
-Reproducer-first 3-step Red -> Green language-agnostic Ralph bugfix workflow.
+Reproducer-first Red -> Green language-agnostic Ralph bugfix workflow with review, publish, and post-settlement teardown.
 
 Steps:
-1. `reproduce`: write minimal failing reproducer, pin `gc.bugfix.{repro_cmd,repro_file,repro_sha256}`, verified Red via `verify-project.sh` (`gc.verify.mode = "repro-red"`).
-2. `fix`: fix root cause with `repro_file` untouched, verified Green (reproducer + repo-discovered quality gates) via `verify-project.sh` (`gc.verify.mode = "fix-green"`).
-3. `review-and-receipt`: verify diff correctness and reproducer integrity, pass `repo-guard-check.sh`, write local `receipt.json`/`receipt.md`, and optionally land per `publish_mode`.
+1. `reproduce`: create isolated bugfix worktree, write minimal failing reproducer, pin `gc.verify.{repro_cmd,repro_file}`, verified Red via `verify-project.sh` (`gc.verify.mode = "repro-red"`, which solely writes `gc.verify.repro_sha256`).
+2. `fix`: fix root cause with `repro_file` untouched, verified by `finish-work` (`clean_git,hygiene_gate`) and Green (reproducer + repo-discovered quality gates) via `verify-project.sh` (`gc.verify.mode = "fix-green"`).
+3. `review-and-receipt`: focused correctness and reproducer integrity review, approved via `review-approved.sh` (`gc.review.kind = "bugfix"`).
+4. `publish`: land or retain the approved commit per `publish_mode` via `gc_ops.py publish --kind bugfix`.
+5. `body` / `teardown`: terminal scope latch and post-settlement `transition.sh --action teardown` (writes `receipt.{json,md}` and removes clean, landed worktree).
 
 Launch inputs:
 - bug_report: {{bug_report}}
@@ -20,7 +22,7 @@ formula_compiler = ">=2.0.0"
 
 [catalog]
 name = "compound-bugfix"
-description = "Reproducer-first Red -> Green language-agnostic bugfix Ralph workflow with review and receipt."
+description = "Reproducer-first Red -> Green language-agnostic bugfix Ralph workflow with review, publish, and teardown."
 
 [vars]
 
@@ -67,7 +69,7 @@ timeout = "10m"
 id = "fix"
 title = "Fix root cause with frozen reproducer and confirm Green gates"
 needs = ["reproduce"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green", "gc.step.required_checks" = "clean_git" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green", "gc.step.required_checks" = "clean_git,hygiene_gate" }
 description_file = "../assets/workflows/compound-bugfix/fix.md"
 
 [steps.check]
@@ -80,15 +82,44 @@ timeout = "10m"
 
 [[steps]]
 id = "review-and-receipt"
-title = "Review bugfix diff, enforce hygiene, and write receipt"
+title = "Review bugfix diff and reproducer integrity"
 needs = ["fix"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "gc.review.kind" = "bugfix" }
 description_file = "../assets/workflows/compound-bugfix/review-and-receipt.md"
 
 [steps.check]
-max_attempts = 2
+max_attempts = 1
 
 [steps.check.check]
 mode = "exec"
-path = ".gc-scripts/checks/repo-guard-check.sh"
+path = ".gc-scripts/checks/review-approved.sh"
+timeout = "5m"
+
+[[steps]]
+id = "publish"
+title = "Publish bugfix result per publish_mode"
+needs = ["review-and-receipt"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+description_file = "../assets/workflows/compound-bugfix/publish.md"
+
+[[steps]]
+id = "body"
+title = "Bugfix workflow body scope"
+needs = ["publish"]
+description = "Terminal scope latch for pre-teardown work so post-settlement teardown runs only after publish and root settlement."
+metadata = { "gc.kind" = "scope", "gc.scope_name" = "compound-bugfix", "gc.scope_role" = "body" }
+
+[[steps]]
+id = "teardown"
+title = "Post-settlement teardown and receipt"
+needs = ["body"]
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown" }
+description_file = "../assets/workflows/shared/teardown.md"
+
+[steps.check]
+max_attempts = 4
+
+[steps.check.check]
+mode = "exec"
+path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"

@@ -1478,3 +1478,283 @@ class TestResearchOptionB(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, r"gc\.var\.depth must be light\|deep"),
             ):
                 gc_ops._evaluate_approval(args)
+
+
+class TestBugfixCanonicalFlow(unittest.TestCase):
+    @staticmethod
+    def _setup_bugfix_repo(root: Path, wf_id: str) -> tuple[Path, Path, Path, str, str]:
+        launcher = root / "repo"
+        launcher.mkdir()
+        art = root / "artifacts"
+        art.mkdir()
+        base_sha = _init_git_repo(launcher, {"app.py": "def add(a, b):\n    return a - b\n"})
+        common = Path(_git(launcher, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        wt = common / "gc-worktrees" / f"bugfix-{wf_id}"
+        branch = f"bugfix/{wf_id}"
+        _git(launcher, "worktree", "add", "-b", branch, str(wt), base_sha)
+        (wt / "repro.py").write_text("from app import add\nassert add(1, 2) == 3\n", encoding="utf-8")
+        (wt / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-m", "fix add")
+        head_sha = _git(wt, "rev-parse", "HEAD")
+        return launcher, wt, art, base_sha, head_sha
+
+    @staticmethod
+    def _write_fix_green(art: Path, wf_id: str, base_sha: str, head_sha: str, wt: Path) -> None:
+        ev = art / "evidence" / "checks" / "verify-fix-green-step-fix-attempt-1.json"
+        ev.parent.mkdir(parents=True, exist_ok=True)
+        ev.write_text(
+            json.dumps({
+                "schema": "gc.evidence.verify.v1",
+                "workflow_id": wf_id,
+                "step_id": "step-fix",
+                "attempt": 1,
+                "mode": "fix-green",
+                "repo": str(wt),
+                "base_sha": base_sha,
+                "candidate_sha": head_sha,
+                "status": "pass",
+                "commands": [],
+                "repro": {"file": "repro.py", "sha256": gc_ops.sha256_file(wt / "repro.py")},
+                "recorded_at": "2026-12-28T10:00:00Z",
+            }),
+            encoding="utf-8",
+        )
+
+    def test_publish_bugfix_branch_ff_local_and_missing_approval(self) -> None:
+        for mode, want_outcome in (("branch", "retained"), ("ff_local", "landed")):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                wf_id = f"wf-bf-{mode}"
+                launcher, wt, art, base_sha, head_sha = self._setup_bugfix_repo(Path(tmp), wf_id)
+                meta = {
+                    "gc.work_dir": str(launcher),
+                    "work_dir": str(launcher),
+                    "gc.context.artifact_root": str(art),
+                    "gc.context.worktree": str(wt),
+                    "gc.context.branch": f"bugfix/{wf_id}",
+                    "gc.context.base_sha": base_sha,
+                    "gc.context.base_branch": "main",
+                    "gc.context.head_sha": head_sha,
+                    "gc.var.base_ref": "",
+                    "gc.var.publish_mode": mode,
+                }
+                # Missing approval must be refused.
+                recorded_meta: list[str] = []
+                with (
+                    mock.patch.object(gc_ops, "_fetch_bead_meta_with_retry", return_value=({}, meta)),
+                    mock.patch.object(gc_ops, "_set_root_meta", side_effect=lambda _r, u: recorded_meta.extend(u)),
+                ):
+                    rc = gc_ops.cmd_publish(argparse.Namespace(kind="bugfix", root_id=wf_id))
+                self.assertEqual(rc, gc_ops.EXIT_FAIL)
+                self.assertIn("gc.publish.outcome=failed", recorded_meta)
+                self.assertTrue(any(u.startswith("gc.publish.error=") and len(u) > len("gc.publish.error=") for u in recorded_meta))
+
+                # With valid approval (and blank gc.var.base_ref using gc.context.base_branch), publish succeeds.
+                gc_ops._write_approval(art, {
+                    "workflow_id": wf_id,
+                    "kind": "bugfix",
+                    "attempt": 1,
+                    "verdict": "approved",
+                    "owner_step_id": "step-rev",
+                    "base_sha": base_sha,
+                    "candidate_sha": head_sha,
+                    "approved_sha": head_sha,
+                })
+                recorded_meta.clear()
+                with (
+                    mock.patch.object(gc_ops, "_fetch_bead_meta_with_retry", return_value=({}, meta)),
+                    mock.patch.object(gc_ops, "_set_root_meta", side_effect=lambda _r, u: recorded_meta.extend(u)),
+                ):
+                    rc = gc_ops.cmd_publish(argparse.Namespace(kind="bugfix", root_id=wf_id))
+                self.assertEqual(rc, gc_ops.EXIT_OK)
+                self.assertIn(f"gc.publish.outcome={want_outcome}", recorded_meta)
+                self.assertIn(f"gc.context.head_sha={head_sha}", recorded_meta)
+                self.assertIn("gc.publish.error=", recorded_meta)
+                if mode == "ff_local":
+                    self.assertEqual(_git(launcher, "rev-parse", "refs/heads/main"), head_sha)
+                else:
+                    self.assertEqual(_git(launcher, "rev-parse", "refs/heads/main"), base_sha)
+
+    def test_teardown_receipt_bugfix_defaults_and_real_verify_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wf_id = "wf-bf-rcpt"
+            launcher, wt, art, base_sha, head_sha = self._setup_bugfix_repo(Path(tmp), wf_id)
+            self._write_fix_green(art, wf_id, base_sha, head_sha, wt)
+            gc_ops._write_approval(art, {
+                "workflow_id": wf_id,
+                "kind": "bugfix",
+                "attempt": 1,
+                "verdict": "approved",
+                "owner_step_id": "step-rev",
+                "base_sha": base_sha,
+                "candidate_sha": head_sha,
+                "approved_sha": head_sha,
+            })
+            root_meta = {
+                "gc.formula_name": "x.compound-bugfix",
+                "gc.work_dir": str(launcher),
+                "gc.context.artifact_root": str(art),
+                "gc.context.worktree": str(wt),
+                "gc.context.branch": f"bugfix/{wf_id}",
+                "gc.context.base_sha": base_sha,
+                "gc.context.base_branch": "main",
+                "gc.context.head_sha": head_sha,
+                "gc.publish.outcome": "landed",
+            }
+            t_args = argparse.Namespace(root_id=wf_id, artifact_root=str(art), tier="")
+            rc = gc_ops._teardown_receipt(t_args, root_meta, launcher)
+            self.assertEqual(rc, 0)
+            rec = json.loads((art / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec["warnings"], [])
+            self.assertEqual(rec["tier"], "tiny")
+            self.assertEqual(rec["publish_mode"], "ff_local")
+            self.assertEqual(rec["publish_outcome"], "landed")
+            self.assertEqual(rec["verify_status"], "pass")
+            self.assertEqual(rec["base_sha"], base_sha)
+            self.assertEqual(rec["head_sha"], head_sha)
+
+    def test_cleanup_worktrees_bugfix_preserves_launcher_dirty_and_unmerged(self) -> None:
+        orig_cwd = Path.cwd()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wf_id = "wf-bf-clean"
+                launcher, wt, art, base_sha, head_sha = self._setup_bugfix_repo(Path(tmp), wf_id)
+                root_meta = {
+                    "gc.formula_name": "x.compound-bugfix",
+                    "gc.work_dir": str(launcher),
+                    "gc.context.artifact_root": str(art),
+                    "gc.context.worktree": str(wt),
+                    "gc.context.branch": f"bugfix/{wf_id}",
+                    "gc.context.base_sha": base_sha,
+                    "gc.context.base_branch": "main",
+                    "gc.context.head_sha": head_sha,
+                    "gc.var.publish_mode": "ff_local",
+                }
+                with (
+                    mock.patch.object(gc_ops, "_list_beads", return_value=[]),
+                    mock.patch.object(gc_ops, "_live_session_dirs", return_value=[]),
+                ):
+                    # Unmerged worktree must be preserved.
+                    rc = gc_ops._cleanup_worktrees(wf_id, root_meta, launcher)
+                    self.assertEqual(rc, 0)
+                    self.assertTrue(launcher.is_dir())
+                    self.assertTrue(wt.is_dir())
+
+                    # Landed but dirty worktree must be preserved.
+                    _git(launcher, "merge", "--ff-only", head_sha)
+                    (wt / "scratch.txt").write_text("dirty\n", encoding="utf-8")
+                    rc = gc_ops._cleanup_worktrees(wf_id, root_meta, launcher)
+                    self.assertEqual(rc, 0)
+                    self.assertTrue(launcher.is_dir())
+                    self.assertTrue(wt.is_dir())
+
+                    # Clean landed worktree must be removed while launcher stays.
+                    (wt / "scratch.txt").unlink()
+                    rc = gc_ops._cleanup_worktrees(wf_id, root_meta, launcher)
+                    self.assertEqual(rc, 0)
+                    self.assertTrue(launcher.is_dir())
+                    self.assertFalse(wt.exists())
+        finally:
+            import os
+            os.chdir(orig_cwd)
+
+    def test_run_gates_repro_red_and_fix_green_canonical_verify_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            art = root / "artifacts"
+            art.mkdir()
+            base_sha = _init_git_repo(repo, {
+                "app.py": "def val():\n    return 0\n",
+                "repro.py": "from app import val\nassert val() == 1\n",
+            })
+            repro_sha = gc_ops.sha256_file(repo / "repro.py")
+            wf_id = "wf-bf-gates"
+            root_meta = {
+                "gc.verify.repro_cmd": f"{sys.executable} -B repro.py",
+                "gc.verify.repro_file": "repro.py",
+            }
+            updates: list[tuple[str, ...]] = []
+
+            def fake_bd(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+                updates.append(args)
+                return subprocess.CompletedProcess(args=["gc", "bd", *args], returncode=0, stdout="", stderr="")
+
+            # fix-green must fail when gc.verify.repro_sha256 has not been written by repro-red.
+            green_args = argparse.Namespace(
+                mode="fix-green",
+                repo=str(repo),
+                artifact_root=str(art),
+                workflow_id=wf_id,
+                step_id="step-fix",
+                attempt=1,
+                base_sha=base_sha,
+                candidate_sha=base_sha,
+                logical_step_key="fix",
+                anchor_id="",
+                components="",
+            )
+            with (
+                mock.patch.object(gc_ops, "_fetch_bead_meta_with_retry", return_value=({}, root_meta)),
+                self.assertRaisesRegex(ValueError, r"gc\.verify\.repro_sha256"),
+            ):
+                gc_ops._run_gates(green_args)
+
+            # repro-red writes solely gc.verify.repro_sha256 (never repro_red_verified).
+            red_args = argparse.Namespace(**{**vars(green_args), "mode": "repro-red", "step_id": "step-repro"})
+            with (
+                mock.patch.object(gc_ops, "_fetch_bead_meta_with_retry", return_value=({}, root_meta)),
+                mock.patch.object(gc_ops, "_gc_bd_run", side_effect=fake_bd),
+            ):
+                rc = gc_ops._run_gates(red_args)
+            self.assertEqual(rc, gc_ops.EXIT_OK)
+            flat = [tok for tup in updates for tok in tup]
+            self.assertEqual(flat, ["update", wf_id, "--set-metadata", f"gc.verify.repro_sha256={repro_sha}"])
+
+            # Commit fix with repro.py untouched and verify fix-green passes.
+            (repo / "app.py").write_text("def val():\n    return 1\n", encoding="utf-8")
+            _git(repo, "add", "app.py")
+            _git(repo, "commit", "-m", "fix val")
+            head_sha = _git(repo, "rev-parse", "HEAD")
+            root_meta_after_red = {**root_meta, "gc.verify.repro_sha256": repro_sha}
+            green_args.candidate_sha = head_sha
+            with mock.patch.object(gc_ops, "_fetch_bead_meta_with_retry", return_value=({}, root_meta_after_red)):
+                rc = gc_ops._run_gates(green_args)
+            self.assertEqual(rc, gc_ops.EXIT_OK)
+
+    def test_resolve_context_prefers_root_worktree_over_step_work_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wf_id = "wf-bf-ctx"
+            launcher, wt, art, base_sha, _head_sha = self._setup_bugfix_repo(Path(tmp), wf_id)
+            root_meta = {
+                "gc.work_dir": str(launcher),
+                "gc.context.worktree": str(wt),
+                "gc.context.base_sha": base_sha,
+                "gc.context.artifact_root": str(art),
+            }
+            step_meta = {
+                "gc.root_bead_id": wf_id,
+                "gc.work_dir": str(launcher),
+                "gc.verify.mode": "fix-green",
+            }
+            with mock.patch.object(
+                gc_ops,
+                "_fetch_bead_meta_with_retry",
+                side_effect=[({}, step_meta), ({}, root_meta)],
+            ):
+                ctx = gc_ops.resolve_execution_context(bead_id="step-fix")
+            self.assertEqual(ctx["repo_path"], str(wt))
+
+            # Anchor work_dir still takes precedence over root gc.context.worktree on drained items.
+            anchor_wt = Path(tmp) / "anchor-wt"
+            anchor_meta = {"gc.work_dir": str(anchor_wt)}
+            step_with_anchor = {**step_meta, "gc.source_anchor_id": "anc-1"}
+            root_with_anchor = {**root_meta, "gc.source_anchor_id": "anc-1"}
+            with mock.patch.object(
+                gc_ops,
+                "_fetch_bead_meta_with_retry",
+                side_effect=[({}, step_with_anchor), ({}, root_with_anchor), ({}, anchor_meta)],
+            ):
+                ctx_anchor = gc_ops.resolve_execution_context(bead_id="step-item")
+            self.assertEqual(ctx_anchor["repo_path"], str(anchor_wt))

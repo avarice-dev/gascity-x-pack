@@ -174,14 +174,20 @@ done
 if [ "$ALLOW_DIRTY" -eq 0 ] && { [ "$REQUIRE_CLEAN_GIT" -eq 1 ] || [ "$REQUIRE_HYGIENE" -eq 1 ]; }; then
   CHECK_DIR=""
   CTX_BASE_SHA=""
+  CTX_ART_ROOT=""
+  CTX_RC=0
   if [ -f "$SCRIPT_DIR/gc_ops.py" ] && command -v python3 >/dev/null 2>&1; then
     _ctx_out=""
     _ctx_rc=0
     _ctx_out="$(PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/gc_ops.py" resolve-context --bead-id "$BEAD_ID" 2>/dev/null)" || _ctx_rc=$?
+    CTX_RC="$_ctx_rc"
     if [ "$_ctx_rc" -eq 0 ] && [ -n "$_ctx_out" ]; then
       CHECK_DIR="$(printf '%s' "$_ctx_out" | jq -r '.repo_path // empty')"
       CTX_BASE_SHA="$(printf '%s' "$_ctx_out" | jq -r '.base_sha // empty')"
+      CTX_ART_ROOT="$(printf '%s' "$_ctx_out" | jq -r '.artifact_root // empty')"
     fi
+  else
+    CTX_RC=1
   fi
   if [ -z "$CHECK_DIR" ]; then
     STEP_WORK_DIR=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["gc.work_dir"] // .metadata.work_dir // empty')
@@ -216,31 +222,43 @@ if [ "$ALLOW_DIRTY" -eq 0 ] && { [ "$REQUIRE_CLEAN_GIT" -eq 1 ] || [ "$REQUIRE_H
   fi
 
   # Pre-close repository hygiene & REQUIREMENTS.md immutability gate (owner override: GC_SKIP_HYGIENE=1).
-  if [ "$REQUIRE_HYGIENE" -eq 1 ] && [ "${GC_SKIP_HYGIENE:-0}" != "1" ] && [ -f "$SCRIPT_DIR/gc_ops.py" ] && command -v python3 >/dev/null 2>&1; then
+  if [ "$REQUIRE_HYGIENE" -eq 1 ] && [ "${GC_SKIP_HYGIENE:-0}" != "1" ]; then
+    if [ ! -f "$SCRIPT_DIR/gc_ops.py" ] || ! command -v python3 >/dev/null 2>&1; then
+      echo "ERROR: hygiene_gate required on $BEAD_ID but gc_ops.py or python3 is unavailable" >&2
+      exit 1
+    fi
+    if [ "$CTX_RC" -ne 0 ]; then
+      echo "ERROR: hygiene_gate required on $BEAD_ID but resolve-context failed (exit $CTX_RC)" >&2
+      exit 1
+    fi
     BASE_SHA="${CTX_BASE_SHA:-}"
-    [ -n "$BASE_SHA" ] || BASE_SHA=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["base_sha"] // .metadata["gc.build.base_sha"] // empty')
-    if [ -n "$BASE_SHA" ]; then
-      HYGIENE_OUT=""
-      HYGIENE_RC=0
-      HYGIENE_OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/gc_ops.py" gate --bundle work --diff "${BASE_SHA}..HEAD" --repo "$CHECK_DIR" 2>&1)" || HYGIENE_RC=$?
-      if [ "$HYGIENE_RC" -ne 0 ]; then
-        if [ "$HYGIENE_RC" -eq 75 ]; then
-          echo "ERROR: gc_ops.py gate infrastructure failure (exit 75); retry later" >&2
-          printf '%s\n' "$HYGIENE_OUT" | head -c 1500 >&2
-          exit 1
-        fi
-        case "$HYGIENE_OUT" in
-          *REQUIREMENTS.md*|*diff-guard*)
-            echo "ERROR: unapproved REQUIREMENTS.md mutation detected; refusing close. Close with: finish-work --outcome fail --meta gc.failure_class=hard \"<summary>\"" >&2
-            ;;
-          *)
-            echo "ERROR: work bundle hygiene gate failed before close (fix issues and re-run finish-work):" >&2
-            ;;
-        esac
+    [ -n "$BASE_SHA" ] || BASE_SHA=$(printf '%s' "$STEP_ROW" | jq -r '.metadata["base_sha"] // .metadata["gc.context.base_sha"] // empty')
+    if [ -z "$BASE_SHA" ]; then
+      echo "ERROR: hygiene_gate required on $BEAD_ID but base_sha could not be resolved" >&2
+      exit 1
+    fi
+    GATE_ARGS=(gate --bundle work --diff "${BASE_SHA}..HEAD" --repo "$CHECK_DIR")
+    [ -n "$CTX_ART_ROOT" ] && GATE_ARGS+=(--artifact-root "$CTX_ART_ROOT")
+    HYGIENE_OUT=""
+    HYGIENE_RC=0
+    HYGIENE_OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/gc_ops.py" "${GATE_ARGS[@]}" 2>&1)" || HYGIENE_RC=$?
+    if [ "$HYGIENE_RC" -ne 0 ]; then
+      if [ "$HYGIENE_RC" -eq 75 ]; then
+        echo "ERROR: gc_ops.py gate infrastructure failure (exit 75); retry later" >&2
         printf '%s\n' "$HYGIENE_OUT" | head -c 1500 >&2
-        echo "" >&2
         exit 1
       fi
+      case "$HYGIENE_OUT" in
+        *REQUIREMENTS.md*|*diff-guard*)
+          echo "ERROR: unapproved REQUIREMENTS.md mutation detected; refusing close. Close with: finish-work --outcome fail --meta gc.failure_class=hard \"<summary>\"" >&2
+          ;;
+        *)
+          echo "ERROR: work bundle hygiene gate failed before close (fix issues and re-run finish-work):" >&2
+          ;;
+      esac
+      printf '%s\n' "$HYGIENE_OUT" | head -c 1500 >&2
+      echo "" >&2
+      exit 1
     fi
   fi
 fi
