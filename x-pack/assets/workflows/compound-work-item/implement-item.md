@@ -1,4 +1,4 @@
-Implement this Compound Engineering shared-drain item with {{binding_prefix}}{{implementation_target}}.
+Implement this Compound Engineering shared-drain item with {{binding_prefix}}{{worker_target}}.
 
 1. Resolve `<source-anchor-id>` from the child root's `gc.drain_member_id`, follow `gc.drain_control_id` -> `gc.root_bead_id` to the parent build root, and read frozen `gc.context.base_sha`, `gc.context.worktree`, `gc.context.branch`, and `gc.work_dir` (dual-written with `work_dir` by `prepare-shared-worktree`). Fail closed if missing or mismatched.
 2. Verify `$WORKTREE` belongs to this repository, has `gc.context.branch` checked out, is clean, and descends from `gc.context.base_sha`. Do **not** assign a shared `gc.continuation_group` across separate-drain items.

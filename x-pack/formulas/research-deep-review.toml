@@ -15,15 +15,9 @@ formula_compiler = ">=2.0.0"
 description = "Import binding prefix, including the trailing dot."
 default = "x."
 
-[vars.depth]
-description = "Research depth forwarded from parent research formula."
-default = "deep"
-enum = ["light", "deep"]
-
 [[template]]
 id = "{target}.review-loop"
 title = "Run deep research adversarial critique and gap-fill loop"
-condition = "{{depth}} == deep"
 metadata = { "gc.review.kind" = "research" }
 
 [template.check]
@@ -64,6 +58,5 @@ description_file = "../assets/workflows/research-deep-review/{target}.revise-dos
 id = "{target}"
 title = "Confirm approved deep research review"
 needs = ["{target}.review-loop"]
-condition = "{{depth}} == deep"
 metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
 description_file = "../assets/workflows/research-deep-review/{target}.md"

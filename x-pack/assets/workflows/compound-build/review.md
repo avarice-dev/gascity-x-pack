@@ -1,6 +1,6 @@
 Use the assigned Compound Engineering code-review synthesis skill. Review lane routing, `delta.diff` isolation, `findings-mechanics`, `review-ledger`, and synthesis are driven by the formula graph.
 
-Required review fixes are handled by the single `apply-review-findings` lane with implementation target {{binding_prefix}}{{implementation_target}}.
+Required review fixes are handled by the single `apply-review-findings` lane with worker target {{binding_prefix}}{{worker_target}}.
 
 Do not invoke provider-native subagents or upstream plugin runtime commands.
 

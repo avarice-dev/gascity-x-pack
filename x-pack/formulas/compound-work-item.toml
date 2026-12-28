@@ -7,8 +7,7 @@ and piggybacks source-anchor closure on `implement-item`.
 
 Launch inputs:
 - input_convoy: {{convoy_id}}
-- context_path: {{context_path}}
-- implementation_target: {{implementation_target}}
+- worker_target: {{worker_target}}
 """
 formula = "compound-work-item"
 
@@ -21,22 +20,14 @@ formula_compiler = ">=2.0.0"
 description = "Import binding prefix, including the trailing dot."
 default = "x."
 
-[vars.artifact_root]
-description = "Optional artifact root directory for per-item summaries."
-default = ""
-
-[vars.context_path]
-description = "Optional context bundle path."
-default = ""
-
-[vars.implementation_target]
-description = "Implementation role (base name; binding prefix applied automatically)."
+[vars.worker_target]
+description = "Worker role (base name; binding prefix applied automatically)."
 default = "ce-work"
 
 [[steps]]
 id = "implement-item"
 title = "Implement shared-drain item, verify gates, and close anchor"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.artifact.schema" = "gc.build.implementation-summary.v1", "gc.verify.mode" = "item", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "build" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.artifact.schema" = "gc.build.implementation-summary.v1", "gc.verify.mode" = "item", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "build" }
 description_file = "../assets/workflows/compound-work-item/implement-item.md"
 
 [steps.check]

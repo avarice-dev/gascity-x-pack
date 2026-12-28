@@ -32,7 +32,7 @@ This skill does not implement code. It explores, clarifies, and documents decisi
 
 ## Interaction Rules
 
-> **Headless / Autonomous Workflow Adapter:** These dialogue rules apply to interactive sessions only. When invoked inside a headless or autonomous Gas City workflow step (for example `compound-build` with `interaction_mode=headless` or `autonomous`), **never ask questions or wait for user input** — apply the brainstorm analytical methodology to the provided brief/context, record unresolved assumptions explicitly in the artifact, and obey the workflow step's artifact schema (e.g., `gc.build.requirements.v1`).
+> **Headless / Autonomous Workflow Adapter:** These dialogue rules apply to interactive sessions only. When invoked inside a non-interactive Gas City workflow step (for example `compound-build`), **never ask questions or wait for user input** — apply the brainstorm analytical methodology to the provided brief/context, record unresolved assumptions explicitly in the artifact, and obey the workflow step's artifact schema (e.g., `gc.build.requirements.v1`).
 
 These rules apply to every interactive brainstorm, including the universal (non-software) flow routed to `references/universal-brainstorming.md`.
 

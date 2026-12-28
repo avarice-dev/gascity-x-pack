@@ -14,13 +14,9 @@ Launch inputs:
 - artifact_root: {{artifact_root}}
 - tier: {{tier}}
 - context_path: {{context_path}}
-- requirements_path: {{requirements_path}}
-- plan_path: {{plan_path}}
-- decomposition_path: {{decomposition_path}}
 - drain_policy: {{drain_policy}}
-- interaction_mode: {{interaction_mode}}
 - review_mode: {{review_mode}}
-- implementation_target: {{implementation_target}}
+- worker_target: {{worker_target}}
 - publish_mode: {{publish_mode}}
 - write_compound_docs: {{write_compound_docs}}
 """
@@ -40,27 +36,15 @@ description = "Import binding prefix including the trailing dot (auto-supplied f
 default = "x."
 
 [vars.artifact_root]
-description = "Build artifact root directory (prefer absolute gitignored <rig-root>/plans/<slug>; relative paths anchor to the launcher repo root)."
-required = true
+description = "Directory for build working artifacts (blank defaults to <rig-root>/plans/build-<root-bead-id>; relative paths anchor to the launcher repo root)."
+default = ""
 
 [vars.base_ref]
 description = "Branch, tag, or commit to freeze the build on (rejects HEAD, @, or - prefixed refs). Blank fetches origin's default branch, or uses the local default branch only when no origin remote exists."
 default = ""
 
 [vars.context_path]
-description = "Optional source context bundle path captured verbatim into <artifact_root>/user-request.md. Blank uses gc.source_bead_id only."
-default = ""
-
-[vars.requirements_path]
-description = "Requirements artifact path to create or reuse. Blank defaults to <artifact_root>/requirements.md."
-default = ""
-
-[vars.plan_path]
-description = "Plan or design artifact path to create or reuse. Blank defaults to <artifact_root>/implementation-plan.md."
-default = ""
-
-[vars.decomposition_path]
-description = "Task decomposition artifact path to create or reuse. Blank defaults to <artifact_root>/decomposition.md."
+description = "Optional source context bundle path (relative paths anchor to the launcher repo root; captured verbatim into <artifact_root>/user-request.md). Blank uses gc.source_bead_id only."
 default = ""
 
 [vars.tier]
@@ -73,17 +57,12 @@ description = "Implementation drain policy (ignored when tier=tiny): separate (i
 default = "separate"
 enum = ["separate", "same-session"]
 
-[vars.interaction_mode]
-description = "Non-interactive posture: autonomous or headless. Both forbid questions/human gates and record assumptions explicitly; no script or step currently branches between them."
-default = "autonomous"
-enum = ["autonomous", "headless"]
-
 [vars.review_mode]
 description = "Review authority: agent (bounded 4-attempt fix/re-review loop) or report (read-only; skips apply-review-findings and allows non-passing findings). review_mode=report requires publish_mode=branch (ff_local/push rejected)."
 default = "agent"
 enum = ["agent", "report"]
 
-[vars.implementation_target]
+[vars.worker_target]
 description = "Agent role base name (binding_prefix applied automatically) for implement-tiny, drained work items, integrate-implementation, and apply-review-findings."
 default = "ce-work"
 
@@ -174,7 +153,7 @@ id = "implement-tiny"
 title = "Implement tiny change directly in isolated worktree"
 needs = ["prepare"]
 condition = "{{tier}} == tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-build/implement-tiny.md"
 
 [steps.check]
@@ -226,7 +205,7 @@ id = "integrate-implementation"
 title = "Integrate implementation commits and run combined verification"
 needs = ["implement", "implement-same-session"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{implementation_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-build/integrate-implementation.md"
 
 [steps.check]
@@ -258,7 +237,7 @@ title = "Compound code review"
 needs = ["summarize-implementation"]
 metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.artifact.schema" = "gc.build.review.v2" }
 expand = "compound-code-review"
-expand_vars = { binding_prefix = "{{binding_prefix}}", artifact_root = "{{artifact_root}}", implementation_target = "{{implementation_target}}", review_mode = "{{review_mode}}" }
+expand_vars = { binding_prefix = "{{binding_prefix}}", worker_target = "{{worker_target}}", review_mode = "{{review_mode}}" }
 description_file = "../assets/workflows/compound-build/review.md"
 
 [[steps]]

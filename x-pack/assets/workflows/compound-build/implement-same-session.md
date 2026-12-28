@@ -1,6 +1,6 @@
 Use the assigned Compound Engineering work skill materialized for this agent.
 
-Implement the approved decomposition inside the shared worktree prepared by `prepare-shared-worktree` (`gc.context.worktree` / `gc.context.branch`) using implementation target {{binding_prefix}}{{implementation_target}}.
+Implement the approved decomposition inside the shared worktree prepared by `prepare-shared-worktree` (`gc.context.worktree` / `gc.context.branch`) using worker target {{binding_prefix}}{{worker_target}}.
 
 Run repo-discovered format/lint/typecheck/test/coverage gates from `gc_ops.py discover-gates` (plus matched `REQUIREMENTS.md` `verify` commands). **NEVER** skip quality gates by claiming a language exception; report `UNCOVERED` categories explicitly. Keep workflow/bead IDs strictly inside `{artifact_root}/`.
 

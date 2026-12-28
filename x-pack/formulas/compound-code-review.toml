@@ -19,12 +19,8 @@ formula_compiler = ">=2.0.0"
 description = "Import binding prefix, including the trailing dot."
 default = "x."
 
-[vars.artifact_root]
-description = "Build artifact root directory for code-review lane outputs."
-default = "plans/build"
-
-[vars.implementation_target]
-description = "Implementation role used for the review-fix lane (base name; binding prefix applied automatically)."
+[vars.worker_target]
+description = "Worker role used for the review-fix lane (base name; binding prefix applied automatically)."
 default = "ce-work"
 
 [vars.review_mode]
@@ -192,7 +188,7 @@ id = "{target}.apply-review-findings"
 title = "Apply Compound Engineering review findings"
 needs = ["{target}.synthesize-code-review"]
 condition = "{{review_mode}} != report"
-metadata = { "gc.run_target" = "{binding_prefix}{implementation_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
+metadata = { "gc.run_target" = "{binding_prefix}{worker_target}", "gc.continuation_group" = "compound-code-review-fixes", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
 description_file = "../assets/workflows/compound-code-review/{target}.apply-review-findings.md"
 
 [[template]]

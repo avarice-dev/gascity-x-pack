@@ -222,7 +222,7 @@ needs = ["deep-synthesize"]
 condition = "{{depth}} == deep"
 metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 expand = "research-deep-review"
-expand_vars = { binding_prefix = "{{binding_prefix}}", depth = "{{depth}}" }
+expand_vars = { binding_prefix = "{{binding_prefix}}" }
 description_file = "../assets/workflows/research/deep-review.md"
 
 [[steps]]

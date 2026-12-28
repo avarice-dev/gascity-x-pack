@@ -1,4 +1,4 @@
-Implement this Compound Engineering item with {{binding_prefix}}{{implementation_target}}.
+Implement this Compound Engineering item with {{binding_prefix}}{{worker_target}}.
 
 1. Read `gc.work_dir` (verify it equals `work_dir`) from the source anchor; validate it is an absolute existing git worktree (NOT the launcher checkout), and `cd "$WORKTREE"` before reading or editing source files. On `gc.attempt > 1`, read `gc.attempt_log` first, reproduce the specific failure, and repair in place without repeating unchanged exploratory checks or rewriting valid commits (handle both JSON array and object responses: `if type == "array" then .[0] else . end`).
 2. **Precedence & traceability:** Respect canonical `REQUIREMENTS.md` (never edit it without approval; write `plans/requirements-proposals/<slug>.yaml` and fail hard on Rank-1 conflict). Keep `REQ-*`, `TASK-*`, `plans/`, bead, and workflow IDs strictly inside `{artifact_root}/` — never in tracked code, comments, tests, or commit messages.

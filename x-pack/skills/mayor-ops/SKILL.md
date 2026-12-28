@@ -36,17 +36,17 @@ In commands below, `<binding>` denotes the import binding under which this pack 
 
    | Formula | Useful vars / modes | Gotchas |
    |---|---|---|
-   | `compound-build` | `tier=tiny\|standard\|deep`, `drain_policy=separate\|same-session`, `review_mode=agent\|report`, `implementation_target`, `write_compound_docs=true` | `tier=tiny` skips requirements/plan/plan-review/decompose; `review_mode=report` requires `publish_mode=branch`; `write_compound_docs=true` needs `allow_doc_dirs = ["docs/solutions/"]` in `.gc-hygiene.toml`. |
+   | `compound-build` | `tier=tiny\|standard\|deep`, `drain_policy=separate\|same-session`, `review_mode=agent\|report`, `worker_target`, `artifact_root` (optional), `context_path` (optional), `write_compound_docs=true` | `tier=tiny` skips requirements/plan/plan-review/decompose; `review_mode=report` requires `publish_mode=branch`; `write_compound_docs=true` needs `allow_doc_dirs = ["docs/solutions/"]` in `.gc-hygiene.toml`. |
    | `compound-bugfix` | `repro_cmd` (optional; auto-authored if blank), `artifact_root` (optional) | Red phase rejects exit codes `0`, `2–5`, `124–127`, `>=128`; `repro_file` SHA-256 is frozen during `fix`. |
-   | `research` | `depth=light\|deep`, `output_mode=report\|grill-me`, `run_spike=auto\|always\|never`, `slug`, `context_path` | `output_mode=grill-me` emits a decision dossier (`## Decision Matrix`); `run_spike=always` is rejected in `depth=light`. |
-   | `docs-sweep` | `mode=full\|fact-check\|simplify`, `scope` (space-separated paths/globs or `all`), `include_archive=true`, `worker_target` | `docs/archive/README.md` stays editable even when `include_archive=false`. |
-   | `simplify-sweep` | `mode=sweep\|audit\|diff`, `compare_ref`, `max_items` (default `5`), `base_ref` | Defaults to `publish_mode=branch` (others default to `ff_local`); `mode=diff` requires `compare_ref`; `ff_local` requires `base_ref` to resolve to a local branch. |
+   | `research` | `depth=light\|deep`, `output_mode=report\|grill-me`, `run_spike=auto\|always\|never`, `slug`, `context_path` (optional), `artifact_root` (optional) | `output_mode=grill-me` emits a decision dossier (`## Decision Matrix`); `run_spike=always` is rejected in `depth=light`. |
+   | `docs-sweep` | `mode=full\|fact-check\|simplify`, `scope` (space-separated paths/globs or `all`), `include_archive=true`, `worker_target`, `artifact_root` (optional) | `docs/archive/README.md` stays editable even when `include_archive=false`. |
+   | `simplify-sweep` | `mode=sweep\|audit\|diff`, `compare_ref`, `max_items` (default `5`), `base_ref`, `worker_target`, `artifact_root` (optional) | Defaults to `publish_mode=branch` (others default to `ff_local`); `mode=diff` requires `compare_ref`; `ff_local` requires `base_ref` to resolve to a local branch. |
 4. **Launch formulas (inspect target agents via `gc agent list --json` and formula vars via `gc formula show <formula-name> --json`):**
    ```bash
    gc sling <target-agent> <bead-or-convoy-id> --on <formula-name> \
      --var <key>=<value>
    ```
-   - **Pin absolute `artifact_root`:** Pass an absolute `<rig-root>/plans/<slug>` path so every step and teardown reads the same artifact directory.
+   - **Optional `artifact_root`:** Blank defaults to `<rig-root>/plans/<prefix>-<root-bead-id>` across all 5 cataloged formulas (`build`, `bugfix`, `research`, `docs-sweep`, `simplify-sweep`); when overriding, pass an absolute `<rig-root>/plans/<slug>` path (relative paths anchor to the launcher repo root) so every step and teardown reads the same artifact directory.
    - **No pre-digestion:** Preserve the user's literal request verbatim in the source bead / `user-request.md`; do not rewrite scope before launching.
    - **Autonomous defaults:** Keep `publish_mode = "ff_local"` (no `push`, no pull requests, no human mail gates). Escalate only broken setups or exhausted Ralph loops via bead state + `gc session nudge`.
    After launching, report the workflow root bead ID and next checkpoint. Verify launch state with `gc <binding> workflow-status <root-id>` (or `gc <binding> explain <root-id>`) rather than assuming success.
