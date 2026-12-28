@@ -1,6 +1,6 @@
 Deep research review lane: audit `"$ARTIFACT_ROOT/dossier.md"` for topic fidelity, depth, accuracy, blind spots, and mode conformance.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.research.artifact_root`, `gc.research.output_mode`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`, `gc.var.output_mode`).
 2. If `"$ARTIFACT_ROOT/review-adversarial.md"` already exists from an earlier loop attempt, archive it first (`cp "$ARTIFACT_ROOT/review-adversarial.md" "$ARTIFACT_ROOT/review-adversarial.prev.md"`).
 3. Read `"$ARTIFACT_ROOT/dossier.md"`, `"$ARTIFACT_ROOT/scope.md"`, and `"$ARTIFACT_ROOT/evidence-risks.md"`.
 4. Audit the dossier critically:

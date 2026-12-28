@@ -37,27 +37,27 @@ timeout = "10m"
 [[template.children]]
 id = "{target}.fact-check"
 title = "Deep research review: fact-check and citations"
-metadata = { "gc.run_target" = "{binding_prefix}ce-maint-rev", "gc.research.schema" = "research.review.v1", "gc.research.artifact_file" = "review-fact-check.md", "gc.research.review_stage" = "fact-check" }
+metadata = { "gc.run_target" = "{binding_prefix}ce-maint-rev", "gc.artifact.schema" = "research.review.v1", "gc.artifact.file" = "review-fact-check.md" }
 description_file = "../assets/workflows/research-deep-review/{target}.fact-check.md"
 
 [[template.children]]
 id = "{target}.adversarial-critique"
 title = "Deep research review: scope fidelity, depth, and blind-spot audit"
-metadata = { "gc.run_target" = "{binding_prefix}ce-adv-rev", "gc.research.schema" = "research.review.v1", "gc.research.artifact_file" = "review-adversarial.md", "gc.research.review_stage" = "adversarial-critique" }
+metadata = { "gc.run_target" = "{binding_prefix}ce-adv-rev", "gc.artifact.schema" = "research.review.v1", "gc.artifact.file" = "review-adversarial.md" }
 description_file = "../assets/workflows/research-deep-review/{target}.adversarial-critique.md"
 
 [[template.children]]
 id = "{target}.gap-fill"
 title = "Deep research review: targeted gap-fill investigation"
 needs = ["{target}.fact-check", "{target}.adversarial-critique"]
-metadata = { "gc.run_target" = "{binding_prefix}researcher", "gc.research.schema" = "research.gap_fill.v1", "gc.research.artifact_file" = "gap-fill.md" }
+metadata = { "gc.run_target" = "{binding_prefix}researcher", "gc.artifact.schema" = "research.gap_fill.v1", "gc.artifact.file" = "gap-fill.md" }
 description_file = "../assets/workflows/research-deep-review/{target}.gap-fill.md"
 
 [[template.children]]
 id = "{target}.revise-dossier"
 title = "Deep research review: revise dossier and record verdict"
 needs = ["{target}.gap-fill"]
-metadata = { "gc.run_target" = "{binding_prefix}researcher", "gc.continuation_group" = "research-deep-review-fixes", "gc.research.schema" = "research.dossier.v1", "gc.research.artifact_file" = "dossier.md" }
+metadata = { "gc.run_target" = "{binding_prefix}researcher", "gc.continuation_group" = "research-deep-review-fixes", "gc.artifact.schema" = "research.dossier.v1", "gc.artifact.file" = "dossier.md" }
 description_file = "../assets/workflows/research-deep-review/{target}.revise-dossier.md"
 
 [[template]]

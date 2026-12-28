@@ -1,15 +1,15 @@
 description = """
 Self-contained hybrid (repository + web) research workflow producing a
-citation-backed research report (or optional decision dossier) committed to
-`docs/research/<slug>.md`, with publish_mode direct landing and post-settlement
+citation-backed research report (or optional decision dossier) left at
+`<artifact_root>/dossier.md` (no git commit or publish), with post-settlement
 teardown.
 
 Supports two depths:
 - `light` (default): scope -> single-pass hybrid investigation -> synthesis ->
-  fact-check verification -> finalize -> teardown.
+  fact-check verification -> teardown.
 - `deep`: scope -> 4 parallel lanes (repo analysis, web prior art, caveats &
   limitations, optional empirical Docker spike) -> synthesis -> bounded review
-  & gap-fill loop -> finalize -> teardown.
+  & gap-fill loop -> teardown.
 
 Launch inputs:
 - topic: {{topic}}
@@ -17,10 +17,8 @@ Launch inputs:
 - output_mode: {{output_mode}}
 - context_path: {{context_path}}
 - slug: {{slug}}
-- output_path: {{output_path}}
 - artifact_root: {{artifact_root}}
 - run_spike: {{run_spike}}
-- publish_mode: {{publish_mode}}
 """
 formula = "research"
 
@@ -29,7 +27,7 @@ formula_compiler = ">=2.0.0"
 
 [catalog]
 name = "research"
-description = "Run hybrid repo + web research (light or deep) with schema-validated artifacts and direct-landing publish_mode."
+description = "Run hybrid repo + web research (light or deep) with schema-validated artifacts output to <artifact_root>/dossier.md."
 
 [vars]
 
@@ -56,26 +54,17 @@ description = "Optional seed brief, notes, or context doc path (relative paths a
 default = ""
 
 [vars.slug]
-description = "Optional kebab-case slug (1-64 chars, [a-z0-9-]) for docs/research/<slug>.md and retention branch research/<slug>-<root-id>; derived from topic in prepare if blank."
-default = ""
-
-[vars.output_path]
-description = "Final dossier path relative to repo root (must be canonical docs/research/*.md with no .., \\, or .git/). Blank defaults to docs/research/<slug>.md."
+description = "Optional kebab-case slug (1-64 chars, [a-z0-9-]) stored in gc.context.slug and dossier frontmatter; derived from topic in prepare if blank."
 default = ""
 
 [vars.artifact_root]
-description = "Working intermediates directory (blank defaults to <rig-root>/plans/research-<root-bead-id>; relative paths anchor to the launcher repo root)."
+description = "Working intermediates and final dossier directory (blank defaults to <rig-root>/plans/research-<root-bead-id>; relative paths anchor to the launcher repo root)."
 default = ""
 
 [vars.run_spike]
 description = "Empirical rootless-Docker spike policy: auto (scope decides in deep; skipped in light), always (required in deep; rejected in depth=light), or never (always skipped)."
 default = "auto"
 enum = ["auto", "always", "never"]
-
-[vars.publish_mode]
-description = "Publish strategy for the single dossier commit (no PRs/force-push; requires non-detached launcher branch): branch (keep research/<slug>-<root-id>), ff_local (fast-forward clean launcher on base_branch), or push (push to origin/<base_branch> only if still at base_sha)."
-default = "ff_local"
-enum = ["branch", "ff_local", "push"]
 
 [[steps]]
 id = "prepare"
@@ -87,7 +76,7 @@ description_file = "../assets/workflows/research/prepare.md"
 id = "scope"
 title = "Scope research questions and spike plan"
 needs = ["prepare"]
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.research.schema" = "research.scope.v1", "gc.research.artifact_file" = "scope.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.scope.v1", "gc.artifact.file" = "scope.md" }
 description_file = "../assets/workflows/research/scope.md"
 
 [steps.check]
@@ -103,7 +92,7 @@ id = "light-investigate"
 title = "Single-pass hybrid repo and web investigation"
 needs = ["scope"]
 condition = "{{depth}} == light"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.research.schema" = "research.evidence.v1", "gc.research.artifact_file" = "evidence-light.md", "gc.research.lane" = "light-hybrid" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-light.md", "gc.artifact.lane" = "light-hybrid" }
 description_file = "../assets/workflows/research/light-investigate.md"
 
 [steps.check]
@@ -119,7 +108,7 @@ id = "light-synthesize"
 title = "Synthesize research report or decision brief (light)"
 needs = ["light-investigate"]
 condition = "{{depth}} == light"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.research.schema" = "research.dossier.v1", "gc.research.artifact_file" = "dossier.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.dossier.v1", "gc.artifact.file" = "dossier.md" }
 description_file = "../assets/workflows/research/light-synthesize.md"
 
 [steps.check]
@@ -135,7 +124,7 @@ id = "light-verify"
 title = "Fact-check and citation verification (light)"
 needs = ["light-synthesize"]
 condition = "{{depth}} == light"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.research.schema" = "research.review.v1", "gc.research.artifact_file" = "review-light.md", "gc.research.review_stage" = "light-verify", "gc.research.require_approved" = "true", "gc.research.also_validate_dossier" = "true" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.artifact.schema" = "research.review.v1", "gc.artifact.file" = "review-light.md" }
 description_file = "../assets/workflows/research/light-verify.md"
 
 [steps.check]
@@ -151,7 +140,7 @@ id = "deep-repo-analysis"
 title = "Deep lane: repository architecture and constraints"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-feas-rev", "gc.research.schema" = "research.evidence.v1", "gc.research.artifact_file" = "evidence-repo.md", "gc.research.lane" = "repo-analysis" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-feas-rev", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-repo.md", "gc.artifact.lane" = "repo-analysis" }
 description_file = "../assets/workflows/research/deep-repo-analysis.md"
 
 [steps.check]
@@ -167,7 +156,7 @@ id = "deep-web-prior-art"
 title = "Deep lane: external documentation, prior art, and benchmarks"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.research.schema" = "research.evidence.v1", "gc.research.artifact_file" = "evidence-web.md", "gc.research.lane" = "web-prior-art" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-web.md", "gc.artifact.lane" = "web-prior-art" }
 description_file = "../assets/workflows/research/deep-web-prior-art.md"
 
 [steps.check]
@@ -183,7 +172,7 @@ id = "deep-risks-tradeoffs"
 title = "Deep lane: limitations, caveats, and practical realities"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-adv-rev", "gc.research.schema" = "research.evidence.v1", "gc.research.artifact_file" = "evidence-risks.md", "gc.research.lane" = "risks-tradeoffs" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-adv-rev", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-risks.md", "gc.artifact.lane" = "risks-tradeoffs" }
 description_file = "../assets/workflows/research/deep-risks-tradeoffs.md"
 
 [steps.check]
@@ -199,7 +188,7 @@ id = "deep-spike"
 title = "Deep lane: optional empirical spike or benchmark"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.research.schema" = "research.spike.v1", "gc.research.artifact_file" = "spike.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.artifact.schema" = "research.spike.v1", "gc.artifact.file" = "spike.md" }
 description_file = "../assets/workflows/research/deep-spike.md"
 
 [steps.check]
@@ -215,7 +204,7 @@ id = "deep-synthesize"
 title = "Synthesize research report or decision dossier (deep)"
 needs = ["deep-repo-analysis", "deep-web-prior-art", "deep-risks-tradeoffs", "deep-spike"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.research.schema" = "research.dossier.v1", "gc.research.artifact_file" = "dossier.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.dossier.v1", "gc.artifact.file" = "dossier.md" }
 description_file = "../assets/workflows/research/deep-synthesize.md"
 
 [steps.check]
@@ -237,17 +226,10 @@ expand_vars = { binding_prefix = "{{binding_prefix}}", depth = "{{depth}}" }
 description_file = "../assets/workflows/research/deep-review.md"
 
 [[steps]]
-id = "finalize"
-title = "Publish canonical research dossier per publish_mode"
-needs = ["light-verify", "deep-review"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
-description_file = "../assets/workflows/research/finalize.md"
-
-[[steps]]
 id = "body"
 title = "Research workflow body scope"
-needs = ["finalize"]
-description = "Terminal scope latch for pre-teardown work so workflow-finalize waits on finalize and post-settlement teardown runs only after root settlement."
+needs = ["light-verify", "deep-review"]
+description = "Terminal scope latch for pre-teardown work so post-settlement teardown runs only after research review and root settlement."
 metadata = { "gc.kind" = "scope", "gc.scope_name" = "research", "gc.scope_role" = "body" }
 
 [[steps]]

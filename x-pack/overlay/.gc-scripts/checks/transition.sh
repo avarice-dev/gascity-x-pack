@@ -99,7 +99,7 @@ ROOT_JSON="$BEAD_JSON"
 ARTIFACT_ROOT_ARG="$ARTIFACT_ROOT"
 [ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(first_meta "$ROOT_JSON" \
   gc.context.artifact_root gc.artifact_root gc.build.artifact_root \
-  gc.bugfix.artifact_root gc.docs_sweep.artifact_root gc.simplify_sweep.artifact_root gc.research.artifact_root gc.var.artifact_root)"
+  gc.bugfix.artifact_root gc.docs_sweep.artifact_root gc.simplify_sweep.artifact_root gc.var.artifact_root)"
 
 resolve_attempt() {
   ATTEMPT="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" | jq -r '.attempt // ""')"

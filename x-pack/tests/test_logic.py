@@ -1337,3 +1337,144 @@ class TestWorktreeRigConfigFallback(unittest.TestCase):
             (plain / ".gc" / "hygiene.toml").write_text('max_doc_line_growth = 123\n', encoding="utf-8")
             self.assertEqual(gc_ops.load_verify_config(plain), {"lint": ["ruff check ."]})
             self.assertEqual(gc_ops.load_hygiene_config(plain)["max_doc_line_growth"], 123)
+
+
+class TestResearchOptionB(unittest.TestCase):
+    @staticmethod
+    def _write_dossier(art: Path, depth: str, slug: str, output_mode: str = "report") -> str:
+        sections = [
+            "## Executive Summary\nConcise framing of the researched topic and key findings.",
+            "## Verified Findings & Evidence\nFinding backed by README.md:1 in the target repository.",
+            "## Analysis & Synthesis\nDetailed explanation of how the component works end to end.",
+            "## Caveats, Limitations & Related Context\nKnown constraints and operational realities observed directly.",
+            "## Open Unknowns & Assumptions\nNo open unknowns remain after verification of the citations.",
+            "## Sources & Citations\n- README.md:1 (verified in local repository checkout)",
+        ]
+        dossier = art / "dossier.md"
+        dossier.write_text(
+            "---\n"
+            "schema: research.dossier.v1\n"
+            'topic: "Example research topic"\n'
+            f"depth: {depth}\n"
+            f"output_mode: {output_mode}\n"
+            f"slug: {slug}\n"
+            "sources_count: 1\n"
+            "---\n\n" + "\n\n".join(sections) + "\n",
+            encoding="utf-8",
+        )
+        return gc_ops.sha256_file(dossier)
+
+    @staticmethod
+    def _write_review(path: Path, workflow_id: str, attempt: int, stage: str, digest: str) -> None:
+        path.write_text(
+            "---\n"
+            "schema: research.review.v1\n"
+            f"workflow_id: {workflow_id}\n"
+            f"attempt: {attempt}\n"
+            f"stage: {stage}\n"
+            "status: approved\n"
+            f'dossier_sha256: "{digest}"\n'
+            "blocking_gaps: []\n"
+            "unverified_claims: []\n"
+            "---\n\nVerified all claims and citations against disk.\n",
+            encoding="utf-8",
+        )
+
+    def test_reduce_research_and_teardown_receipt_canonical_keys(self) -> None:
+        self.assertNotIn("research", gc_ops.PUBLISH_KINDS)
+
+        for depth in ("light", "deep"):
+            with self.subTest(depth=depth), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                repo = root / "repo"
+                repo.mkdir()
+                art = root / "artifacts"
+                art.mkdir()
+                base_sha = _init_git_repo(repo)
+                wf_id = f"wf-res-{depth}"
+                slug = f"demo-{depth}"
+                digest = self._write_dossier(art, depth, slug)
+
+                if depth == "light":
+                    self._write_review(art / "review-light.md", wf_id, 1, "light-verify", digest)
+                    owner = {"id": "step-lv", "status": "closed", "metadata": {"gc.outcome": "pass"}}
+                    expected_reviews = ["light-verify"]
+                else:
+                    self._write_review(art / "review-fact-check.md", wf_id, 1, "fact-check", digest)
+                    self._write_review(art / "review-adversarial.md", wf_id, 1, "adversarial-critique", digest)
+                    (art / "gap-fill.md").write_text(
+                        "---\n"
+                        "schema: research.gap_fill.v1\n"
+                        f"workflow_id: {wf_id}\n"
+                        "attempt: 1\n"
+                        "status: skipped\n"
+                        "gaps_addressed: []\n"
+                        "claims: []\n"
+                        "remaining_unknowns: []\n"
+                        "---\n\nSkipped gap-fill because both reviews approved.\n",
+                        encoding="utf-8",
+                    )
+                    owner = {
+                        "id": "step-rev",
+                        "status": "closed",
+                        "metadata": {"gc.outcome": "pass", "research_review.verdict": "approved"},
+                    }
+                    expected_reviews = ["fact-check", "adversarial-critique"]
+
+                root_meta = {
+                    "gc.context.artifact_root": str(art),
+                    "gc.context.base_sha": base_sha,
+                    "gc.context.head_sha": base_sha,
+                    "gc.context.slug": slug,
+                    "gc.publish.outcome": "skipped",
+                    "gc.var.depth": depth,
+                    "gc.var.output_mode": "report",
+                    "gc.var.run_spike": "auto",
+                }
+                review = gc_ops._Review(wf_id, "research", 1, art, root_meta, owner)
+                record, reasons = gc_ops._reduce_research(review)
+                self.assertEqual(reasons, [])
+                self.assertEqual(record["base_sha"], base_sha)
+                self.assertEqual(record["candidate_sha"], base_sha)
+                self.assertEqual(record["approved_blob_sha256"], digest)
+                self.assertEqual(record["required_reviews"], expected_reviews)
+                self.assertEqual(record["completed_reviews"], expected_reviews)
+
+                # Simulate _evaluate_approval writing latest-approval.json and run _teardown_receipt.
+                record["approved_sha"] = record["candidate_sha"]
+                gc_ops._write_approval(art, {
+                    **record,
+                    "workflow_id": wf_id,
+                    "kind": "research",
+                    "attempt": 1,
+                    "verdict": "approved",
+                    "owner_step_id": owner["id"],
+                })
+                t_args = argparse.Namespace(root_id=wf_id, artifact_root=str(art), tier="standard")
+                rc = gc_ops._teardown_receipt(t_args, root_meta, repo)
+                self.assertEqual(rc, 0)
+                rec = json.loads((art / "receipt.json").read_text(encoding="utf-8"))
+                self.assertEqual(rec["warnings"], [])
+                self.assertEqual(rec["verify_status"], "not-applicable")
+                self.assertEqual(rec["publish_outcome"], "skipped")
+                self.assertEqual(rec["base_sha"], base_sha)
+                self.assertEqual(rec["head_sha"], base_sha)
+
+    def test_evaluate_approval_rejects_invalid_var_depth(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            art = Path(tmp)
+            args = argparse.Namespace(
+                kind="research", root_id="wf-bad", step_id="step-1", attempt=1, artifact_root=str(art)
+            )
+            with (
+                mock.patch.object(
+                    gc_ops,
+                    "_fetch_bead_meta_with_retry",
+                    side_effect=[
+                        ({}, {"gc.root_bead_id": "wf-bad"}),
+                        ({}, {"gc.var.depth": "ultra"}),
+                    ],
+                ),
+                self.assertRaisesRegex(ValueError, r"gc\.var\.depth must be light\|deep"),
+            ):
+                gc_ops._evaluate_approval(args)

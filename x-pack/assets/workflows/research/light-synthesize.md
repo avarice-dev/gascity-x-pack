@@ -1,6 +1,6 @@
-Synthesize the light research evidence into a clear, citation-backed write-up matching `gc.research.output_mode`.
+Synthesize the light research evidence into a clear, citation-backed write-up matching `gc.var.output_mode`.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.research.artifact_root`, `gc.research.topic`, `gc.research.depth`, `gc.research.output_mode`, `gc.research.slug`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`, `gc.var.topic`, `gc.var.depth`, `gc.var.output_mode`, `gc.context.slug`).
 2. Read `"$ARTIFACT_ROOT/scope.md"`, `"$ARTIFACT_ROOT/evidence-light.md"`, and `"$ARTIFACT_ROOT/context-input.md"` (if present).
 3. **Topic fidelity (mandatory):**
    - Answer what the user asked to research directly and thoroughly.

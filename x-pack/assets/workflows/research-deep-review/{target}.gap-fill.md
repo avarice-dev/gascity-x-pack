@@ -1,6 +1,6 @@
 Deep research review lane: perform targeted gap-fill investigation ONLY when `fact-check` or `adversarial-critique` flagged blocking gaps or unverified claims.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.research.artifact_root`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`).
 2. If `"$ARTIFACT_ROOT/gap-fill.md"` already exists from an earlier loop attempt, archive it first (`cp "$ARTIFACT_ROOT/gap-fill.md" "$ARTIFACT_ROOT/gap-fill.prev.md"`).
 3. Read `"$ARTIFACT_ROOT/review-fact-check.md"` and `"$ARTIFACT_ROOT/review-adversarial.md"`.
 `workflow_id` is the workflow root ID and `attempt` is the integer from `python3 "$S/gc_ops.py" resolve-context --bead-id "$("$S/current-bead" --id)" | jq -er .attempt` (`S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts"`); the step check rejects any other value. A review from another attempt or dossier digest does not count.

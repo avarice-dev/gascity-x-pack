@@ -1,6 +1,6 @@
 Scope the research investigation to produce a focused, topic-faithful plan for downstream lanes.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` to get `gc.research.artifact_root`, `gc.research.topic`, `gc.research.depth`, `gc.research.output_mode`, `gc.research.slug`, `gc.research.run_spike`, and optional `gc.research.context_path`.
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` to get `gc.context.artifact_root`, `gc.var.topic`, `gc.var.depth`, `gc.var.output_mode`, `gc.context.slug`, and `gc.var.run_spike`.
 2. Read `"$ARTIFACT_ROOT/context-input.md"` if present.
 3. Perform quick read-only repository reconnaissance (README, top-level structure, relevant modules/configs, recent git log) so your research questions are grounded in the actual codebase when relevant. Do NOT modify tracked repository files.
 4. **Topic fidelity (mandatory):**

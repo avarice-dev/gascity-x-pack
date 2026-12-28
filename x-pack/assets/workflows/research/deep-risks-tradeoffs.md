@@ -1,6 +1,6 @@
 Deep research lane: surface concrete technical limitations, operational caveats, edge cases, and practical realities of the scoped topic.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.research.artifact_root`, `gc.research.depth`, `gc.research.output_mode`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`, `gc.var.depth`, `gc.var.output_mode`).
 2. Read `"$ARTIFACT_ROOT/scope.md"` (and `"$ARTIFACT_ROOT/context-input.md"` if present).
 3. Inspect relevant repo files/configs and external evidence with calibrated judgment:
    - **In `report` mode (default):** Focus on concrete technical limits, known gotchas, failure modes, edge cases, and operational realities *of the subject being researched*. Do NOT turn this into a "50 reasons X isn't worth it" argument, do NOT lecture the user away from the topic, and do NOT catalog competing alternatives unless `topic` explicitly asks for a comparison.

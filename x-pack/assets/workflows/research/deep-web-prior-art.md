@@ -1,6 +1,6 @@
 Deep research lane: investigate primary external documentation, design/internals, real-world usage, RFCs, and benchmarks for the scoped topic.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.research.artifact_root`, `gc.research.depth`, `gc.research.output_mode`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`, `gc.var.depth`, `gc.var.output_mode`).
 2. Read `"$ARTIFACT_ROOT/scope.md"` (and `"$ARTIFACT_ROOT/context-input.md"` if present).
 3. Search external web sources, primary official documentation, architecture/internals write-ups, standards/RFCs, benchmarks, and real-world case studies. Never guess volatile versions, APIs, or benchmarks from training data. If web search is unavailable or yields no evidence, record that explicitly in `unknowns`. Do NOT modify tracked repository files.
 4. **Topic fidelity (mandatory):**

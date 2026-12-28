@@ -1,6 +1,6 @@
 Run a focused single-pass hybrid (repository + web) investigation answering the scoped research questions.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` to get `gc.research.artifact_root`, `gc.research.depth`, and `gc.research.output_mode`.
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` to get `gc.context.artifact_root`, `gc.var.depth`, and `gc.var.output_mode`.
 2. Read `"$ARTIFACT_ROOT/scope.md"` (and `"$ARTIFACT_ROOT/context-input.md"` if present).
 3. Stay strictly anchored to the scoped questions and `topic`:
    - Investigate **Repository evidence** (relevant source files, configs, docs, tests, git history) when applicable.

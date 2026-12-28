@@ -3051,7 +3051,7 @@ def _destination_refs(root: Mapping[str, Any]) -> list[str]:
     """Refs that hold this workflow's published result."""
     default_mode = "branch" if _meta_str(root, "gc.simplify_sweep.base_sha") else "ff_local"
     mode = _meta_str(root, "gc.var.publish_mode") or default_mode
-    base = _first_meta(root, ("gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.simplify_sweep.base_branch", "gc.research.base_branch"))
+    base = _first_meta(root, ("gc.build.default_branch", "gc.docs_sweep.base_branch", "gc.simplify_sweep.base_branch"))
     branch = _first_meta(root, ("gc.build.integration_branch", "gc.docs_sweep.branch", "gc.docs_sweep.sweep_branch", "gc.simplify_sweep.branch"))
     refs = [f"refs/heads/{base}", f"refs/remotes/origin/{base}"] if base else []
     if branch and mode == "push":
@@ -3120,7 +3120,7 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
     protected = {os.path.realpath(launcher), os.path.realpath(entries[0]["worktree"])}
     if _meta_str(root, "gc.build.launcher_root"):
         protected.add(os.path.realpath(_meta_str(root, "gc.build.launcher_root")))
-    if _meta_str(root, "gc.docs_sweep.base_sha") or _meta_str(root, "gc.simplify_sweep.base_sha") or _meta_str(root, "gc.research.base_sha"):
+    if _meta_str(root, "gc.docs_sweep.base_sha") or _meta_str(root, "gc.simplify_sweep.base_sha") or _meta_str(root, "gc.context.base_sha"):
         protected.add(os.path.realpath(_meta_str(root, "gc.work_dir") or str(launcher)))
     busy = _live_session_dirs()
     refs = _destination_refs(root)
@@ -3160,14 +3160,10 @@ def _publish_outcome(root: Mapping[str, Any]) -> str:
     if _meta_str(root, "gc.publish.outcome"):
         return _meta_str(root, "gc.publish.outcome")
     status = _first_meta(root, ("gc.build.publish_status", "gc.docs_sweep.publish_status", "gc.simplify_sweep.publish_status"))
-    if status == "failed" or _meta_str(root, "gc.research.publish_error"):
+    if status == "failed":
         return "failed"
     if status in ("published", "noop"):
         return "landed" if status == "published" else "skipped"
-    if "true" in (_meta_str(root, "gc.research.pushed"), _meta_str(root, "gc.research.ff_local")):
-        return "landed"
-    if _meta_str(root, "gc.research.committed"):
-        return "skipped"  # publish_mode=branch keeps the commit on its own branch
     return "failed" if _meta_str(root, "gc.outcome") == "fail" else "unknown"
 
 
@@ -3181,11 +3177,10 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
         "--publish-mode", _meta_str(root, "gc.var.publish_mode") or default_mode,
         "--publish-outcome", _publish_outcome(root),
         "--base-sha", _first_meta(root, (
-            "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "gc.bugfix.base_sha", "gc.research.base_sha")),
+            "gc.context.base_sha", "gc.build.base_sha", "gc.docs_sweep.base_sha", "gc.simplify_sweep.base_sha", "gc.bugfix.base_sha")),
         "--head-sha", _first_meta(root, (
-            "gc.build.integration_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha",
-            "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha",
-            "gc.bugfix.head_sha", "gc.research.final_sha")),
+            "gc.context.head_sha", "gc.build.integration_sha", "gc.docs_sweep.final_sha", "gc.docs_sweep.head_sha",
+            "gc.simplify_sweep.final_sha", "gc.simplify_sweep.head_sha", "gc.bugfix.head_sha")),
     ]
     # The ledger (for code review) or approval record (for docs-sweep / research) of the latest review.
     found_review = False
@@ -4286,7 +4281,7 @@ _CTX_HEAD_KEYS = (
 _CTX_ART_KEYS = (
     "gc.context.artifact_root", "gc.artifact_root", "gc.build.artifact_root",
     "gc.bugfix.artifact_root", "gc.docs_sweep.artifact_root", "gc.simplify_sweep.artifact_root",
-    "gc.research.artifact_root", "gc.var.artifact_root",
+    "gc.var.artifact_root",
 )
 
 
@@ -5094,16 +5089,14 @@ def _reduce_simplify_sweep(review: _Review) -> tuple[dict[str, Any], list[str]]:
 
 
 def _reduce_research(review: _Review) -> tuple[dict[str, Any], list[str]]:
-    depth = review.root("gc.research.depth")
+    depth = review.root("gc.var.depth")
     dossier = review.artifact_root / "dossier.md"
     if not dossier.is_file():
         raise ValueError(f"dossier does not exist: {dossier}")
     digest = sha256_file(dossier)
     validator = _load_check_module("validate_research")
     reasons = _owner_reasons(review.owner, "research_review.verdict" if depth == "deep" else "", ("approved",))
-    reasons.extend(f"dossier: {err}" for err in validator.validate_dossier(dossier, depth, review.root("gc.research.slug"), review.root("gc.research.output_mode") or "report"))
-    if review.root("gc.research.approved_dossier_sha256") != digest:
-        reasons.append("dossier digest mismatch with gc.research.approved_dossier_sha256")
+    reasons.extend(f"dossier: {err}" for err in validator.validate_dossier(dossier, depth, review.root("gc.context.slug"), review.root("gc.var.output_mode") or "report"))
     lanes = [("fact-check", "review-fact-check.md"), ("adversarial-critique", "review-adversarial.md")] if depth == "deep" else [("light-verify", "review-light.md")]
     completed: list[str] = []
     for stage, name in lanes:
@@ -5117,8 +5110,10 @@ def _reduce_research(review: _Review) -> tuple[dict[str, Any], list[str]]:
         reasons.extend(f"gap-fill: {err}" for err in errors)
         if not errors and validator.parse_frontmatter(gap_fill)[0].get("status") != "skipped":
             reasons.append("gap-fill ran in this attempt: the revised dossier needs an independent review")
+    base_sha = review.root("gc.context.base_sha")
     return {
-        "base_sha": review.root("gc.research.base_sha"),
+        "base_sha": base_sha,
+        "candidate_sha": review.root("gc.context.head_sha") or base_sha,
         "approved_blob_sha256": digest,
         "required_reviews": [s for s, _ in lanes],
         "completed_reviews": completed,
@@ -5147,9 +5142,9 @@ def _evaluate_approval(args: argparse.Namespace) -> int:
     _, root_meta = _fetch_bead_meta_with_retry(args.root_id)
     artifact_root = Path(args.artifact_root)
     if args.kind == "research":
-        depth = _meta_str(root_meta, "gc.research.depth")
+        depth = _meta_str(root_meta, "gc.var.depth")
         if depth not in _RESEARCH_OWNER_STEPS:
-            raise ValueError(f"gc.research.depth must be light|deep, got {depth!r}")
+            raise ValueError(f"gc.var.depth must be light|deep, got {depth!r}")
         leaf = _RESEARCH_OWNER_STEPS[depth]
     else:
         depth, leaf = "", _OWNER_STEPS[args.kind]
@@ -5202,7 +5197,7 @@ def cmd_evaluate_approval(args: argparse.Namespace) -> int:
 # publish: land an approved commit (branch | ff_local | push) and record it on the workflow root
 # ---------------------------------------------------------------------------
 
-PUBLISH_KINDS = ("build", "docs-sweep", "simplify-sweep", "research", "bugfix")
+PUBLISH_KINDS = ("build", "docs-sweep", "simplify-sweep", "bugfix")
 PUBLISH_MODES = ("branch", "ff_local", "push")
 _HEX_REV_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
@@ -5462,90 +5457,11 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
     ]
 
 
-def _is_dossier_commit(repo: Path, sha: str, base: str, rel: str, digest: str) -> bool:
-    """Exactly one commit above base, touching only the dossier, holding the approved bytes."""
-    if git_run(repo, "rev-list", "--parents", "-n", "1", sha).stdout.split() != [sha, base]:
-        return False
-    if git_run(repo, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", sha).stdout.split("\n") != [rel, ""]:
-        return False
-    blob = subprocess.run(["git", "-C", str(repo), "show", f"{sha}:{rel}"], capture_output=True, check=False)
-    return blob.returncode == 0 and sha256_bytes(blob.stdout) == digest
-
-
-def _commit_dossier(launcher: Path, base: str, rel: str, content: bytes, message: str) -> str:
-    """Commit the dossier alone on top of base, in a throwaway worktree outside the launcher tree."""
-    tmp = Path(tempfile.mkdtemp(prefix="gc-publish-"))
-    try:
-        _git_must(launcher, "worktree", "add", "--detach", str(tmp), base)
-        cur = tmp
-        for part in Path(rel).parts:
-            cur = cur / part
-            if cur.is_symlink():
-                raise PublishError(f"refusing symlink component in {rel}")
-        cur.parent.mkdir(parents=True, exist_ok=True)
-        cur.write_bytes(content)
-        _git_must(tmp, "add", "--", rel)
-        _git_must(tmp, "commit", "-m", message)
-        return _git_must(tmp, "rev-parse", "HEAD")
-    finally:
-        git_run(launcher, "worktree", "remove", "--force", str(tmp))
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def _publish_research(pub: _Publication) -> list[str]:
-    launcher = pub.launcher()
-    scratch = pub.artifact_root(launcher)
-    rel, slug = pub.need("gc.research.output_path"), pub.need("gc.research.slug")
-    depth, target = pub.need("gc.research.depth"), pub.need("gc.research.base_branch")
-    if ("\\" in rel or posixpath.normpath(rel) != rel or ".git" in rel.split("/")
-            or not rel.startswith("docs/research/") or not rel.endswith(".md")):
-        raise PublishError(f"output path must be canonical under docs/research/*.md: {rel!r}")
-    base = _commit(launcher, pub.need("gc.research.base_sha"), "base_sha")
-    digest = _approval(pub, launcher, "research").get("approved_blob_sha256") or ""
-    dossier = scratch / "dossier.md"
-    content = dossier.read_bytes() if dossier.is_file() else b""
-    if not digest or sha256_bytes(content) != digest:
-        raise PublishError(f"dossier digest mismatch: {dossier} is not the approved dossier")
-    if _git_must(launcher, "status", "--porcelain", "--untracked-files=all", "--", rel):
-        raise PublishError(f"unexpected changes at destination {rel} in the launcher checkout")
-
-    # An earlier attempt's commit is found by the recorded SHA, or by the branch set before it was recorded.
-    ref = f"refs/heads/research/{slug}-{pub.root_id}"
-    recorded, at_ref = _meta_str(pub.meta, "gc.research.final_sha"), _ref_oid(launcher, ref)
-    sha = next((c for c in (recorded, at_ref) if c and _is_dossier_commit(launcher, c, base, rel, digest)), "")
-    committed = not sha
-    if committed:
-        sha = _commit_dossier(launcher, base, rel, content, f"docs(research): {slug} ({depth})")
-        if not _is_dossier_commit(launcher, sha, base, rel, digest):
-            raise PublishError(f"could not verify a dossier-only commit of the approved bytes above {base}")
-    _require_diff_guard(launcher, base, sha)
-    if at_ref != sha:
-        if at_ref and at_ref != recorded:
-            raise PublishError(f"retention branch {ref} is at unexpected commit {at_ref}; refusing to overwrite")
-        _git_must(launcher, "update-ref", ref, sha, at_ref or "0" * 40)
-    _set_root_meta(pub.root_id, [f"gc.research.final_sha={sha}"])
-
-    if pub.mode == "ff_local":
-        _ff_local(launcher, target, sha)
-    elif pub.mode == "push":
-        _push(launcher, sha, target, expected_old=base)
-        _git_must(launcher, "update-ref", "-d", ref, sha)
-    return [
-        f"gc.research.committed={'true' if committed else 'false'}",
-        f"gc.research.pushed={'true' if pub.mode == 'push' else 'false'}",
-        f"gc.research.ff_local={'true' if pub.mode == 'ff_local' else 'false'}",
-        f"gc.research.publish_mode={pub.mode}", f"gc.research.final_sha={sha}",
-        f"gc.research.final_output_path={rel}", "gc.research.publish_error=",
-    ]
-
-
 def _set_root_meta(root_id: str, updates: Sequence[str]) -> None:
     _gc_bd_run("update", root_id, *(arg for pair in updates for arg in ("--set-metadata", pair)))
 
 
 def _publish_failure_meta(kind: str, message: str, remote: bool) -> list[str]:
-    if kind == "research":
-        return [f"gc.research.publish_error={message}"]
     if kind == "bugfix":
         return ["gc.publish.outcome=failed", f"gc.bugfix.publish_error={message}"]
     if kind in ("docs-sweep", "simplify-sweep"):
@@ -5575,11 +5491,10 @@ def cmd_publish(args: argparse.Namespace) -> int:
     root_id = args.root_id or os.environ.get("GC_ROOT_BEAD_ID") or _current_root_id()
     pub = _Publication(args.kind, root_id, _fetch_bead_meta_with_retry(root_id)[1])
     try:
-        keys = ("gc.research.publish_mode", "gc.var.publish_mode") if args.kind == "research" else ("gc.var.publish_mode",)
-        pub.mode = pub.need(*keys)
+        pub.mode = pub.need("gc.var.publish_mode")
         if pub.mode not in PUBLISH_MODES:
             raise PublishError(f"invalid publish_mode '{pub.mode}' (expected {'|'.join(PUBLISH_MODES)})")
-        updates = _publish_research(pub) if args.kind == "research" else _publish_reviewed(pub)
+        updates = _publish_reviewed(pub)
         _set_root_meta(root_id, updates)
     except (PublishError, ValueError, OpsError, OSError) as exc:
         if isinstance(exc, PublishError):

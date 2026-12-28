@@ -1,6 +1,6 @@
 Deep research review lane: fact-check claims, citations, and internal consistency of `"$ARTIFACT_ROOT/dossier.md"`.
 
-1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.research.artifact_root`).
+1. Read root metadata via `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/workflow-meta" dump` (`gc.context.artifact_root`).
 2. If `"$ARTIFACT_ROOT/review-fact-check.md"` already exists from an earlier loop attempt, archive it first (`cp "$ARTIFACT_ROOT/review-fact-check.md" "$ARTIFACT_ROOT/review-fact-check.prev.md"`).
 3. Read `"$ARTIFACT_ROOT/dossier.md"` along with `"$ARTIFACT_ROOT/scope.md"`, `"$ARTIFACT_ROOT/evidence-repo.md"`, `"$ARTIFACT_ROOT/evidence-web.md"`, `"$ARTIFACT_ROOT/evidence-risks.md"`, and `"$ARTIFACT_ROOT/spike.md"`.
 4. Spot-check repository file citations directly on disk, check that `sources_count` matches `## Sources & Citations`, and verify that every headline claim in `dossier.md` is genuinely supported by cited evidence (never invented or overstated). Do NOT modify `dossier.md` or tracked repository files.
