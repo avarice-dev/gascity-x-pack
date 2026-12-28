@@ -1,0 +1,783 @@
+{
+  "schema": "x-pack.metadata-contract.v1",
+  "managed_namespaces": [
+    "artifact",
+    "bugfix",
+    "build",
+    "context",
+    "docs_sweep",
+    "implementation",
+    "mint",
+    "publish",
+    "research",
+    "simplify_sweep",
+    "verify"
+  ],
+  "canonical": {
+    "gc.work_dir": {
+      "scope": "root|anchor",
+      "purpose": "Authoritative git checkout path ($LAUNCHER_ROOT on workflow roots; $WORKTREE on drained item anchors; dual-written with work_dir)."
+    },
+    "gc.context.artifact_root": {
+      "scope": "root|convoy|anchor",
+      "purpose": "Resolved absolute directory for workflow artifacts, evidence, and receipts."
+    },
+    "gc.context.base_branch": {
+      "scope": "root",
+      "purpose": "Frozen local target branch name (refs/heads/<name> only; empty on detached HEAD, tags, or SHAs)."
+    },
+    "gc.context.base_sha": {
+      "scope": "root",
+      "purpose": "Frozen base commit OID that diffs, hygiene, reviews, and receipts measure against."
+    },
+    "gc.context.branch": {
+      "scope": "root",
+      "purpose": "Workflow candidate/retention git branch name (e.g. bugfix/<id>, docs-sweep/<id>)."
+    },
+    "gc.context.worktree": {
+      "scope": "root",
+      "purpose": "Isolated workflow worktree path (empty on research)."
+    },
+    "gc.context.head_sha": {
+      "scope": "root",
+      "purpose": "Latest candidate/integrated/final commit OID."
+    },
+    "gc.publish.outcome": {
+      "scope": "root",
+      "values": [
+        "landed",
+        "retained",
+        "skipped",
+        "failed"
+      ],
+      "purpose": "Uniform terminal publish state across git-publishing workflows."
+    },
+    "gc.publish.error": {
+      "scope": "root",
+      "purpose": "Truncated (<=500 char) publish failure message; cleared on publish success."
+    },
+    "gc.mint.mode": {
+      "scope": "convoy",
+      "values": [
+        "build",
+        "docs-sweep",
+        "simplify-sweep"
+      ],
+      "purpose": "Mint mode stamped on minted convoys by cmd_mint_convoy."
+    },
+    "gc.mint.namespace": {
+      "scope": "convoy",
+      "values": [
+        "build",
+        "docs_sweep",
+        "simplify_sweep"
+      ],
+      "purpose": "Mint namespace stamped on minted convoys by cmd_mint_convoy."
+    },
+    "gc.mint.convoy_id": {
+      "scope": "root",
+      "purpose": "Minted convoy bead ID (distinct from sling-supplied gc.input_convoy_id)."
+    },
+    "gc.mint.item_count": {
+      "scope": "root",
+      "purpose": "Number of minted items; completeness guard for integrate-docs and integrate-code."
+    },
+    "gc.mint.plan_sha256": {
+      "scope": "root",
+      "purpose": "SHA-256 of the plan/decomposition file at mint time; rejects post-mint mutation on retry."
+    },
+    "gc.parent_workflow_id": {
+      "scope": "convoy|anchor",
+      "purpose": "Back-link from minted convoys/anchors to owning parent workflow root (distinct from step gc.root_bead_id)."
+    },
+    "gc.artifact.schema": {
+      "scope": "step",
+      "purpose": "Expected artifact schema ID declared on formula steps for artifact validation checks."
+    },
+    "gc.blocked_claim": {
+      "scope": "step",
+      "purpose": "Pack-wide Stop-hook incarnation token written by block-work and cleared by guard-unclosed-bead.sh."
+    },
+    "gc.artifact.file": {
+      "scope": "step",
+      "purpose": "Filename inside artifact_root validated by artifact check scripts."
+    },
+    "gc.artifact.lane": {
+      "scope": "step",
+      "purpose": "Expected evidence lane frontmatter value for multi-lane artifact checks."
+    },
+    "gc.context.slug": {
+      "scope": "root",
+      "purpose": "Validated kebab-case workflow identifier (derived when launch var slug is blank)."
+    },
+    "gc.context.no_changes": {
+      "scope": "root",
+      "purpose": "Explicit zero-diff short-circuit flag for review, publish, and teardown.",
+      "values": [
+        "true",
+        "false"
+      ]
+    },
+    "gc.verify.repro_cmd": {
+      "scope": "root",
+      "purpose": "Shell command reproducing a bug (copied from gc.var.repro_cmd or auto-authored)."
+    },
+    "gc.verify.repro_file": {
+      "scope": "root",
+      "purpose": "Repo-relative reproducer file path whose SHA-256 is frozen during fix."
+    },
+    "gc.verify.repro_sha256": {
+      "scope": "root",
+      "purpose": "SHA-256 digest of repro_file written solely by verify-project.sh (repro-red) as the Red-verified token."
+    },
+    "gc.verify.mode": {
+      "scope": "step",
+      "values": [
+        "item",
+        "integration",
+        "repro-red",
+        "fix-green"
+      ],
+      "purpose": "Verification gate mode declared on formula steps for verify-project.sh."
+    },
+    "gc.verify.components": {
+      "scope": "step",
+      "purpose": "Optional comma-separated component filter for verify-project.sh."
+    }
+  },
+  "plain_anchor_keys": {
+    "base_sha": "Starting commit OID on drained item anchors.",
+    "commit_sha": "Completed commit OID on drained item anchors."
+  },
+  "schema_ids": [
+    "gc.build.requirements",
+    "gc.build.plan",
+    "gc.build.decomposition",
+    "gc.build.implementation",
+    "gc.build.review",
+    "gc.build.final",
+    "gc.build.publish"
+  ],
+  "deprecated_redirects": {
+    "gc.build.artifact_root": {
+      "action": "unify",
+      "target": "gc.context.artifact_root"
+    },
+    "gc.bugfix.artifact_root": {
+      "action": "unify",
+      "target": "gc.context.artifact_root"
+    },
+    "gc.docs_sweep.artifact_root": {
+      "action": "unify",
+      "target": "gc.context.artifact_root"
+    },
+    "gc.simplify_sweep.artifact_root": {
+      "action": "unify",
+      "target": "gc.context.artifact_root"
+    },
+    "gc.research.artifact_root": {
+      "action": "unify",
+      "target": "gc.context.artifact_root"
+    },
+    "gc.build.default_branch": {
+      "action": "unify",
+      "target": "gc.context.base_branch"
+    },
+    "gc.docs_sweep.base_branch": {
+      "action": "unify",
+      "target": "gc.context.base_branch"
+    },
+    "gc.simplify_sweep.base_branch": {
+      "action": "unify",
+      "target": "gc.context.base_branch"
+    },
+    "gc.research.base_branch": {
+      "action": "unify",
+      "target": "gc.context.base_branch"
+    },
+    "gc.build.base_sha": {
+      "action": "unify",
+      "target": "gc.context.base_sha"
+    },
+    "gc.bugfix.base_sha": {
+      "action": "unify",
+      "target": "gc.context.base_sha"
+    },
+    "gc.docs_sweep.base_sha": {
+      "action": "unify",
+      "target": "gc.context.base_sha"
+    },
+    "gc.simplify_sweep.base_sha": {
+      "action": "unify",
+      "target": "gc.context.base_sha"
+    },
+    "gc.research.base_sha": {
+      "action": "unify",
+      "target": "gc.context.base_sha"
+    },
+    "gc.build.integration_branch": {
+      "action": "unify",
+      "target": "gc.context.branch"
+    },
+    "gc.build.shared_branch": {
+      "action": "unify",
+      "target": "gc.context.branch"
+    },
+    "gc.bugfix.branch": {
+      "action": "unify",
+      "target": "gc.context.branch"
+    },
+    "gc.docs_sweep.branch": {
+      "action": "unify",
+      "target": "gc.context.branch"
+    },
+    "gc.simplify_sweep.branch": {
+      "action": "unify",
+      "target": "gc.context.branch"
+    },
+    "gc.build.integration_worktree": {
+      "action": "unify",
+      "target": "gc.context.worktree"
+    },
+    "gc.build.shared_worktree": {
+      "action": "unify",
+      "target": "gc.context.worktree"
+    },
+    "gc.docs_sweep.worktree": {
+      "action": "unify",
+      "target": "gc.context.worktree"
+    },
+    "gc.simplify_sweep.worktree": {
+      "action": "unify",
+      "target": "gc.context.worktree"
+    },
+    "gc.build.integration_sha": {
+      "action": "unify",
+      "target": "gc.context.head_sha"
+    },
+    "gc.bugfix.head_sha": {
+      "action": "unify",
+      "target": "gc.context.head_sha"
+    },
+    "gc.docs_sweep.final_sha": {
+      "action": "unify",
+      "target": "gc.context.head_sha"
+    },
+    "gc.simplify_sweep.final_sha": {
+      "action": "unify",
+      "target": "gc.context.head_sha"
+    },
+    "gc.research.final_sha": {
+      "action": "delete",
+      "target": "Option B: research outputs <artifact_root>/dossier.md without git commit"
+    },
+    "gc.build.publish_status": {
+      "action": "unify",
+      "target": "gc.publish.outcome"
+    },
+    "gc.docs_sweep.publish_status": {
+      "action": "unify",
+      "target": "gc.publish.outcome"
+    },
+    "gc.simplify_sweep.publish_status": {
+      "action": "unify",
+      "target": "gc.publish.outcome"
+    },
+    "gc.build.publish_error": {
+      "action": "unify",
+      "target": "gc.publish.error"
+    },
+    "gc.bugfix.publish_error": {
+      "action": "unify",
+      "target": "gc.publish.error"
+    },
+    "gc.docs_sweep.publish_error": {
+      "action": "unify",
+      "target": "gc.publish.error"
+    },
+    "gc.simplify_sweep.publish_error": {
+      "action": "unify",
+      "target": "gc.publish.error"
+    },
+    "gc.research.publish_error": {
+      "action": "delete",
+      "target": "Option B: research has no git publish step"
+    },
+    "gc.artifact_root": {
+      "action": "delete",
+      "target": "gc.context.artifact_root"
+    },
+    "gc.base_sha": {
+      "action": "delete",
+      "target": "gc.context.base_sha"
+    },
+    "gc.head_sha": {
+      "action": "delete",
+      "target": "gc.context.head_sha"
+    },
+    "gc.decomposition_path": {
+      "action": "delete",
+      "target": "<artifact_root>/decomposition.md"
+    },
+    "gc.plan_path": {
+      "action": "delete",
+      "target": "<artifact_root>/implementation-plan.md"
+    },
+    "gc.context.work_dir": {
+      "action": "delete",
+      "target": "gc.context.worktree | gc.work_dir"
+    },
+    "gc.build.launcher_root": {
+      "action": "delete",
+      "target": "gc.work_dir"
+    },
+    "gc.build.integration_work_dir": {
+      "action": "delete",
+      "target": "gc.context.worktree"
+    },
+    "gc.build.approval_requested_sha": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.docs_sweep.sweep_branch": {
+      "action": "delete",
+      "target": "gc.context.branch"
+    },
+    "gc.docs_sweep.head_sha": {
+      "action": "delete",
+      "target": "gc.context.head_sha"
+    },
+    "gc.simplify_sweep.head_sha": {
+      "action": "delete",
+      "target": "gc.context.head_sha"
+    },
+    "gc.build.publish_action": {
+      "action": "delete",
+      "target": "gc.publish.outcome"
+    },
+    "gc.build.publish_artifact_path": {
+      "action": "delete",
+      "target": "<artifact_root>/publish-result.md"
+    },
+    "gc.build.publish_reason": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.publish_recorded_at": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.publish_remote_status": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.published_sha": {
+      "action": "delete",
+      "target": "gc.context.head_sha"
+    },
+    "gc.docs_sweep.publish_action": {
+      "action": "delete",
+      "target": "gc.publish.outcome"
+    },
+    "gc.docs_sweep.published_sha": {
+      "action": "delete",
+      "target": "gc.context.head_sha"
+    },
+    "gc.docs_sweep.pushed": {
+      "action": "delete",
+      "target": "gc.publish.outcome"
+    },
+    "gc.simplify_sweep.publish_action": {
+      "action": "delete",
+      "target": "gc.publish.outcome"
+    },
+    "gc.simplify_sweep.published_sha": {
+      "action": "delete",
+      "target": "gc.context.head_sha"
+    },
+    "gc.simplify_sweep.pushed": {
+      "action": "delete",
+      "target": "gc.publish.outcome"
+    },
+    "gc.research.committed": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.research.ff_local": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.research.final_output_path": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.research.publish_mode": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.research.pushed": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.integration_verified_sha": {
+      "action": "delete",
+      "target": "evidence/checks/verify-integration-*.json"
+    },
+    "gc.docs_sweep.reviewed_sha": {
+      "action": "delete",
+      "target": "review-synthesis.md frontmatter + approval.json"
+    },
+    "gc.build.plan_status": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.plan_summary": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.requirements_status": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.requirements_summary": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.resolution_mode": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.repo_map_path": {
+      "action": "derive",
+      "target": "<artifact_root>/repo-map.md"
+    },
+    "gc.build.integration_verification_path": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.code_review_approved_at": {
+      "action": "delete",
+      "target": "latest-approval.json"
+    },
+    "gc.build.plan_review_approved_at": {
+      "action": "delete",
+      "target": "latest-approval.json"
+    },
+    "gc.build.reviewer_selection_path": {
+      "action": "delete",
+      "target": "orphaned ce-cr-selector"
+    },
+    "gc.build.reviewer_selection_status": {
+      "action": "delete",
+      "target": "orphaned ce-cr-selector"
+    },
+    "gc.build.selected_reviewers": {
+      "action": "delete",
+      "target": "orphaned ce-cr-selector"
+    },
+    "gc.build.skipped_reviewers": {
+      "action": "delete",
+      "target": "orphaned ce-cr-selector"
+    },
+    "gc.docs_sweep.scope": {
+      "action": "read_var",
+      "target": "gc.var.scope"
+    },
+    "gc.docs_sweep.mode": {
+      "action": "read_var",
+      "target": "gc.var.mode"
+    },
+    "gc.docs_sweep.include_archive": {
+      "action": "read_var",
+      "target": "gc.var.include_archive"
+    },
+    "gc.simplify_sweep.mode": {
+      "action": "read_var",
+      "target": "gc.var.mode"
+    },
+    "gc.simplify_sweep.scope": {
+      "action": "read_var",
+      "target": "gc.var.scope"
+    },
+    "gc.simplify_sweep.compare_ref": {
+      "action": "read_var",
+      "target": "gc.var.compare_ref"
+    },
+    "gc.simplify_sweep.max_items": {
+      "action": "read_var",
+      "target": "gc.var.max_items"
+    },
+    "gc.research.topic": {
+      "action": "read_var",
+      "target": "gc.var.topic"
+    },
+    "gc.research.depth": {
+      "action": "read_var",
+      "target": "gc.var.depth"
+    },
+    "gc.research.output_mode": {
+      "action": "read_var",
+      "target": "gc.var.output_mode"
+    },
+    "gc.research.run_spike": {
+      "action": "read_var",
+      "target": "gc.var.run_spike"
+    },
+    "gc.build.user_request_path": {
+      "action": "derive",
+      "target": "<artifact_root>/user-request.md"
+    },
+    "gc.build.user_request_sha256": {
+      "action": "delete",
+      "target": ""
+    },
+    "gc.build.requirements_path": {
+      "action": "derive",
+      "target": "<artifact_root>/requirements.md"
+    },
+    "gc.build.plan_path": {
+      "action": "derive",
+      "target": "<artifact_root>/implementation-plan.md"
+    },
+    "gc.build.decomposition_path": {
+      "action": "derive",
+      "target": "<artifact_root>/decomposition.md"
+    },
+    "gc.build.implementation_summary_path": {
+      "action": "derive",
+      "target": "<artifact_root>/implementation-summary.md"
+    },
+    "gc.build.review_report_path": {
+      "action": "derive",
+      "target": "<artifact_root>/review-report.md"
+    },
+    "gc.build.final_report_path": {
+      "action": "derive",
+      "target": "<artifact_root>/factory-run.md"
+    },
+    "gc.build.plan_review_iter_dir": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/design/attempt-<N>"
+    },
+    "gc.build.plan_review_context_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/design/attempt-<N>/context.md"
+    },
+    "gc.build.plan_review_report_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/design/attempt-<N>/report.md"
+    },
+    "gc.build.plan_review_apply_summary_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/design/attempt-<N>/apply-summary.md"
+    },
+    "gc.build.code_review_iter_dir": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/<kind>/attempt-<N>"
+    },
+    "gc.build.code_review_context_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/<kind>/attempt-<N>/context.md"
+    },
+    "gc.build.code_review_report_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/<kind>/attempt-<N>/review-report.md"
+    },
+    "gc.build.review_fix_summary_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/<kind>/attempt-<N>/apply-summary.md"
+    },
+    "gc.docs_sweep.inventory_path": {
+      "action": "derive",
+      "target": "<artifact_root>/inventory.md"
+    },
+    "gc.docs_sweep.plan_path": {
+      "action": "derive",
+      "target": "<artifact_root>/sweep-plan.md"
+    },
+    "gc.docs_sweep.fact_check_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/docs-sweep/attempt-<N>/fact-check.md"
+    },
+    "gc.docs_sweep.loss_style_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/docs-sweep/attempt-<N>/loss-and-style-check.md"
+    },
+    "gc.docs_sweep.review_synthesis_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/docs-sweep/attempt-<N>/review-synthesis.md"
+    },
+    "gc.simplify_sweep.plan_path": {
+      "action": "derive",
+      "target": "<artifact_root>/sweep-plan.md"
+    },
+    "gc.simplify_sweep.review_ledger_path": {
+      "action": "derive",
+      "target": "<artifact_root>/evidence/review/simplify-sweep/attempt-<N>/ledger.json"
+    },
+    "gc.research.context_path": {
+      "action": "derive",
+      "target": "<artifact_root>/context-input.md"
+    },
+    "gc.research.output_path": {
+      "action": "derive",
+      "target": "<artifact_root>/dossier.md (Option B: no git commit)"
+    },
+    "gc.build.implementation_convoy_id": {
+      "action": "unify",
+      "target": "gc.mint.convoy_id"
+    },
+    "gc.build.work_item_count": {
+      "action": "delete",
+      "target": "gc.mint.item_count"
+    },
+    "gc.build.root_bead_id": {
+      "action": "unify",
+      "target": "gc.parent_workflow_id"
+    },
+    "gc.docs_sweep.edit_convoy_id": {
+      "action": "unify",
+      "target": "gc.mint.convoy_id"
+    },
+    "gc.docs_sweep.edit_count": {
+      "action": "unify",
+      "target": "gc.mint.item_count"
+    },
+    "gc.docs_sweep.root_bead_id": {
+      "action": "unify",
+      "target": "gc.parent_workflow_id"
+    },
+    "gc.simplify_sweep.convoy_id": {
+      "action": "unify",
+      "target": "gc.mint.convoy_id"
+    },
+    "gc.simplify_sweep.item_count": {
+      "action": "unify",
+      "target": "gc.mint.item_count"
+    },
+    "gc.simplify_sweep.root_bead_id": {
+      "action": "unify",
+      "target": "gc.parent_workflow_id"
+    },
+    "gc.implementation.base_sha": {
+      "action": "unify",
+      "target": "base_sha (anchor)"
+    },
+    "gc.implementation.head_sha": {
+      "action": "unify",
+      "target": "commit_sha (anchor)"
+    },
+    "gc.implementation.summary_path": {
+      "action": "derive",
+      "target": "<artifact_root>/task-<source-anchor-id>-summary.md"
+    },
+    "gc.build.plan_review_status": {
+      "action": "delete",
+      "target": "ledger.json + design_review.verdict"
+    },
+    "gc.build.code_review_sha": {
+      "action": "unify",
+      "target": "gc.context.head_sha"
+    },
+    "gc.build.prev_code_review_sha": {
+      "action": "derive",
+      "target": "evidence/review/<kind>/attempt-<N-1>/{ledger,lanes-manifest}.json"
+    },
+    "gc.build.code_review_status": {
+      "action": "delete",
+      "target": "ledger.json + latest-approval.json"
+    },
+    "gc.build.integration_verified": {
+      "action": "derive",
+      "target": "_verify_reasons(artifact_root, 'integration', head_sha)"
+    },
+    "gc.docs_sweep.review_verdict": {
+      "action": "derive",
+      "target": "review-synthesis.md frontmatter + latest-approval.json"
+    },
+    "gc.simplify_sweep.review_verdict": {
+      "action": "derive",
+      "target": "ledger.json + latest-approval.json"
+    },
+    "gc.simplify_sweep.reviewed_sha": {
+      "action": "unify",
+      "target": "gc.context.head_sha"
+    },
+    "gc.research.approved_dossier_sha256": {
+      "action": "derive",
+      "target": "review-*.md dossier_sha256 + latest-approval.json"
+    },
+    "gc.build.artifact_schema": {
+      "action": "unify",
+      "target": "gc.artifact.schema"
+    },
+    "gc.build.artifact_path_keys": {
+      "action": "delete",
+      "target": "derive artifact paths by convention from artifact_root + schema"
+    },
+    "gc.build.blocked_claim": {
+      "action": "unify",
+      "target": "gc.blocked_claim"
+    },
+    "gc.docs_sweep.schema": {
+      "action": "unify",
+      "target": "gc.artifact.schema"
+    },
+    "gc.docs_sweep.artifact_path_key": {
+      "action": "delete",
+      "target": "derive artifact paths by convention from artifact_root + schema"
+    },
+    "gc.docs_sweep.review_stage": {
+      "action": "derive",
+      "target": "gc.step_id leaf"
+    },
+    "gc.research.schema": {
+      "action": "unify",
+      "target": "gc.artifact.schema"
+    },
+    "gc.research.review_stage": {
+      "action": "derive",
+      "target": "gc.step_id leaf"
+    },
+    "gc.research.require_approved": {
+      "action": "delete",
+      "target": "STEP_LEAF == 'light-verify' in research-check.sh"
+    },
+    "gc.research.also_validate_dossier": {
+      "action": "delete",
+      "target": "STEP_LEAF == 'light-verify' in research-check.sh"
+    },
+    "gc.bugfix.repro_red_verified": {
+      "action": "delete",
+      "target": "non-empty gc.bugfix.repro_sha256 written solely by repro-red"
+    },
+    "gc.research.artifact_file": {
+      "action": "unify",
+      "target": "gc.artifact.file"
+    },
+    "gc.research.lane": {
+      "action": "unify",
+      "target": "gc.artifact.lane"
+    },
+    "gc.research.slug": {
+      "action": "unify",
+      "target": "gc.context.slug"
+    },
+    "gc.simplify_sweep.no_changes": {
+      "action": "unify",
+      "target": "gc.context.no_changes"
+    },
+    "gc.bugfix.repro_cmd": {
+      "action": "unify",
+      "target": "gc.verify.repro_cmd"
+    },
+    "gc.bugfix.repro_file": {
+      "action": "unify",
+      "target": "gc.verify.repro_file"
+    },
+    "gc.bugfix.repro_sha256": {
+      "action": "unify",
+      "target": "gc.verify.repro_sha256"
+    }
+  }
+}

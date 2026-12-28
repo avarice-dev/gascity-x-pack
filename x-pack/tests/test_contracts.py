@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import py_compile
 import re
@@ -461,6 +462,64 @@ class TestPackContracts(unittest.TestCase):
                     if _edit_distance_is_one(k1, k2):
                         errors.append(f"suspected metadata key typo in gc.{ns}.*: {k1!r} vs {k2!r}")
 
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_metadata_contract_registry(self) -> None:
+        contract_path = Path(__file__).resolve().parent / "metadata_contract.json"
+        self.assertTrue(contract_path.is_file(), f"missing metadata contract registry: {contract_path}")
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        managed_ns = set(contract["managed_namespaces"])
+        canonical = set(contract["canonical"].keys())
+        schema_ids = set(contract.get("schema_ids") or [])
+        redirects = dict(contract.get("deprecated_redirects") or {})
+
+        overlap = sorted(canonical & set(redirects.keys()))
+        self.assertEqual(overlap, [], f"keys in both canonical and deprecated_redirects: {overlap}")
+
+        key_re = re.compile(r"\bgc\.([a-z][a-z0-9_]+)\.([a-z0-9_]+)")
+        brace_re = re.compile(r"\bgc\.([a-z][a-z0-9_]+)\.\{([^}]+)\}([a-z0-9_]*)")
+        root_redirect_re = re.compile(
+            r"\b(" + "|".join(re.escape(k) for k in sorted(redirects) if k.count(".") == 1) + r")\b"
+        )
+        strict = os.environ.get("GC_STRICT_METADATA_CONTRACT", "").strip() in ("1", "true", "yes")
+
+        errors: list[str] = []
+        deprecated_hits: list[str] = []
+        for rel, path in _iter_pack_text_files():
+            if rel == "tests/metadata_contract.json":
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                found: list[str] = []
+                for m in key_re.finditer(line):
+                    if m.group(1) in managed_ns:
+                        found.append(f"gc.{m.group(1)}.{m.group(2)}")
+                for m in brace_re.finditer(line):
+                    ns, suffix = m.group(1), m.group(3)
+                    if ns in managed_ns:
+                        for raw_item in m.group(2).split(","):
+                            item = raw_item.strip()
+                            if re.match(r"^[a-z0-9_]+$", item):
+                                found.append(f"gc.{ns}.{item}{suffix}")
+                if strict:
+                    for m in root_redirect_re.finditer(line):
+                        found.append(m.group(1))
+                for key in sorted(set(found)):
+                    if key in canonical or key in schema_ids:
+                        continue
+                    if key in redirects:
+                        if strict:
+                            r = redirects[key]
+                            deprecated_hits.append(f"{rel}:{lineno}: deprecated {key!r} ({r['action']} -> {r['target']})")
+                        continue
+                    errors.append(
+                        f"{rel}:{lineno}: undeclared metadata key {key!r} in managed namespace "
+                        f"(add to tests/metadata_contract.json or use a canonical key)"
+                    )
+
+        if strict and deprecated_hits:
+            errors.append(f"GC_STRICT_METADATA_CONTRACT=1 found {len(deprecated_hits)} deprecated reference(s):")
+            errors.extend(deprecated_hits[:50])
         self.assertEqual(errors, [], "\n".join(errors))
 
     def test_agents_and_commands_toml(self) -> None:
