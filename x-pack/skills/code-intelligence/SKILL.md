@@ -54,12 +54,10 @@ name = "x.ce-corr-rev"
 append_fragments = ["code-intel-structural"]
 ```
 
-### 2. Wire the Semantic MCP Server (Optional)
-- **Single shared MCP (simplest for Claude + `claude-acp` on `gc v1.5.1` + `herdr`):** Because `gc v1.5.1` `mcp/*.toml` stage1 delivery does not write `.mcp.json` on `herdr` (and skips `session = "acp"`), place the MCP config at `<city>/overlay/.mcp.json` and add `/.mcp.json` to `~/.config/git/ignore`. `gc` overlays `.mcp.json` into the city and rigs on session start/reconcile, so both `claude` and `claude-acp` read it (with `"enableAllProjectMcpServers": true` in `.claude/settings.json`), while structural-tier agents ignore it and never spin up an LSP.
-- **Role-scoped MCP via provider aliases (optional, if you want to hide the MCP from non-semantic roles completely):**
-  - **Claude (`claude`):** Create a provider alias passing `args_append = ["--mcp-config", "<path-to-serena-repl.json>"]` (note: `claude-acp` uses `acp_command`/`acp_args`, not `args_append`, and reads `.mcp.json`).
-  - **Codex (`codex`):** Create a provider alias passing `-c mcp_servers.serena...`.
-  - **Antigravity (`agy` / `agy acp`):** Create a provider alias passing `--gemini-dir <dir>` whose `config/mcp_config.json` defines the semantic MCP server.
+### 2. Semantic MCP Server (`x-pack/overlay/.mcp.json`) & Opt-Out
+- **Default (`x-pack/overlay/.mcp.json`):** Because `gc v1.5.1` `mcp/*.toml` stage1 delivery does not write `.mcp.json` on `herdr` (and skips `session = "acp"`), `x-pack` ships `overlay/.mcp.json` directly with Serena v2 REPL (`--agent-interface repl --context claude-code --add-mode no-onboarding --add-mode no-memories --headless`, no `--project-from-cwd`). `gc` overlays `.mcp.json` into the city and rigs on session start/reconcile so both `claude` and `claude-acp` read it (add `/.mcp.json` and `/.serena/` to `~/.config/git/ignore`).
+- **Opting out of Serena (Claude / `claude-acp`):** If you do not install `serena` or want to disable it on a host or repo without modifying `x-pack`, add `"disabledMcpjsonServers": ["serena"]` (or `"enableAllProjectMcpServers": false`) to `~/.claude/settings.json` or `<repo>/.claude/settings.local.json`.
+- **Other providers (Codex / Antigravity):** Neither reads `.mcp.json`. To wire Serena REPL there, pass `-c mcp_servers.serena...` on Codex or configure `config/mcp_config.json` (optionally scoped via `--gemini-dir`) on Antigravity.
 
 Example Serena v2 REPL MCP server entry (single Python REPL tool, lazy LSP startup, no silent main-checkout anchoring):
 

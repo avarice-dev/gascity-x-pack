@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "serena": {
+      "command": "serena",
+      "args": [
+        "start-mcp-server",
+        "--agent-interface", "repl",
+        "--context", "claude-code",
+        "--add-mode", "no-onboarding",
+        "--add-mode", "no-memories",
+        "--headless"
+      ]
+    }
+  }
+}
