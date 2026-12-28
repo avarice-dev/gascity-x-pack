@@ -54,7 +54,7 @@ description = "Optional seed brief, notes, or context doc path (relative paths a
 default = ""
 
 [vars.slug]
-description = "Optional kebab-case slug (1-64 chars, [a-z0-9-]) stored in gc.context.slug and dossier frontmatter; derived from topic in prepare if blank."
+description = "Optional kebab-case slug (1-64 chars, ^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$, no leading or trailing hyphens) stored in gc.context.slug and dossier frontmatter; derived from topic in prepare if blank."
 default = ""
 
 [vars.artifact_root]

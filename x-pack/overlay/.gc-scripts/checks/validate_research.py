@@ -213,6 +213,11 @@ def validate_scope(
     elif "decision_axes" in fm and fm.get("decision_axes") is not None:
         validate_str_list(fm.get("decision_axes"), "decision_axes", errors, min_items=0)
 
+    if run_spike not in ("auto", "always", "never"):
+        errors.append(f"run_spike must be auto|always|never, got {run_spike!r}")
+    elif depth == "light" and run_spike == "always":
+        errors.append("run_spike=always is incompatible with depth=light")
+
     spike_needed = fm.get("spike_needed")
     if not is_strict_bool(spike_needed):
         errors.append(f"spike_needed must be a boolean, got {spike_needed!r}")

@@ -24,6 +24,7 @@ for _p in (str(SCRIPTS_ROOT), str(CHECKS_ROOT)):
 
 import gc_ops  # noqa: E402
 import validate_docs_sweep  # noqa: E402
+import validate_research  # noqa: E402
 
 SAMPLE_REQUIREMENTS = """---
 schema: requirements.v1
@@ -1553,6 +1554,69 @@ class TestResearchOptionB(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, r"gc\.var\.depth must be light\|deep"),
             ):
                 gc_ops._evaluate_approval(args)
+
+    def test_validate_scope_run_spike_rules(self) -> None:
+        def write_scope(path: Path, depth: str, spike_needed: bool) -> None:
+            spec = (
+                "spike_spec:\n"
+                '  hypothesis: "Caching cuts latency by half."\n'
+                '  method: "Run benchmark before and after."\n'
+                '  success_signal: "Median latency drops >= 50%."\n'
+                if spike_needed
+                else ""
+            )
+            path.write_text(
+                "---\n"
+                "schema: research.scope.v1\n"
+                'topic: "Example research topic"\n'
+                f"depth: {depth}\n"
+                "output_mode: report\n"
+                "slug: demo-scope\n"
+                "questions:\n"
+                '  - "How does the component behave under load?"\n'
+                f"spike_needed: {'true' if spike_needed else 'false'}\n"
+                f"{spec}"
+                "---\n\n"
+                "Sufficiently detailed scope body explaining the research framing and boundaries.\n",
+                encoding="utf-8",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = Path(tmp) / "scope.md"
+
+            # Invalid run_spike is rejected regardless of depth.
+            for depth in ("light", "deep"):
+                with self.subTest(case="invalid", depth=depth):
+                    write_scope(scope, depth, spike_needed=False)
+                    errs = validate_research.validate_scope(scope, depth, "demo-scope", "bogus")
+                    self.assertTrue(any("run_spike must be auto|always|never" in e for e in errs), errs)
+
+            # depth=light rejects run_spike=always.
+            write_scope(scope, "light", spike_needed=False)
+            errs = validate_research.validate_scope(scope, "light", "demo-scope", "always")
+            self.assertIn("run_spike=always is incompatible with depth=light", errs)
+
+            # depth=light accepts run_spike=auto and run_spike=never when spike_needed=false.
+            for mode in ("auto", "never"):
+                with self.subTest(depth="light", run_spike=mode):
+                    errs = validate_research.validate_scope(scope, "light", "demo-scope", mode)
+                    self.assertEqual(errs, [])
+
+            # depth=deep enforces run_spike=always requires spike_needed=true.
+            write_scope(scope, "deep", spike_needed=False)
+            errs = validate_research.validate_scope(scope, "deep", "demo-scope", "always")
+            self.assertIn("spike_needed must be true when run_spike is 'always'", errs)
+            write_scope(scope, "deep", spike_needed=True)
+            errs = validate_research.validate_scope(scope, "deep", "demo-scope", "always")
+            self.assertEqual(errs, [])
+
+            # depth=deep enforces run_spike=never requires spike_needed=false.
+            write_scope(scope, "deep", spike_needed=True)
+            errs = validate_research.validate_scope(scope, "deep", "demo-scope", "never")
+            self.assertIn("spike_needed must be false when run_spike is 'never'", errs)
+            write_scope(scope, "deep", spike_needed=False)
+            errs = validate_research.validate_scope(scope, "deep", "demo-scope", "never")
+            self.assertEqual(errs, [])
 
 
 class TestBugfixCanonicalFlow(unittest.TestCase):

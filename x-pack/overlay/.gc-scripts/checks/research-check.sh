@@ -74,7 +74,9 @@ VALIDATOR_ARGS=(--schema "$SCHEMA" --artifact "$ARTIFACT_PATH")
 [ -n "$SLUG" ] && VALIDATOR_ARGS+=(--slug "$SLUG")
 [ -n "$LANE" ] && VALIDATOR_ARGS+=(--lane "$LANE")
 [ -n "$STAGE" ] && VALIDATOR_ARGS+=(--stage "$STAGE")
-[ -n "$RUN_SPIKE" ] && VALIDATOR_ARGS+=(--run-spike "$RUN_SPIKE")
+if [ "$SCHEMA" = "research.scope.v1" ]; then
+  VALIDATOR_ARGS+=(--run-spike "$RUN_SPIKE")
+fi
 if [ "$SCHEMA" = "research.spike.v1" ]; then
   VALIDATOR_ARGS+=(--scope-path "$SCOPE_PATH")
 fi
