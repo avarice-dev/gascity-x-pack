@@ -138,6 +138,14 @@ port = 3307
 # Agent Patches
 # ---------------------------------------------------------------------------
 # Persistent interactive coordinators stay on Herdr (`sleep_after_idle = "off"`).
+#
+# Optional code-intelligence opt-in (see `x-pack/skills/code-intelligence/SKILL.md`):
+# - Add `append_fragments = ["code-intel-semantic"]` on `x.mayor`, `x.rig-owner`,
+#   `x.ce-plan`, and `x.ce-work` (and optionally route them to a provider alias
+#   with a semantic/LSP MCP server such as Serena REPL).
+# - Add `append_fragments = ["code-intel-structural"]` on all other agents
+#   (reviewers, researchers, etc.) and install a structural AST CLI (e.g., `ast-grep`)
+#   on `PATH`.
 [[patches.agent]]
 name = "x.mayor"
 sleep_after_idle = "off"

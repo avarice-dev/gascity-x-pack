@@ -6,7 +6,7 @@
 - 13 Compound Engineering build, bugfix, review, docs, simplification, and research formulas
 - 8 city-scoped operational orders, 8 CLI commands, and 10 doctor checks
 - `python3` operational CLI (`overlay/.gc-scripts/gc_ops.py`, stdlib + `PyYAML`) and POSIX `sh` hook/check wrappers
-- Claude Code hook overlay and 13 bundled skills
+- Claude Code hook overlay and 14 bundled skills
 
 All autonomous workflows operate **without mail, human approval gates, or PR workflows**. Escalation uses bead state and `gc session nudge` (Mayor / Rig Owner only). Publishing lands directly via `publish_mode = "branch" | "ff_local" | "push"` (default `"ff_local"`, or `"branch"` for `simplify-sweep`).
 
@@ -106,7 +106,7 @@ Cooldown intervals are minimum eligibility windows between runs, not wall-clock 
 
 ### Skills (`skills/`)
 
-13 bundled skills: `boring-engineering`, `ce-brainstorm`, `ce-plan`, `ce-doc-review`, `ce-work`, `ce-code-review`, `ce-compound`, `code-simplification`, `docker-tools`, `gascity-authoring`, `gascity-ops`, `mayor-ops`, `repo-docs`.
+14 bundled skills: `boring-engineering`, `ce-brainstorm`, `ce-plan`, `ce-doc-review`, `ce-work`, `ce-code-review`, `ce-compound`, `code-intelligence`, `code-simplification`, `docker-tools`, `gascity-authoring`, `gascity-ops`, `mayor-ops`, `repo-docs`.
 
 ## Common Operations
 
