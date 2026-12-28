@@ -18,7 +18,7 @@ Neither fragment is enabled in `x-pack/pack.toml` `[agent_defaults]`. Both degra
 
 ## Worktree & Git Hygiene Rules
 
-- **Scope per worktree (`stdio` + `--project-from-cwd`):** For parallel `ce-work` worktrees, run semantic LSP servers as per-session `stdio` processes anchored to the current working directory. Never point multiple concurrent worktrees at a single shared HTTP LSP instance (risk of stale branch reads or cross-worktree edits).
+- **Explicit project activation per worktree (avoid silent anchoring):** Because worker pools boot in `<rig>` before entering `$WORKTREE`, omit `--project-from-cwd` on shared/worktree MCP servers so Serena starts with **no active project** and no idle LSP. Each semantic worker explicitly activates its target directory (`$WORKTREE` or `<rig>`) before querying or editing symbols, preventing accidental reads/writes against the main checkout and avoiding LSP startup on sessions that never call Serena. Pass `--add-mode no-onboarding --add-mode no-memories --headless` for autonomous workers.
 - **Keep tool state out of project repos:** Do not commit `.serena/` or local index caches into project-tracked `.gitignore` or repos; add `/.serena/` to `~/.config/git/ignore` (`core.excludesfile`) if needed.
 - **Zero-setup structural search:** Install `ast-grep` as a plain CLI on `PATH` (e.g., `uv tool install ast-grep-cli`). It requires no MCP wiring, starts in milliseconds, and works identically in naked git worktrees across all providers.
 
@@ -61,18 +61,20 @@ Gas City `v1.5.1` does not support per-agent `mcp = [...]` filtering in `pack.to
 - **Codex (`codex`):** Create a provider alias passing `-c mcp_servers.serena...`.
 - **Antigravity (`agy` / `agy acp`):** Create a provider alias passing `--gemini-dir <dir>` whose `config/mcp_config.json` defines the semantic MCP server (leaving the default `~/.gemini/config/mcp_config.json` free of heavy LSP servers for reviewer fan-outs).
 
-Example Serena v2 REPL MCP server entry (single Python REPL tool instead of 20+ discrete MCP tools):
+Example Serena v2 REPL MCP server entry (single Python REPL tool, lazy LSP startup, no silent main-checkout anchoring):
 
 ```json
 {
   "mcpServers": {
     "serena": {
-      "command": "uvx",
+      "command": "serena",
       "args": [
-        "--from", "git+https://github.com/oraios/serena",
-        "serena", "start-mcp-server",
-        "--agent-interface", "REPL",
-        "--project-from-cwd"
+        "start-mcp-server",
+        "--agent-interface", "repl",
+        "--context", "claude-code",
+        "--add-mode", "no-onboarding",
+        "--add-mode", "no-memories",
+        "--headless"
       ]
     }
   }
