@@ -6,7 +6,7 @@ Deep research lane: run an optional isolated empirical spike or benchmark when r
    - Do NOT run any containers or experiments. Write `"$ARTIFACT_ROOT/spike.md"` (`schema: research.spike.v1`, `status: skipped`, `hypothesis: ""`, `verdict: skipped`).
    - Close with `"${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts/finish-work" --outcome pass "Spike skipped per scope.md"`.
 4. **If `spike_needed` is `true`:**
-   - Follow the `docker-tools` skill: run external toolchains/benchmarks inside rootless Docker with `--rm --label gc.managed=true --label "gc.agent=${GC_AGENT:-unknown}"` and bounded timeouts.
+   - Follow the `docker-tools` skill: use rootless Docker (`--rm --label gc.managed=true --label "gc.agent=${GC_AGENT:-unknown}"`) with bounded timeouts when isolation helps (e.g., untrusted experiments, services, or missing toolchains).
    - For target-repo Python work, use `uv run` (`pyproject.toml` + `uv.lock`); do NOT `pip install` or create `.venv*` on the host.
    - Keep scratch scripts inside `"$ARTIFACT_ROOT/spike-tmp/"`; confirm `git status --porcelain` has zero modifications to tracked files.
    - Write `"$ARTIFACT_ROOT/spike.md"` (`schema: research.spike.v1`, `status: ran`, `hypothesis`, `command_or_env`, `result_summary`, `verdict: confirmed|refuted|inconclusive`) with raw measurements (`>= 30` chars).

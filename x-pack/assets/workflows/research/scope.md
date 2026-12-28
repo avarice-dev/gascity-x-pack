@@ -11,7 +11,7 @@ Scope the research investigation to produce a focused, topic-faithful plan for d
    - If `depth == "light"`: MUST be `false`.
    - If `depth == "deep"` and `run_spike == "always"`: MUST be `true`.
    - If `depth == "deep"` and `run_spike == "never"`: MUST be `false`.
-   - If `depth == "deep"` and `run_spike == "auto"`: set `true` ONLY when an empirical experiment, benchmark, or compatibility test in rootless Docker would materially resolve an uncertainty; otherwise `false`.
+   - If `depth == "deep"` and `run_spike == "auto"`: set `true` ONLY when an empirical experiment, benchmark, or compatibility test (isolated in rootless Docker when helpful) would materially resolve an uncertainty; otherwise `false`.
 6. Write `"$ARTIFACT_ROOT/scope.md"` with exact `research.scope.v1` YAML frontmatter:
    ```yaml
    ---
@@ -30,7 +30,7 @@ Scope the research investigation to produce a focused, topic-faithful plan for d
    # Include spike_spec ONLY when spike_needed is true:
    spike_spec:
      hypothesis: "Testable falsifiable hypothesis"
-     method: "Exact isolated experiment/benchmark to run in rootless Docker (timeout, cleanup)"
+     method: "Exact experiment/benchmark to run (use rootless Docker when isolation helps; include timeout and cleanup)"
      success_signal: "Observable metric or pass/fail criterion"
    ---
    ```

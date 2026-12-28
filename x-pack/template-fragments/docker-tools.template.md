@@ -1,8 +1,8 @@
 {{ define "docker-tools" -}}
-## Host vs. Containerized Execution Policy (Rootless Docker)
+## Toolchains & Rootless Docker (Advisory)
 
-- **Allowed on the host:** `git`, `gc`, `bd`, `docker`, `jq`, `uv`, POSIX utilities. Run all Python through **`uv run`**. In uv projects (`uv.lock` or `[tool.uv]`) use the project environment; elsewhere follow the repo's `AGENTS.md`, and run standalone scripts with `uv run --no-project --script`. Do not add uv files to a repo that uses another tool. **Do not** run `pip install` or hand-create `.venv*` on the host.
-- **Mandatory rootless Docker:** Any external packages, compilers, non-stdlib toolchains, databases, or browsers MUST run inside rootless Docker:
-  - Always use `docker run --rm --label gc.managed=true --label "gc.agent=${GC_AGENT:-unknown}" -v "$PWD:/workspace" -w /workspace ...` and clean up any background containers, temporary images, networks, and volumes before finishing.
-- Load the `docker-tools` skill (`{{ .ConfigDir }}/skills/docker-tools/SKILL.md`, fallback `.claude/skills/*docker-tools/SKILL.md` or `.agents/skills/*docker-tools/SKILL.md`) and the rig's `AGENTS.md` for rootless UID/GID details, rig-specific container recipes, compose patterns, and cleanup checks.
+- **Host toolchains are fine:** Use installed host tools (`git`, `gc`, `bd`, `docker`, `jq`, `uv`, `go`, `cargo`/`rustc`, POSIX utilities, etc.) and follow the rig's `AGENTS.md`. For Python repos, prefer **`uv run`** (in uv projects use the project env; standalone scripts use `uv run --no-project --script`; avoid bare `pip install` or hand-rolled `.venv*`). Gas City operational scripts/hooks use pure `python3` stdlib.
+- **Use rootless Docker when isolation helps:** Prefer containers for e2e test suites, multi-service stacks (databases, Redis, browsers/Playwright), untrusted/experimental spikes, or toolchains not installed on the host:
+  - When you use Docker, pass `docker run --rm --label gc.managed=true --label "gc.agent=${GC_AGENT:-unknown}" -v "$PWD:/workspace" -w /workspace ...` and clean up any background containers, temporary images, networks, and volumes before finishing.
+- Load the `docker-tools` skill (`{{ .ConfigDir }}/skills/docker-tools/SKILL.md`, fallback `.claude/skills/*docker-tools/SKILL.md` or `.agents/skills/*docker-tools/SKILL.md`) and the rig's `AGENTS.md` for rootless UID/GID details, container recipes, compose patterns, and cleanup checks.
 {{- end }}

@@ -1,31 +1,32 @@
 ---
 name: docker-tools
-description: Pragmatic host vs. rootless Docker execution policy for project toolchains, builds, tests, and dev environments with proper cleanup
+description: Guidance on using host toolchains vs. rootless Docker when isolation helps (e2e tests, services, missing toolchains), with rootless recipes and cleanup rules
 ---
 
-# Using Rootless Docker for Tools & Environments
+# Using Rootless Docker When Isolation Helps
 
-Agents in this Gas City workspace follow a **pragmatic split**:
+Agents in this Gas City workspace can run installed host toolchains directly, and reach for **rootless Docker** whenever isolation is genuinely useful:
 - **Gas City operational scripts, hooks, doctor checks, and orders** run pure **`python3` stdlib** directly (zero `uv`, zero `PyYAML`, because `v1.5.1` `conditionPATH()` strips `uv`).
-- **Rig/repository Python projects** run through **`uv`** (`uv run`), so project dependencies are reproducible and self-contained.
-- **Compilers and non-Python toolchains** stay isolated in **rootless Docker**.
+- **Rig/repository Python projects** should prefer **`uv`** (`uv run`), so project dependencies stay reproducible and self-contained.
+- **Host toolchains** (`go`, `cargo`/`rustc`, `node`, compilers, etc.) can run directly on the host when installed and appropriate for the rig's `AGENTS.md`.
+- **Rootless Docker** is recommended whenever isolation avoids host clutter or process sprawl (e2e test suites, multi-service stacks, databases/browsers, untrusted experiments, or toolchains not installed on the host).
 
-## Execution Policy Split
+## Host vs. Container Guidance
 
-### Allowed Directly on the Host
-- Orchestration and basic utilities: `git`, `gc`, `bd`, `docker`, `jq`, `uv`, standard POSIX shell utilities, and `herdr` *(when used for coordinator sessions)*.
+### Running Directly on the Host
+- Standard orchestration, utilities, and installed language toolchains: `git`, `gc`, `bd`, `docker`, `jq`, `uv`, `go`, `cargo`/`rustc`, POSIX utilities, and `herdr` *(when used for coordinator sessions)*.
 - **Gas City ops:** `python3` stdlib directly (never `uv run`).
-- **Rig/repo Python via `uv run`:** `uv` manages the interpreter and environment itself, so do not hand-roll `.venv*`.
+- **Rig/repo Python via `uv run`:** `uv` manages the interpreter and environment itself, so avoid bare `pip install` or hand-rolled `.venv*`.
   - *uv projects* (`pyproject.toml` with `uv.lock` or `[tool.uv]`): `uv run python …` (pass `--project <repo-root>` when the current directory isn't the repo).
   - *Other repos*, including ones whose `pyproject.toml` only configures linters or another package manager: follow the repo's `AGENTS.md`. Do not add `uv.lock` or `[tool.uv]` unasked.
   - *Standalone rig scripts with inline (PEP 723) metadata:* `uv run --no-project --script <script>`.
-- **Still banned on the host:** `pip install`, `python3 -m venv`, `npm`/`pnpm`/`yarn`, `cargo`, `go install`, or installing compilers/system packages directly on the host.
 
-### Mandatory Rootless Docker
-Run inside rootless Docker whenever you need external packages, compilers, non-stdlib runtimes, databases, or browsers:
-- Assemblers and compilers (`nasm`, `gcc`, `clang`, `rustc`, `go`).
-- Non-Python external packages, runtimes, databases, or browsers. Python dependencies are **not** a Docker concern — run them via `uv run`.
-- Node.js, Ruby, Java, Postgres, Redis, Playwright, etc.
+### When Rootless Docker Is a Good Idea
+Prefer rootless Docker when isolation makes the job cleaner or safer:
+- **E2E tests & multi-process stacks:** Avoid spinning up and leaking background daemons on the host.
+- **Stateful services & browsers:** Postgres, Redis, Kafka, Playwright/Chromium, etc.
+- **Missing or pinned toolchains:** Compilers/runtimes not installed on the host, or when a repo needs an exact pinned OS/compiler version.
+- **Untrusted or messy experiments:** One-off spikes, benchmarks, or third-party packages you don't want polluting the host.
 
 ## Environment
 
@@ -49,7 +50,7 @@ docker run --rm \
 
 Do not build a Python toolchain image or `pip install` inside a container. In a uv project, add the dependency with `uv add <pkg>` and run it with `uv run`, which provisions the interpreter and environment from the committed `uv.lock`. For a one-off need elsewhere, use `uv run --no-project --with <pkg> …`.
 
-For a non-Python toolchain (a specific compiler or runtime), build a small reusable image once and run its checks inside it rather than installing on the host:
+When you need a compiler or runtime that isn't installed on the host (or want a pinned version), build a small reusable image once and run its checks inside it:
 
 ```bash
 # Build once (idempotent if the image already exists)
