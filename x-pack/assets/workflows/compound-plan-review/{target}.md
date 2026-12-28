@@ -2,18 +2,13 @@ Finalize the Compound Engineering plan-review expansion.
 
 Verify the latest synthesized verdict is approved, record the review report path on the parent build step, and close this expansion target. If the loop exhausted attempts or has unresolved required findings, record a failing review outcome with the report path.
 
-Use workflow root metadata `gc.build.plan_review_report_path` and
-`gc.build.plan_review_apply_summary_path`. On success, update the workflow root
-with `gc.build.plan_review_status=approved` and
-`gc.build.plan_review_approved_at=<UTC timestamp>`, then close with
-`gc.outcome=pass`.
+Verify the latest design approval record (`<artifact_root>/evidence/review/design/latest-approval.json`) is approved, then close this expansion target with `gc.outcome=pass`. If the loop exhausted attempts or has unresolved required findings, close with a failing outcome and the report path (`<artifact_root>/evidence/review/design/attempt-<N>/report.md`).
 
 Plan artifact validation: this step is gated by
-`.gc-scripts/checks/build-artifact-valid.sh`, which validates the plan
-recorded at workflow root metadata `gc.build.plan_path` (fallback
-`gc.var.plan_path`) against schema `gc.build.plan.v1`. The design approval
-records the plan's SHA-256 and `mint-convoy` refuses any other bytes, so the
-plan is read-only from here on:
+`.gc-scripts/checks/build-artifact-valid.sh`, which validates
+`<artifact_root>/implementation-plan.md` (`gc.context.artifact_root`) against
+schema `gc.build.plan.v1`. The design approval records the plan's SHA-256 and
+`mint-convoy` refuses any other bytes, so the plan is read-only from here on:
 
 - From `$GC_RIG_ROOT`, run the artifact validator with the claimed bead id
   before setting `gc.outcome=pass`:

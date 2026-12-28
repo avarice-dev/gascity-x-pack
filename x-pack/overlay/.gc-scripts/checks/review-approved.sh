@@ -50,8 +50,7 @@ ROOT_ID="$(metadata_value "$BEAD_JSON" "gc.root_bead_id")"
 ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
 
 case "$KIND" in
-  design|implementation|report) ROOT_KEY="gc.build.artifact_root" ;;
-  docs-sweep|simplify-sweep|research|bugfix) ROOT_KEY="gc.context.artifact_root" ;;
+  design|implementation|report|docs-sweep|simplify-sweep|research|bugfix) ;;
   *)
     echo "review-approved: invalid or missing --kind / gc.review.kind '$KIND'" >&2
     usage >&2
@@ -71,8 +70,8 @@ if [ "$KIND" = "implementation" ]; then
   esac
 fi
 
-ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "$ROOT_KEY")"
-[ -n "$ARTIFACT_ROOT" ] || fail_artifact "$KIND approval requires $ROOT_KEY on $ROOT_ID"
+ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
+[ -n "$ARTIFACT_ROOT" ] || fail_artifact "$KIND approval requires gc.context.artifact_root on $ROOT_ID"
 ARTIFACT_ROOT="$(resolve_artifact_path "$ARTIFACT_ROOT" "$(metadata_value "$ROOT_JSON" "gc.work_dir")")"
 
 ATTEMPT="${GC_ITERATION:-$(metadata_value "$BEAD_JSON" "gc.attempt")}"

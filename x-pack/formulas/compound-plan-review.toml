@@ -84,7 +84,7 @@ id = "{target}"
 title = "Finalize approved Compound Engineering plan review"
 needs = ["{target}.compound-plan-review-loop"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.build.artifact_schema" = "gc.build.plan.v1", "gc.build.artifact_path_keys" = "gc.build.plan_path,gc.var.plan_path" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.artifact.schema" = "gc.build.plan.v1" }
 description_file = "../assets/workflows/compound-plan-review/{target}.md"
 
 [template.check]

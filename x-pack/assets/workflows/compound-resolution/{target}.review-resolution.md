@@ -3,7 +3,7 @@ Verify deterministic review resolution for Compound Engineering finalization (`r
 This step is **strictly read-only** — do NOT edit source files, create commits, or invoke remediation.
 
 1. Read workflow root metadata via `S="${GC_RIG_ROOT:-${GC_DIR:-.}}/.gc-scripts" && "$S/workflow-meta" dump`.
-2. Confirm `gc.build.code_review_status=approved`, `gc.build.code_review_sha == gc.build.integration_sha`, and `gc.build.integration_verified=true`.
+2. Confirm `gc.context.head_sha` is set and passing integration verify evidence exists under `$ARTIFACT_ROOT/evidence/checks/`.
    Then require the approval record for `$INT_SHA` and take its attempt (stop with `--outcome fail` if this prints nothing):
    ```bash
    REVIEWS="$ARTIFACT_ROOT/evidence/review/implementation"
@@ -24,5 +24,5 @@ This step is **strictly read-only** — do NOT edit source files, create commits
      --workflow-id "$ROOT_ID" \
      --strict
    ```
-4. Confirm `gc.build.integration_worktree` is clean and its `HEAD` matches `gc.build.integration_sha`.
+4. Confirm `gc.context.worktree` is clean and its `HEAD` matches `gc.context.head_sha`.
 5. Close via `"$S/finish-work" --outcome pass "Verified zero-blocking review ledger and receipt match reviewed SHA"` (or `--outcome fail` if any check fails). Do not invoke provider-native subagents.

@@ -490,7 +490,7 @@ class TestReceiptDocsSweep(unittest.TestCase):
                 "gc.var.rig_name": "demo",
                 "gc.var.artifact_root": str(artifact_root),
                 "gc.var.": "ignored",
-                "gc.build.base_sha": base_sha,
+                "gc.context.base_sha": base_sha,
             }
             base_argv = (
                 "receipt",

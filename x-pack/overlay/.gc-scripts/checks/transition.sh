@@ -97,8 +97,7 @@ ROOT_JSON="$BEAD_JSON"
 [ -n "$REPO_PATH" ] || REPO_PATH="$(resolve_rig_root "$SCRIPT_DIR")"
 
 ARTIFACT_ROOT_ARG="$ARTIFACT_ROOT"
-[ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(first_meta "$ROOT_JSON" \
-  gc.context.artifact_root gc.artifact_root gc.build.artifact_root gc.var.artifact_root)"
+[ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(first_meta "$ROOT_JSON" gc.context.artifact_root gc.var.artifact_root)"
 
 resolve_attempt() {
   ATTEMPT="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" | jq -r '.attempt // ""')"
@@ -134,11 +133,8 @@ sibling_step_ids() {
       ] | sort_by(.order, .id) | .[].id'
 }
 
-# Clear any earlier verification stamp before re-checking integrate.
+# Resolve integration context before running integrate pre-checks.
 if [ "$ACTION" = "integrate" ]; then
-  "${GC_BIN:-gc}" bd update "$ROOT_ID" \
-    --set-metadata "gc.build.integration_verified=false" \
-    --set-metadata "gc.build.integration_verified_sha=" >/dev/null || fail_infra "failed to clear integration verification on $ROOT_ID"
   [ -n "$ARTIFACT_ROOT" ] || fail_artifact "integrate requires a non-empty artifact_root"
   STEP_CTX="$(resolve_context_json "$GC_OPS" --bead-id "$GC_BEAD_ID" --scope integration --artifact-root "$ARTIFACT_ROOT" --fallback-repo "$REPO_PATH")"
   ARTIFACT_ROOT="$(printf '%s' "$STEP_CTX" | jq -r '.artifact_root // ""')"
@@ -185,7 +181,7 @@ case "$ACTION" in
   mint-convoy)
     case "$MINT_MODE" in
       build)
-        PLAN_PATH="${PLAN_ARG:-$(first_meta "$ROOT_JSON" gc.build.decomposition_path gc.decomposition_path gc.plan_path gc.build.plan_path gc.var.plan_path)}"
+        PLAN_PATH="${PLAN_ARG:-${ARTIFACT_ROOT:+$ARTIFACT_ROOT/decomposition.md}}"
         ;;
       docs-sweep|simplify-sweep)
         PLAN_PATH="${PLAN_ARG:-${ARTIFACT_ROOT:+$ARTIFACT_ROOT/sweep-plan.md}}"
@@ -252,10 +248,8 @@ case "$ACTION" in
       --workflow-id "$ROOT_ID" --step-id "$GC_BEAD_ID" --attempt "$STEP_ATTEMPT" --mode integration \
       --repo "$CANON_INT_WT" --candidate-sha "$INT_SHA" >/dev/null
     "${GC_BIN:-gc}" bd update "$ROOT_ID" \
-      --set-metadata "gc.build.integration_sha=$INT_SHA" \
-      --set-metadata "gc.build.integration_verified=true" \
-      --set-metadata "gc.build.integration_verified_sha=$INT_SHA" >/dev/null || fail_infra "failed to record integration_sha on $ROOT_ID"
-    echo "transition (integrate): verified and recorded integration_sha=$INT_SHA"
+      --set-metadata "gc.context.head_sha=$INT_SHA" >/dev/null || fail_infra "failed to record gc.context.head_sha on $ROOT_ID"
+    echo "transition (integrate): verified and recorded gc.context.head_sha=$INT_SHA"
     ;;
 
   setup-review)
@@ -271,8 +265,18 @@ case "$ACTION" in
     ARTIFACT_ROOT="$(resolve_artifact_path "$ARTIFACT_ROOT" "$REPO_PATH")"
     REV_DIR="$ARTIFACT_ROOT/evidence/review/$REVIEW_KIND/attempt-${ATTEMPT}"
 
-    BASE_SHA="$(first_meta "$ROOT_JSON" gc.build.prev_code_review_sha gc.build.base_sha)"
-    HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.build.integration_sha")"
+    BASE_SHA=""
+    if [ "$ATTEMPT" -gt 1 ] 2>/dev/null; then
+      PREV_DIR="$ARTIFACT_ROOT/evidence/review/$REVIEW_KIND/attempt-$((ATTEMPT - 1))"
+      if [ -f "$PREV_DIR/ledger.json" ]; then
+        BASE_SHA="$(jq -r '.candidate_sha // ""' "$PREV_DIR/ledger.json" 2>/dev/null || true)"
+      fi
+      if [ -z "$BASE_SHA" ] && [ -f "$PREV_DIR/lanes-manifest.json" ]; then
+        BASE_SHA="$(jq -r '.candidate_sha // ""' "$PREV_DIR/lanes-manifest.json" 2>/dev/null || true)"
+      fi
+    fi
+    [ -n "$BASE_SHA" ] || BASE_SHA="$(metadata_value "$ROOT_JSON" "gc.context.base_sha")"
+    HEAD_SHA="$(metadata_value "$ROOT_JSON" "gc.context.head_sha")"
     if [ -z "$HEAD_SHA" ]; then
       HEAD_SHA="$(git -C "$REPO_PATH" rev-parse --verify HEAD 2>/dev/null)" || fail_artifact "cannot resolve HEAD in $REPO_PATH"
     fi

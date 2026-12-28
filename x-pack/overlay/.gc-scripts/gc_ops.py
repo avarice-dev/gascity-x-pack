@@ -3010,25 +3010,18 @@ def _formula_defaults(root: Mapping[str, Any]) -> tuple[str, str]:
 
 def _workflow_worktree_claims(root_id: str, root: Mapping[str, Any]) -> tuple[set[str], set[str], dict[str, set[str]]]:
     """Ids of this workflow's beads, recorded worktree paths, and each item worktree's recorded completed SHAs."""
-    paths = {
-        _meta_str(root, key)
-        for key in (
-            "gc.context.worktree", "gc.build.integration_worktree", "gc.build.integration_work_dir",
-            "gc.build.shared_worktree",
-        )
-    }
+    paths = {_meta_str(root, "gc.context.worktree")}
     items: list[dict[str, Any]] = []
-    for key in ("gc.mint.convoy_id", "gc.build.implementation_convoy_id", "gc.input_convoy_id"):
+    for key in ("gc.mint.convoy_id", "gc.input_convoy_id"):
         if _meta_str(root, key):
             items += _list_beads("--parent", _meta_str(root, key))
-    for key in ("gc.parent_workflow_id", "gc.build.root_bead_id"):
-        items += _list_beads("--metadata-field", f"{key}={root_id}")
+    items += _list_beads("--metadata-field", f"gc.parent_workflow_id={root_id}")
     recorded_heads: dict[str, set[str]] = {}
     for item in items:
         meta = item.get("metadata") or {}
         item_paths = [p for p in (_meta_str(meta, "gc.work_dir"), _meta_str(meta, "work_dir")) if p]
         paths.update(item_paths)
-        sha = _first_meta(meta, ("commit_sha", "gc.implementation.head_sha", "gc.head_sha", "head_sha"))
+        sha = _first_meta(meta, ("commit_sha", "head_sha"))
         if sha:
             for p in item_paths:
                 if os.path.isabs(p):
@@ -3065,8 +3058,8 @@ def _destination_refs(root: Mapping[str, Any]) -> list[str]:
     """Refs that hold this workflow's published result."""
     default_mode, _ = _formula_defaults(root)
     mode = _meta_str(root, "gc.var.publish_mode") or default_mode
-    base = _first_meta(root, ("gc.context.base_branch", "gc.build.default_branch"))
-    branch = _first_meta(root, ("gc.context.branch", "gc.build.integration_branch"))
+    base = _meta_str(root, "gc.context.base_branch")
+    branch = _meta_str(root, "gc.context.branch")
     refs = [f"refs/heads/{base}", f"refs/remotes/origin/{base}"] if base else []
     if branch and mode == "push":
         refs.append(f"refs/remotes/origin/{branch}")
@@ -3131,19 +3124,16 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
     ]
     ids, recorded, recorded_heads = _workflow_worktree_claims(root_id, root)
     named = {os.path.realpath(common / "gc-worktrees" / f"{kind}-{i}") for kind in _WORKTREE_KINDS for i in ids}
-    protected = {os.path.realpath(launcher), os.path.realpath(entries[0]["worktree"])}
-    if _meta_str(root, "gc.build.launcher_root"):
-        protected.add(os.path.realpath(_meta_str(root, "gc.build.launcher_root")))
-    if _meta_str(root, "gc.context.base_sha"):
-        protected.add(os.path.realpath(_meta_str(root, "gc.work_dir") or str(launcher)))
+    protected = {
+        os.path.realpath(launcher),
+        os.path.realpath(entries[0]["worktree"]),
+        os.path.realpath(_meta_str(root, "gc.work_dir") or str(launcher)),
+    }
     busy = _live_session_dirs()
     refs = _destination_refs(root)
-    # The check that runs this teardown uses the root's work_dir as its cwd, so it goes
-    # last and stays if anything failed: a retry could not start without it.
-    check_cwd = os.path.realpath(_meta_str(root, "gc.work_dir") or str(launcher))
     os.chdir(common)
     failures: list[str] = []
-    for entry in sorted(entries, key=lambda e: os.path.realpath(e["worktree"]) == check_cwd):
+    for entry in entries:
         path = os.path.realpath(entry["worktree"])
         if not os.path.isdir(path):
             continue
@@ -3151,8 +3141,6 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
             reason = "launcher checkout"
         elif path not in recorded and path not in named:
             reason = "not owned by this workflow"
-        elif path == check_cwd and failures:
-            reason = "kept for the retry"
         else:
             try:
                 reason = _remove_worktree_if_safe(
@@ -3171,13 +3159,9 @@ def _cleanup_worktrees(root_id: str, root: Mapping[str, Any], launcher: Path) ->
 
 
 def _publish_outcome(root: Mapping[str, Any]) -> str:
-    if _meta_str(root, "gc.publish.outcome"):
-        return _meta_str(root, "gc.publish.outcome")
-    status = _meta_str(root, "gc.build.publish_status")
-    if status == "failed":
-        return "failed"
-    if status in ("published", "noop"):
-        return "landed" if status == "published" else "skipped"
+    outcome = _meta_str(root, "gc.publish.outcome")
+    if outcome:
+        return outcome
     return "failed" if _meta_str(root, "gc.outcome") == "fail" else "unknown"
 
 
@@ -3190,8 +3174,8 @@ def _teardown_receipt(args: argparse.Namespace, root: Mapping[str, Any], launche
         "--tier", args.tier or _meta_str(root, "gc.var.tier") or default_tier,
         "--publish-mode", _meta_str(root, "gc.var.publish_mode") or default_mode,
         "--publish-outcome", _publish_outcome(root),
-        "--base-sha", _first_meta(root, ("gc.context.base_sha", "gc.build.base_sha")),
-        "--head-sha", _first_meta(root, ("gc.context.head_sha", "gc.build.integration_sha")),
+        "--base-sha", _meta_str(root, "gc.context.base_sha"),
+        "--head-sha", _meta_str(root, "gc.context.head_sha"),
     ]
     # The ledger (for code review) or approval record (for docs-sweep / research) of the latest review.
     found_review = False
@@ -3234,8 +3218,7 @@ def cmd_teardown(args: argparse.Namespace) -> int:
     if bead.get("status") != "closed":
         print(f"teardown: workflow root {args.root_id} not yet closed (status={bead.get('status')}); deferring", file=sys.stderr)
         return EXIT_TEMPFAIL
-    launcher = Path(_meta_str(root, "gc.build.launcher_root") or args.launcher)
-    launcher = launcher if launcher.is_dir() else Path(args.launcher)
+    launcher = Path(args.launcher)
     if args.artifact_root and (rc := _teardown_receipt(args, root, launcher)) != EXIT_OK:
         return rc
     return _cleanup_worktrees(args.root_id, root, launcher)
@@ -3482,30 +3465,11 @@ def _normalize_build_text(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[`*_]+", "", text)).strip().lower()
 
 
-def _resolve_approved_plan_path(
-    decomp_path: Path,
-    root_meta: Mapping[str, Any],
-) -> tuple[Path | None, str]:
-    raw = str(root_meta.get("gc.build.plan_path") or "").strip()
-    if not raw:
-        return None, ""
-    cand = Path(raw)
-    if cand.is_absolute():
-        return (cand, "") if cand.is_file() else (None, raw)
-    bases: list[Path] = []
-    work_dir = str(root_meta.get("gc.work_dir") or "").strip()
-    if work_dir:
-        bases.append(Path(work_dir))
-    for env_key in ("GC_RIG_ROOT", "GC_DIR"):
-        env_val = os.environ.get(env_key, "").strip()
-        if env_val:
-            bases.append(Path(env_val))
-    bases.extend([decomp_path.parent, Path.cwd()])
-    for base in bases:
-        resolved = base / cand
-        if resolved.is_file():
-            return resolved, ""
-    return None, raw
+def _resolve_approved_plan_path(artifact_root: str | Path) -> Path | None:
+    if not artifact_root:
+        return None
+    cand = Path(artifact_root) / "implementation-plan.md"
+    return cand if cand.is_file() else None
 
 
 def _extract_plan_unit_ids(plan_path: Path) -> set[str]:
@@ -3526,13 +3490,13 @@ def _extract_plan_unit_ids(plan_path: Path) -> set[str]:
     return ids
 
 
-def _approved_plan_digest_errors(root_id: str, root_meta: Mapping[str, Any], artifact_root: str, decomp_path: Path) -> list[str]:
+def _approved_plan_digest_errors(artifact_root: str) -> list[str]:
     """Require the latest design approval to cover the exact plan bytes about to be minted from."""
     if not artifact_root:
         return ["build minting requires an artifact_root holding the design approval evidence"]
-    plan_file, missing_plan_raw = _resolve_approved_plan_path(decomp_path, root_meta)
+    plan_file = _resolve_approved_plan_path(artifact_root)
     if plan_file is None:
-        return [f"approved plan file referenced by gc.build.plan_path does not exist: {missing_plan_raw or '<unset>'}"]
+        return [f"approved plan file does not exist: {Path(artifact_root) / 'implementation-plan.md'}"]
     try:
         approval = _load_latest_approval(Path(artifact_root), "design")
     except ValueError as exc:
@@ -3599,14 +3563,13 @@ def _validate_depends_on_graph(units: list[dict[str, Any]]) -> list[str]:
 def _validate_build_units(
     units: list[dict[str, Any]],
     *,
-    decomp_path: Path,
-    root_meta: Mapping[str, Any],
+    artifact_root: str | Path,
 ) -> list[str]:
     """Validate all build work items atomically before creating any convoy or child bead."""
     errors: list[str] = []
-    plan_file, missing_plan_raw = _resolve_approved_plan_path(decomp_path, root_meta)
+    plan_file = _resolve_approved_plan_path(artifact_root)
     if plan_file is None:
-        return [f"approved plan file referenced by gc.build.plan_path does not exist: {missing_plan_raw or '<unset>'}"]
+        return [f"approved plan file does not exist: {Path(artifact_root) / 'implementation-plan.md' if artifact_root else '<unset>'}"]
 
     defined_plan_units = _extract_plan_unit_ids(plan_file)
     if not defined_plan_units:
@@ -3668,30 +3631,23 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
     plan_sha256 = sha256_file(plan_path)
     root_meta = _fetch_root_metadata(root_id, dry_run=args.dry_run)
     var_convoy = _meta_str(root_meta, "gc.var.convoy_id")
-    artifact_root = args.artifact_root or (
-        _first_meta(root_meta, ("gc.build.artifact_root", "gc.artifact_root"))
-        if is_build_mode
-        else _meta_str(root_meta, "gc.context.artifact_root")
-    )
+    artifact_root = args.artifact_root or _meta_str(root_meta, "gc.context.artifact_root")
     if is_build_mode:
-        digest_errors = _approved_plan_digest_errors(root_id, root_meta, artifact_root, plan_path)
+        digest_errors = _approved_plan_digest_errors(artifact_root)
         if digest_errors:
             emit_stderr_digest("mint-convoy", digest_errors)
             return EXIT_FAIL
 
     # gc.input_convoy_id is not proof of an earlier mint: sling may set it.
-    candidate_keys = ("gc.mint.convoy_id", "gc.build.implementation_convoy_id") if is_build_mode else ("gc.mint.convoy_id",)
-    existing = next((v for ck in candidate_keys if (v := _meta_str(root_meta, ck)) and v != var_convoy), "")
+    existing = _meta_str(root_meta, "gc.mint.convoy_id")
+    if existing == var_convoy:
+        existing = ""
     if existing:
         recorded_plan_sha = _meta_str(root_meta, "gc.mint.plan_sha256")
         if recorded_plan_sha and recorded_plan_sha != plan_sha256:
             emit_stderr_digest("mint-convoy", [f"plan changed after convoy {existing} was minted ({recorded_plan_sha[:12]} != {plan_sha256[:12]})"])
             return EXIT_FAIL
-        count_val = (
-            _first_meta(root_meta, ("gc.mint.item_count", "gc.build.work_item_count"))
-            if is_build_mode
-            else _meta_str(root_meta, "gc.mint.item_count")
-        ) or "0"
+        count_val = _meta_str(root_meta, "gc.mint.item_count") or "0"
         out = {"convoy_id": existing, "namespace": ns, "count": int(count_val), "plan_sha256": plan_sha256, "short_circuit": False, "idempotent_skip": True}
         print(json.dumps(out, sort_keys=True) if args.format == "json" else f"idempotent convoy_id={existing}")
         return EXIT_OK
@@ -3745,7 +3701,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         print(json.dumps(out, sort_keys=True) if args.format == "json" else "short_circuit=true count=0")
         return EXIT_OK
 
-    unit_errors = _validate_build_units(units, decomp_path=plan_path, root_meta=root_meta) if is_build_mode else []
+    unit_errors = _validate_build_units(units, artifact_root=artifact_root or plan_path.parent) if is_build_mode else []
     unit_errors += _validate_depends_on_graph(units)
     if unit_errors:
         emit_stderr_digest("mint-convoy", unit_errors)
@@ -3770,13 +3726,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         "gc.mint.namespace": ns,
         "gc.parent_workflow_id": root_id,
     }
-    if is_build_mode:
-        convoy_meta["gc.build.root_bead_id"] = root_id
-        convoy_meta["gc.build.plan_path"] = str(plan_path)
-        convoy_meta["gc.build.decomposition_path"] = str(plan_path)
-        if artifact_root:
-            convoy_meta["gc.build.artifact_root"] = artifact_root
-    elif artifact_root:
+    if artifact_root:
         convoy_meta["gc.context.artifact_root"] = artifact_root
 
     c_out = _gc_bd_run("create", "--json", convoy_title, "-t", "convoy", "--metadata", json.dumps(convoy_meta, sort_keys=True)).stdout
@@ -3791,13 +3741,7 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         }
         if u.get("files"):
             meta["owned_files"] = ",".join(u["files"])
-        if is_build_mode:
-            meta["gc.build.root_bead_id"] = root_id
-            meta["gc.build.plan_path"] = str(plan_path)
-            meta["gc.build.decomposition_path"] = str(plan_path)
-            if artifact_root:
-                meta["gc.build.artifact_root"] = artifact_root
-        elif artifact_root:
+        if artifact_root:
             meta["gc.context.artifact_root"] = artifact_root
         b_out = _gc_bd_run(
             "create", "--json", f"{u['id']}: {u['title']}", "-t", "task",
@@ -3817,9 +3761,6 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         "gc.mint.item_count": str(len(units)),
         "gc.mint.plan_sha256": plan_sha256,
     }
-    if is_build_mode:
-        root_update["gc.build.implementation_convoy_id"] = convoy_id
-        root_update["gc.build.work_item_count"] = str(len(units))
     _gc_bd_run("update", root_id, "--metadata", json.dumps(root_update, sort_keys=True))
 
     out = {"convoy_id": convoy_id, "namespace": ns, "count": len(units), "plan_sha256": plan_sha256, "short_circuit": False}
@@ -4288,23 +4229,11 @@ def _fetch_bead_meta_with_retry(bead_id: str) -> tuple[dict[str, Any], dict[str,
     raise OpsError(f"gc bd show {bead_id} failed after 3 attempts: {last_err}")
 
 
-_CTX_WORKTREE_KEYS = (
-    "gc.context.worktree", "gc.context.work_dir", "gc.build.integration_worktree",
-    "gc.build.integration_work_dir", "gc.build.shared_worktree",
-)
+_CTX_WORKTREE_KEYS = ("gc.context.worktree",)
 _CTX_WD_KEYS = (*_CTX_WORKTREE_KEYS, "gc.work_dir", "work_dir")
-_CTX_BASE_KEYS = (
-    "gc.context.base_sha", "gc.implementation.base_sha", "gc.base_sha",
-    "gc.build.base_sha", "base_sha",
-)
-_CTX_HEAD_KEYS = (
-    "gc.context.head_sha", "gc.implementation.head_sha", "gc.head_sha",
-    "gc.build.integration_sha", "commit_sha", "head_sha",
-)
-_CTX_ART_KEYS = (
-    "gc.context.artifact_root", "gc.artifact_root", "gc.build.artifact_root",
-    "gc.var.artifact_root",
-)
+_CTX_BASE_KEYS = ("gc.context.base_sha", "base_sha")
+_CTX_HEAD_KEYS = ("gc.context.head_sha", "commit_sha", "head_sha")
+_CTX_ART_KEYS = ("gc.context.artifact_root", "gc.var.artifact_root")
 
 
 def resolve_execution_context(
@@ -4364,7 +4293,7 @@ def resolve_execution_context(
     if repo_override.strip():
         repo_path = repo_override.strip()
     elif eff_scope == "root":
-        repo_path = _first_meta(root_meta, ("gc.context.work_dir", "gc.work_dir", "work_dir")) or fallback_repo.strip()
+        repo_path = _first_meta(root_meta, ("gc.work_dir", "work_dir")) or fallback_repo.strip()
     elif eff_scope == "anchor":
         repo_path = _first_meta(anchor_meta, _CTX_WD_KEYS) or fallback_repo.strip()
     else:
@@ -4986,59 +4915,47 @@ class _Review:
 
 def _reduce_design(review: _Review) -> tuple[dict[str, Any], list[str]]:
     reasons = _owner_reasons(review.owner, "design_review.verdict", _APPROVING_WORDS)
-    if review.root("gc.build.plan_review_status").lower() != "approved":
-        reasons.append(f"gc.build.plan_review_status is {review.root('gc.build.plan_review_status') or '<missing>'!r}, expected 'approved'")
-    plan_file, raw = _resolve_approved_plan_path(review.artifact_root / "plan.md", review.root_meta)
+    plan_file = _resolve_approved_plan_path(review.artifact_root)
     if plan_file is None:
-        raise ValueError(f"plan file recorded in gc.build.plan_path not found: {raw or '<unset>'}")
+        raise ValueError(f"plan file not found: {review.artifact_root / 'implementation-plan.md'}")
     record, ledger_reasons = _ledger_record(*_review_round(review.artifact_root, "design", review.attempt))
-    record.update(base_sha=review.root("gc.build.base_sha"), plan_digest=sha256_file(plan_file))
+    record.update(base_sha=review.root("gc.context.base_sha"), plan_digest=sha256_file(plan_file))
     return record, reasons + ledger_reasons
 
 
 def _reduce_implementation(review: _Review) -> tuple[dict[str, Any], list[str]]:
     reasons = _owner_reasons(review.owner, "code_review.verdict", _APPROVING_WORDS)
-    integration = review.root("gc.build.integration_sha")
-    reviewed = review.root("gc.build.code_review_sha")
-    if not integration or reviewed != integration:
-        reasons.append(f"reviewed SHA {reviewed or '<missing>'} does not match integration_sha {integration or '<missing>'}")
-    if review.root("gc.build.integration_verified") != "true":
-        reasons.append("gc.build.integration_verified is not 'true'")
-    head, dirty = _checkout_state(
-        review.root("gc.build.integration_worktree", "gc.build.integration_work_dir", "gc.work_dir"), "integration"
-    )
-    if head != integration:
-        reasons.append(f"live HEAD {head} does not match integration_sha {integration or '<missing>'}")
+    head_sha = review.root("gc.context.head_sha")
+    head, dirty = _checkout_state(review.root("gc.context.worktree", "gc.work_dir"), "integration")
+    if not head_sha or head != head_sha:
+        reasons.append(f"live HEAD {head} does not match gc.context.head_sha {head_sha or '<missing>'}")
     if dirty:
         reasons.append("integration worktree is dirty")
     record, ledger_reasons = _ledger_record(*_review_round(review.artifact_root, "implementation", review.attempt))
-    if record["candidate_sha"] != reviewed:
-        ledger_reasons.append(f"ledger reviewed {record['candidate_sha']}, not gc.build.code_review_sha")
-    verify_reasons = _verify_reasons(review.artifact_root, "integration", integration)
-    record.update(base_sha=review.root("gc.build.base_sha"))
+    if record["candidate_sha"] != head_sha:
+        ledger_reasons.append(f"ledger reviewed {record['candidate_sha']}, not gc.context.head_sha")
+    verify_reasons = _verify_reasons(review.artifact_root, "integration", head_sha)
+    record.update(base_sha=review.root("gc.context.base_sha"))
     if not verify_reasons:
-        record["verified_sha"] = integration
+        record["verified_sha"] = head_sha
     return record, reasons + ledger_reasons + verify_reasons
 
 
 def _reduce_report(review: _Review) -> tuple[dict[str, Any], str]:
     """Report mode records the report's own verdict; only an inconsistent report is rejected."""
     errors = _owner_reasons(review.owner, "", ())
-    integration = review.root("gc.build.integration_sha")
-    if not integration or review.root("gc.build.code_review_sha") != integration:
-        errors.append("report mode SHA mismatch: gc.build.code_review_sha != gc.build.integration_sha")
+    head_sha = review.root("gc.context.head_sha")
+    if not head_sha:
+        errors.append("report mode requires gc.context.head_sha")
     if errors:
         raise ValueError("; ".join(errors))
     manifest, ledger = _review_round(review.artifact_root, "report", review.attempt)
     record, ledger_reasons = _ledger_record(manifest, ledger)
-    raw = review.root("gc.build.code_review_report_path", "gc.build.review_report_path") or _bead_meta(
-        review.owner, "code_review.review_report_path"
-    )
-    path = Path(raw) if raw else Path()
-    if raw and not path.is_absolute():
-        path = Path(review.root("gc.work_dir") or ".") / path
-    if not raw or not path.is_file():
-        raise ValueError(f"report mode requires an existing review report file (got: {raw or '<unset>'})")
+    path = review.artifact_root / "evidence" / "review" / "report" / f"attempt-{review.attempt}" / "review-report.md"
+    if not path.is_file():
+        path = review.artifact_root / "review-report.md"
+    if not path.is_file():
+        raise ValueError(f"report mode requires an existing review report file (got: {path})")
     try:
         text = path.read_text(encoding="utf-8")
         report = json.loads(text) if path.suffix == ".json" else parse_frontmatter_strict(text)[0]
@@ -5047,11 +4964,11 @@ def _reduce_report(review: _Review) -> tuple[dict[str, Any], str]:
     if not isinstance(report, dict) or report.get("status") not in APPROVAL_VERDICTS:
         raise ValueError(f"invalid review report status in {path}: {report.get('status') if isinstance(report, dict) else '<not a mapping>'!r}")
     verdict = str(report["status"])
-    if report.get("reviewed_sha") != integration:
-        raise ValueError(f"review report reviewed_sha {report.get('reviewed_sha')!r} != {integration}")
+    if report.get("reviewed_sha") != head_sha:
+        raise ValueError(f"review report reviewed_sha {report.get('reviewed_sha')!r} != {head_sha}")
     if verdict == "approved" and ledger_reasons:
         raise ValueError(f"review report says approved but {'; '.join(ledger_reasons)}")
-    record.update(base_sha=review.root("gc.build.base_sha"))
+    record.update(base_sha=review.root("gc.context.base_sha"))
     return record, verdict
 
 
@@ -5233,9 +5150,9 @@ _HEX_REV_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 class PublishError(Exception):
-    def __init__(self, message: str, code: int = EXIT_FAIL, *, remote: bool = False):
+    def __init__(self, message: str, code: int = EXIT_FAIL):
         super().__init__(message)
-        self.code, self.remote = code, remote
+        self.code = code
 
 
 @dataclass
@@ -5252,15 +5169,13 @@ class _Publication:
         return value
 
     def launcher(self) -> Path:
-        keys = ("gc.work_dir", "work_dir")
-        root = Path(self.need(*(("gc.build.launcher_root", *keys) if self.kind == "build" else keys)))
+        root = Path(self.need("gc.work_dir", "work_dir"))
         if not is_git_repo(root):
             raise PublishError(f"launcher root is not a git checkout: {root}")
         return root
 
     def artifact_root(self, launcher: Path) -> Path:
-        key = "gc.build.artifact_root" if self.kind == "build" else "gc.context.artifact_root"
-        root = launcher / self.need(key)  # an absolute value replaces launcher
+        root = launcher / self.need("gc.context.artifact_root")  # an absolute value replaces launcher
         if root.exists() and not root.is_dir():
             raise PublishError(f"artifact directory is not a directory: {root}")
         return root
@@ -5323,10 +5238,10 @@ def _ff_local(launcher: Path, target: str, sha: str) -> None:
 
 def _remote_oid(repo: Path, ref: str) -> str:
     if git_run(repo, "remote", "get-url", "origin").returncode != 0:
-        raise PublishError("push failed: origin remote is unavailable", remote=True)
+        raise PublishError("push failed: origin remote is unavailable")
     proc = git_run(repo, "ls-remote", "origin", ref)
     if proc.returncode != 0:
-        raise PublishError(f"git ls-remote origin failed: {proc.stderr.strip()}", EXIT_TEMPFAIL, remote=True)
+        raise PublishError(f"git ls-remote origin failed: {proc.stderr.strip()}", EXIT_TEMPFAIL)
     return next((oid for oid, _, name in (row.partition("\t") for row in proc.stdout.splitlines()) if name == ref), "")
 
 
@@ -5337,7 +5252,7 @@ def _push(repo: Path, sha: str, branch: str, *, expected_old: str | None = None)
     if current == sha:
         return
     if expected_old is not None and current != expected_old:
-        raise PublishError(f"origin/{branch} diverged (at {current or '<missing>'}, expected {expected_old})", remote=True)
+        raise PublishError(f"origin/{branch} diverged (at {current or '<missing>'}, expected {expected_old})")
     proc = git_run(repo, "push", "origin", f"{sha}:{ref}")
     current = _remote_oid(repo, ref)
     if current == sha:
@@ -5345,7 +5260,7 @@ def _push(repo: Path, sha: str, branch: str, *, expected_old: str | None = None)
     hard = proc.returncode == 0 or "rejected" in proc.stderr
     raise PublishError(
         f"push to origin {ref} failed (remote at {current or '<missing>'}): {proc.stderr.strip()}",
-        EXIT_FAIL if hard else EXIT_TEMPFAIL, remote=True,
+        EXIT_FAIL if hard else EXIT_TEMPFAIL,
     )
 
 
@@ -5393,6 +5308,7 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
             f"gc.context.head_sha={base_sha}",
             "gc.publish.error=",
         ]
+    review_mode = ""
     if pub.kind == "build":
         review_mode = _meta_str(pub.meta, "gc.var.review_mode") or "agent"
         if review_mode not in ("agent", "report"):
@@ -5400,22 +5316,16 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
         if review_mode == "report" and pub.mode != "branch":
             raise PublishError(f"review_mode=report is read-only; publish_mode={pub.mode} is forbidden (use branch)")
         approval_kind = "report" if review_mode == "report" else "implementation"
-        sha_key, recorded = "integration_sha", pub.need("gc.build.integration_sha")
-        if _meta_str(pub.meta, "gc.build.integration_verified") != "true":
-            raise PublishError("gc.build.integration_verified is not 'true'")
-        branch, worktree, target_key = pub.need("gc.build.integration_branch"), pub.need("gc.build.integration_worktree"), "gc.build.default_branch"
-    else:
-        sha_key, recorded = "head_sha", pub.need("gc.context.head_sha")
-        branch, worktree = pub.need("gc.context.branch"), pub.need("gc.context.worktree")
-        target_key = "gc.context.base_branch"
-    target = pub.need(target_key) if pub.mode == "ff_local" or pub.kind == "build" else _meta_str(pub.meta, target_key)
+    recorded = pub.need("gc.context.head_sha")
+    branch, worktree = pub.need("gc.context.branch"), pub.need("gc.context.worktree")
+    target = pub.need("gc.context.base_branch") if pub.mode == "ff_local" else _meta_str(pub.meta, "gc.context.base_branch")
 
     repo = Path(worktree)
     if not is_git_repo(repo):
         raise PublishError(f"worktree does not exist or is not a git checkout: {repo}")
-    sha = _commit(repo, recorded, sha_key)
+    sha = _commit(repo, recorded, "head_sha")
     if _ref_oid(repo, "HEAD") != sha:
-        raise PublishError(f"worktree HEAD does not match {sha_key} {sha}")
+        raise PublishError(f"worktree HEAD does not match head_sha {sha}")
     approval = _approval(pub, launcher, approval_kind)
     approved_key = "candidate_sha" if approval_kind == "report" else "approved_sha"
     if _commit(repo, str(approval.get(approved_key) or ""), approved_key) != sha:
@@ -5423,7 +5333,7 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
     _require_clean(repo, "worktree")
     if _ref_oid(repo, f"refs/heads/{branch}") != sha:
         raise PublishError(f"branch 'refs/heads/{branch}' does not exist at {sha}")
-    base = _commit(repo, pub.need("gc.build.base_sha" if pub.kind == "build" else "gc.context.base_sha"), "base_sha")
+    base = _commit(repo, pub.need("gc.context.base_sha"), "base_sha")
     _require_diff_guard(repo, base, sha)
     _require_publish_hygiene(repo, launcher, base, sha, pub.artifact_root(launcher))
     if pub.kind == "docs-sweep":
@@ -5443,44 +5353,29 @@ def _publish_reviewed(pub: _Publication) -> list[str]:
     elif pub.mode == "push":
         _push(repo, sha, branch)
 
-    status = "noop" if pub.mode == "branch" else "published"
-    action = "branch_kept" if pub.mode == "branch" else pub.mode
-    if pub.kind in ("bugfix", "docs-sweep", "simplify-sweep"):
-        return [f"gc.publish.outcome={'retained' if pub.mode == 'branch' else 'landed'}", f"gc.context.head_sha={sha}", "gc.publish.error="]
-    reason = {
-        "branch": f"Preserved integration branch {branch} at {sha}",
-        "ff_local": f"Fast-forwarded {target} to {sha}",
-        "push": f"Pushed {sha} to origin/refs/heads/{branch}",
-    }[pub.mode]
-    now = utc_now()
-    remote_status = "pushed" if pub.mode == "push" else ""
-    fields = {
-        "schema": "gc.build.publish-result.v1", "status": status, "action": action, "publish_mode": pub.mode,
-        "review_mode": review_mode, "integration_branch": branch, "default_branch": target,
-        "published_sha": sha, "remote_status": remote_status, "recorded_at": now,
-    }
-    frontmatter = "".join(f"{k}: {v}\n" for k, v in fields.items() if v)
-    atomic_write_text(artifact, f"---\n{frontmatter}---\n\n# Publish Result\n\n{reason}\n")
-    return [
-        f"gc.build.publish_status={status}", f"gc.build.publish_action={action}", f"gc.build.published_sha={sha}",
-        f"gc.build.publish_reason={reason}", f"gc.build.publish_recorded_at={now}",
-        f"gc.build.publish_remote_status={remote_status}", f"gc.build.publish_artifact_path={artifact}",
-        "gc.build.publish_error=",
-    ]
+    outcome = "retained" if pub.mode == "branch" else "landed"
+    if pub.kind == "build":
+        status = "noop" if pub.mode == "branch" else "published"
+        action = "branch_kept" if pub.mode == "branch" else pub.mode
+        reason = {
+            "branch": f"Preserved integration branch {branch} at {sha}",
+            "ff_local": f"Fast-forwarded {target} to {sha}",
+            "push": f"Pushed {sha} to origin/refs/heads/{branch}",
+        }[pub.mode]
+        now = utc_now()
+        remote_status = "pushed" if pub.mode == "push" else ""
+        fields = {
+            "schema": "gc.build.publish-result.v1", "status": status, "action": action, "publish_mode": pub.mode,
+            "review_mode": review_mode, "integration_branch": branch, "default_branch": target,
+            "published_sha": sha, "remote_status": remote_status, "recorded_at": now,
+        }
+        frontmatter = "".join(f"{k}: {v}\n" for k, v in fields.items() if v)
+        atomic_write_text(artifact, f"---\n{frontmatter}---\n\n# Publish Result\n\n{reason}\n")
+    return [f"gc.publish.outcome={outcome}", f"gc.context.head_sha={sha}", "gc.publish.error="]
 
 
 def _set_root_meta(root_id: str, updates: Sequence[str]) -> None:
     _gc_bd_run("update", root_id, *(arg for pair in updates for arg in ("--set-metadata", pair)))
-
-
-def _publish_failure_meta(kind: str, message: str, remote: bool) -> list[str]:
-    if kind in ("bugfix", "docs-sweep", "simplify-sweep"):
-        return ["gc.publish.outcome=failed", f"gc.publish.error={message}"]
-    return [
-        "gc.build.publish_status=failed", "gc.build.publish_action=failed", f"gc.build.publish_error={message}",
-        f"gc.build.publish_reason={message}", f"gc.build.publish_recorded_at={utc_now()}",
-        *(["gc.build.publish_remote_status=failed"] if remote else []),
-    ]
 
 
 def _current_root_id() -> str:
@@ -5504,12 +5399,12 @@ def cmd_publish(args: argparse.Namespace) -> int:
         _set_root_meta(root_id, updates)
     except (PublishError, ValueError, OpsError, OSError) as exc:
         if isinstance(exc, PublishError):
-            code, remote = exc.code, exc.remote
+            code = exc.code
         else:
-            code, remote = EXIT_FAIL if isinstance(exc, ValueError) else EXIT_TEMPFAIL, False
+            code = EXIT_FAIL if isinstance(exc, ValueError) else EXIT_TEMPFAIL
         message = " ".join(str(exc).split())[:500]
         with contextlib.suppress(OpsError):
-            _set_root_meta(root_id, _publish_failure_meta(args.kind, message, remote))
+            _set_root_meta(root_id, ["gc.publish.outcome=failed", f"gc.publish.error={message}"])
         emit_stderr_digest(f"publish-{args.kind}", [message])
         return code
     print(f"publish-{args.kind}: ok (mode={pub.mode})")

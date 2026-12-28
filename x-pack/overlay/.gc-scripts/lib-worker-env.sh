@@ -65,7 +65,7 @@ gc_bd() {
 # Bead metadata key and value marking "this claim reported a blocker". The value
 # names the session incarnation, so a restarted session never inherits it.
 # shellcheck disable=SC2034
-BLOCKED_CLAIM_KEY="gc.build.blocked_claim"
+BLOCKED_CLAIM_KEY="gc.blocked_claim"
 
 claim_token() {
   printf '%s:%s:%s' "${GC_SESSION_ID:-${GC_SESSION_NAME:-default}}" \

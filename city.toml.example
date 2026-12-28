@@ -204,13 +204,6 @@ sleep_after_idle = "off"
 #
 # [[patches.agent]]
 # rig = "*"
-# name = "x.ce-cr-selector"
-# provider = "claude-acp"
-# session = "acp"
-# sleep_after_idle = "5m"
-#
-# [[patches.agent]]
-# rig = "*"
 # name = "x.ce-cr-synth"
 # provider = "claude-acp"
 # session = "acp"

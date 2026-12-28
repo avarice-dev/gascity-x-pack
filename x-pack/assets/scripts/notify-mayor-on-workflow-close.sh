@@ -179,8 +179,11 @@ if [ -n "$CANDIDATE_IDS" ]; then
         FORMULA="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.formula_name" // .title // ""')"
         STEP_ID="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.step_id" // ""')"
         ROOT_ID="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.root_bead_id" // ""')"
-        ARTIFACT_ROOT="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.var.artifact_root" // .metadata."gc.artifact_root" // ""')"
-        FINAL_REPORT="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.build.final_report_path" // ""')"
+        ARTIFACT_ROOT="$(printf '%s' "$BEAD_JSON" | jq -r '.metadata."gc.context.artifact_root" // .metadata."gc.var.artifact_root" // ""')"
+        FINAL_REPORT=""
+        if [ -n "$ARTIFACT_ROOT" ] && [ -f "${ARTIFACT_ROOT%/}/factory-run.md" ]; then
+            FINAL_REPORT="${ARTIFACT_ROOT%/}/factory-run.md"
+        fi
         REASON="$(printf '%s' "$BEAD_JSON" | jq -r '.close_reason // .metadata.close_reason // ""')"
 
         if [ "$KIND" = "workflow" ]; then

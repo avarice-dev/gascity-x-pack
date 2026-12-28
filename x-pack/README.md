@@ -98,11 +98,11 @@ Cooldown intervals are minimum eligibility windows between runs, not wall-clock 
 
 ### Agents (`agents/`)
 
-28 provider-, model-, and session-agnostic roles:
+27 provider-, model-, and session-agnostic roles:
 
 - **Reviewers (17):** `ce-adv-rev`, `ce-agent-rev`, `ce-api-rev`, `ce-coher-rev`, `ce-corr-rev`, `ce-deploy-ver`, `ce-fe-race-rev`, `ce-feas-rev`, `ce-learnings`, `ce-maint-rev`, `ce-mig-rev`, `ce-perf-rev`, `ce-rel-rev`, `ce-scope-rev`, `ce-sec-rev`, `ce-std-rev`, `ce-test-rev`.
 - **Skill workers (6):** `ce-brainstorm`, `ce-compound`, `ce-cr-synth`, `ce-plan`, `ce-pr-synth` (plan-review synthesizer), `ce-work`.
-- **Core / Ops (5):** `ce-cr-selector`, `mayor`, `researcher`, `rig-owner`, `run-operator`.
+- **Core / Ops (4):** `mayor`, `researcher`, `rig-owner`, `run-operator`.
 
 ### Skills (`skills/`)
 

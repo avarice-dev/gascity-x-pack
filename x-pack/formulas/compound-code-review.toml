@@ -27,10 +27,6 @@ default = "plans/build"
 description = "Implementation role used for the review-fix lane (base name; binding prefix applied automatically)."
 default = "ce-work"
 
-[vars.artifact_path_keys]
-description = "Comma-separated artifact metadata keys accepted by the terminal review report validator."
-default = "gc.build.code_review_report_path,gc.build.review_report_path"
-
 [vars.review_mode]
 description = "Review authority: agent (bounded fix/re-review loop) or report (read-only)."
 default = "agent"
@@ -203,7 +199,7 @@ description_file = "../assets/workflows/compound-code-review/{target}.apply-revi
 id = "{target}"
 title = "Finalize approved Compound Engineering code review"
 needs = ["{target}.compound-code-review-loop"]
-metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.build.artifact_schema" = "gc.build.review.v2", "gc.build.artifact_path_keys" = "{artifact_path_keys}" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.artifact.schema" = "gc.build.review.v2" }
 description_file = "../assets/workflows/compound-code-review/{target}.md"
 
 [template.check]

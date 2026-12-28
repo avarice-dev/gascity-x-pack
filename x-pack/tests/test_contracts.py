@@ -478,9 +478,8 @@ class TestPackContracts(unittest.TestCase):
 
         key_re = re.compile(r"\bgc\.([a-z][a-z0-9_]+)\.([a-z0-9_]+)")
         brace_re = re.compile(r"\bgc\.([a-z][a-z0-9_]+)\.\{([^}]+)\}([a-z0-9_]*)")
-        root_redirect_re = re.compile(
-            r"\b(" + "|".join(re.escape(k) for k in sorted(redirects) if k.count(".") == 1) + r")\b"
-        )
+        root_redirect_keys = [re.escape(k) for k in sorted(redirects) if k.count(".") == 1]
+        root_redirect_re = re.compile(r"\b(" + "|".join(root_redirect_keys) + r")\b") if root_redirect_keys else None
         strict = os.environ.get("GC_STRICT_METADATA_CONTRACT", "").strip() in ("1", "true", "yes")
 
         errors: list[str] = []
@@ -501,7 +500,7 @@ class TestPackContracts(unittest.TestCase):
                             item = raw_item.strip()
                             if re.match(r"^[a-z0-9_]+$", item):
                                 found.append(f"gc.{ns}.{item}{suffix}")
-                if strict:
+                if strict and root_redirect_re is not None:
                     for m in root_redirect_re.finditer(line):
                         found.append(m.group(1))
                 for key in sorted(set(found)):

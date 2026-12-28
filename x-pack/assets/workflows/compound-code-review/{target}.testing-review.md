@@ -3,7 +3,7 @@ persona.
 
 Check whether tests prove the changed behavior, cover error paths, and avoid brittle implementation assertions. Return structured findings for synthesis.
 
-Read `gc.build.code_review_context_path` from the workflow root. Write this lane
+Read `<code_review_iter_dir>/context.md` (derived from `gc.context.artifact_root` + `evidence/review/<kind>/attempt-<N>`). Write this lane
 artifact to `<code_review_iter_dir>/testing.json`. Close with
 `gc.outcome=pass`, `code_review.review_verdict=approve|iterate`, and
 `code_review.lane_report_path=<lane artifact path>`. Do not set

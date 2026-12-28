@@ -168,38 +168,25 @@ for sname, spath in scopes:
                 )
             ]
 
-        # Open human mail / gates and parked interactive review approvals (issues + wisps)
+        # Open human mail / gates (issues + wisps)
         seen_gate_ids = set()
         mail_rows = query_both(
-            "status != 'closed' AND ("
-            "assignee = 'human' OR issue_type = 'gate' OR ("
-            "status = 'blocked' AND "
-            "JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.\"gc.build.approval_requested_sha\"')) IS NOT NULL AND "
-            "JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.\"gc.build.approval_requested_sha\"')) != ''"
-            "))"
+            "status != 'closed' AND (assignee = 'human' OR issue_type = 'gate')"
         )
         for mr in mail_rows:
             mid = mr.get("id")
             if mid in seen_gate_ids:
                 continue
             seen_gate_ids.add(mid)
-            mmeta = parse_meta(mr.get("metadata"))
-            req_sha = mmeta.get("gc.build.approval_requested_sha") or ""
-            entry = {
+            human_gates.append({
                 "scope": sname,
                 "id": mid,
                 "title": mr.get("title"),
-                "type": "interactive-approval" if req_sha else mr.get("issue_type"),
-                "assignee": mr.get("assignee") or ("human" if req_sha else ""),
+                "type": mr.get("issue_type"),
+                "assignee": mr.get("assignee") or "",
                 "status": mr.get("status"),
-            }
-            if req_sha:
-                entry["report_sha"] = req_sha
-            human_gates.append(entry)
-            if req_sha:
-                alerts.append(f"{sname}: parked interactive approval {mid} ({mr.get('title')}, sha={req_sha[:12]})")
-            else:
-                alerts.append(f"{sname}: open human gate/mail {mid} ({mr.get('title')})")
+            })
+            alerts.append(f"{sname}: open human gate/mail {mid} ({mr.get('title')})")
 
         if root_id:
             root_rows = query_both(f"id = {sql_text(root_id)} AND " + """JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.kind"')) = 'workflow'""")
@@ -236,7 +223,7 @@ for sname, spath in scopes:
 
             # Convoys / anchors linked via gc.input_convoy_id or dependencies
             convoy_ids = []
-            for ck in ("gc.input_convoy_id", "gc.var.convoy_id", "gc.build.implementation_convoy_id"):
+            for ck in ("gc.input_convoy_id", "gc.var.convoy_id", "gc.mint.convoy_id"):
                 cv = rmeta.get(ck)
                 if isinstance(cv, str) and cv and cv not in convoy_ids:
                     convoy_ids.append(cv)

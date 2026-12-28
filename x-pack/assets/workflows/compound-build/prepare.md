@@ -9,7 +9,7 @@ Prepare the workflow run: validate inputs, resolve canonical `REQUIREMENTS.md`, 
    ```
 2. Validate non-interactive inputs (`tier`: `tiny|standard|deep`; `drain_policy`: `separate|same-session`; `interaction_mode`: `autonomous|headless`; `review_mode`: `agent|report`; `publish_mode`: `branch|ff_local|push`; `write_compound_docs`: `false|true`). Reject `review_mode=report` with `publish_mode=push` or `ff_local` (`gc.outcome=fail`, `gc.failure_class=methodology_incompatible`). Never ask questions.
 3. Resolve absolute `ARTIFACT_ROOT` (from `gc.var.artifact_root` anchored to `$LAUNCHER_ROOT`). Verify `git -C "$LAUNCHER_ROOT" check-ignore -q "$ARTIFACT_ROOT"` (record warning if tracked/unignored; do not silently write workflow artifacts into tracked paths). Derive blank canonical paths under `$ARTIFACT_ROOT`: `requirements.md`, `implementation-plan.md`, `decomposition.md`, `implementation-summary.md`, `review-report.md`, `factory-run.md`.
-4. Capture verbatim source request (from `gc.source_bead_id` / `gc.var.context_path`) to `$ARTIFACT_ROOT/user-request.md` and compute `REQ_SHA256="$(sha256sum "$ARTIFACT_ROOT/user-request.md" | awk '{print $1}')"`.
+4. Capture verbatim source request (from `gc.source_bead_id` / `gc.var.context_path`) to `$ARTIFACT_ROOT/user-request.md`.
 5. Resolve & validate `REQUIREMENTS.md` contract via `gc_ops.py`:
    ```bash
    python3 "$S/gc_ops.py" resolve --repo "$LAUNCHER_ROOT" --format json
@@ -19,12 +19,10 @@ Prepare the workflow run: validate inputs, resolve canonical `REQUIREMENTS.md`, 
    - If missing, record `gc.requirements.status=bootstrap` (unless `enforce_mode: strict`).
 6. Generate bounded `repo-map.md` (`<= 40KB` for ACP safety):
    `python3 "$S/gc_ops.py" repo-map --repo "$LAUNCHER_ROOT" --output "$ARTIFACT_ROOT/repo-map.md" --max-bytes 40000`
-7. Freeze `BASE` via `"$S/resolve-base" "$BASE_REF"` (keep existing `gc.build.base_sha` on retry) and persist plain scalars via `"$S/workflow-meta" set`:
+7. Freeze `BASE` via `"$S/resolve-base" "$BASE_REF"` only on first attempt (if `gc.context.base_sha` is already recorded on the root, reuse both `gc.context.base_sha` and `gc.context.base_branch` unchanged). When freezing `gc.context.base_branch`, strip `refs/heads/` and require an actual local branch (`CAND="${BASE_NAME#refs/heads/}"`; `git -C "$LAUNCHER_ROOT" show-ref --verify --quiet "refs/heads/$CAND"`), setting `""` on detached HEAD, tag, raw SHA, or remote-only ref. Persist plain scalars via `"$S/workflow-meta" set`:
    - `work_dir=$LAUNCHER_ROOT`, `gc.work_dir=$LAUNCHER_ROOT` (dual-written identically)
-   - `gc.build.default_branch`, `gc.build.base_sha`, `gc.build.artifact_root`
-   - `gc.build.user_request_path=$ARTIFACT_ROOT/user-request.md`, `gc.build.user_request_sha256=$REQ_SHA256`
-   - `gc.build.repo_map_path=$ARTIFACT_ROOT/repo-map.md`
-   - `gc.build.{requirements,plan,decomposition,implementation_summary,review_report,final_report}_path`
+   - `gc.context.base_branch`, `gc.context.base_sha`, `gc.context.artifact_root=$ARTIFACT_ROOT`
    - `gc.requirements.{path,sha256,status,mode}`
    - `gc.var.<name>` for each launch input.
+   (All workflow artifact paths are derived by convention from `$ARTIFACT_ROOT`: `user-request.md`, `repo-map.md`, `requirements.md`, `implementation-plan.md`, `decomposition.md`, `implementation-summary.md`, `review-report.md`, `factory-run.md`.)
 8. Close via `"$S/finish-work" --outcome pass "Prepared build baseline, REQUIREMENTS status, user-request, and repo-map"`. Do not edit source files.

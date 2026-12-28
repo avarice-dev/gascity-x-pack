@@ -4,9 +4,10 @@ set -euo pipefail
 # Generic producer-stage build-artifact validation gate.
 #
 # The checked formula step names its artifact contract in step metadata:
-#   gc.build.artifact_schema    - expected schema id (e.g. gc.build.requirements.v1)
-#   gc.build.artifact_path_keys - comma-separated workflow-root metadata keys;
-#                                 the first non-empty value is the artifact path
+#   gc.artifact.schema - expected schema id (e.g. gc.build.requirements.v1)
+#
+# Artifact paths are derived by convention from gc.context.artifact_root
+# (fallback gc.var.artifact_root), schema, anchor_id, and attempt.
 #
 # The step bead (and the ralph control bead cloned from it) carries that
 # metadata, so this script reads $GC_BEAD_ID, resolves the workflow root via
@@ -62,10 +63,8 @@ GC_ERR="$(mktemp)"
 trap 'rm -f "$GC_ERR"' EXIT INT TERM HUP
 SHOW_JSON="$(fetch_bead_json "$BEAD_ID" "$GC_ERR")"
 
-SCHEMA="$(metadata_value "$SHOW_JSON" "gc.build.artifact_schema")"
-PATH_KEYS="$(metadata_value "$SHOW_JSON" "gc.build.artifact_path_keys")"
-[ -n "$SCHEMA" ] || fail_infra "step metadata gc.build.artifact_schema is missing on $BEAD_ID"
-[ -n "$PATH_KEYS" ] || fail_infra "step metadata gc.build.artifact_path_keys is missing on $BEAD_ID"
+SCHEMA="$(metadata_value "$SHOW_JSON" "gc.artifact.schema")"
+[ -n "$SCHEMA" ] || fail_infra "step metadata gc.artifact.schema is missing on $BEAD_ID"
 
 ROOT_ID="$(metadata_value "$SHOW_JSON" "gc.root_bead_id")"
 ROOT_JSON="$SHOW_JSON"
@@ -73,52 +72,69 @@ if [ -n "$ROOT_ID" ] && [ "$ROOT_ID" != "$BEAD_ID" ]; then
   ROOT_JSON="$(fetch_bead_json "$ROOT_ID" "$GC_ERR")"
 fi
 
-ARTIFACT_PATH=""
-RESOLVED_KEY=""
-IFS=',' read -r -a KEYS <<<"$PATH_KEYS"
-for key in "${KEYS[@]}"; do
-  key="$(printf '%s' "$key" | tr -d '[:space:]')"
-  [ -n "$key" ] || continue
-  value="$(metadata_value "$ROOT_JSON" "$key")"
-  if [ -n "$value" ]; then
-    ARTIFACT_PATH="$value"
-    RESOLVED_KEY="$key"
-    break
-  fi
-done
-[ -n "$ARTIFACT_PATH" ] || fail "no artifact path recorded on workflow root ${ROOT_ID:-$BEAD_ID}; tried metadata keys: $PATH_KEYS. The producing stage must record the resolved artifact path before closing."
+CTX_JSON="$(resolve_context_json "$SCRIPT_DIR/../gc_ops.py" --bead-id "$BEAD_ID")"
+ANCHOR_ID="$(printf '%s' "$CTX_JSON" | jq -r '.anchor_id // ""')"
 
-case "$ARTIFACT_PATH" in
+ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.context.artifact_root")"
+[ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(metadata_value "$ROOT_JSON" "gc.var.artifact_root")"
+[ -n "$ARTIFACT_ROOT" ] || ARTIFACT_ROOT="$(printf '%s' "$CTX_JSON" | jq -r '.artifact_root // ""')"
+[ -n "$ARTIFACT_ROOT" ] || fail "no artifact_root recorded on workflow root ${ROOT_ID:-$BEAD_ID} (checked gc.context.artifact_root, gc.var.artifact_root)"
+
+case "$ARTIFACT_ROOT" in
   /*) ;;
   *)
-    # Formula artifact paths are rig-relative. A producer runs in a disposable
+    # Formula artifact roots may be rig-relative. A producer runs in a disposable
     # per-bead worktree, so GC_WORK_DIR points at the wrong place whenever the
-    # runtime provides the durable rig root. Controller checks use
-    # GC_BEADS_SCOPE_ROOT on some runtimes, while agent sessions use
-    # GC_RIG_ROOT. Older controllers supply neither but execute the installed
-    # check from <rig>/.gc-scripts/checks, which is another durable root
-    # signal. Do not use that fallback for a source-tree script.
-    ARTIFACT_ROOT="${GC_RIG_ROOT:-${GC_BEADS_SCOPE_ROOT:-${GC_DIR:-}}}"
-    if [ -z "$ARTIFACT_ROOT" ]; then
+    # runtime provides the durable rig root.
+    BASE_ROOT="${GC_RIG_ROOT:-${GC_BEADS_SCOPE_ROOT:-${GC_DIR:-}}}"
+    if [ -z "$BASE_ROOT" ]; then
       INSTALLED_RIG_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
       if [ -d "$INSTALLED_RIG_ROOT/.gc" ]; then
-        ARTIFACT_ROOT="$INSTALLED_RIG_ROOT"
+        BASE_ROOT="$INSTALLED_RIG_ROOT"
       fi
     fi
-    if [ -n "$ARTIFACT_ROOT" ]; then
-      ARTIFACT_PATH="$ARTIFACT_ROOT/$ARTIFACT_PATH"
+    if [ -n "$BASE_ROOT" ]; then
+      ARTIFACT_ROOT="$BASE_ROOT/$ARTIFACT_ROOT"
     else
-      [ -n "${GC_WORK_DIR:-}" ] || fail "artifact path $ARTIFACT_PATH from $RESOLVED_KEY is relative and no rig-root environment is set"
-      ARTIFACT_PATH="$GC_WORK_DIR/$ARTIFACT_PATH"
+      [ -n "${GC_WORK_DIR:-}" ] || fail "artifact_root $ARTIFACT_ROOT is relative and no rig-root environment is set"
+      ARTIFACT_ROOT="$GC_WORK_DIR/$ARTIFACT_ROOT"
     fi
     ;;
 esac
-[ -f "$ARTIFACT_PATH" ] || fail "artifact $ARTIFACT_PATH from $RESOLVED_KEY does not exist"
+ARTIFACT_ROOT="${ARTIFACT_ROOT%/}"
+
+case "$SCHEMA" in
+  gc.build.requirements.v1)
+    ARTIFACT_PATH="$ARTIFACT_ROOT/requirements.md"
+    ;;
+  gc.build.plan.v1)
+    ARTIFACT_PATH="$ARTIFACT_ROOT/implementation-plan.md"
+    ;;
+  gc.build.decomposition.v1)
+    ARTIFACT_PATH="$ARTIFACT_ROOT/decomposition.md"
+    ;;
+  gc.build.implementation-summary.v1)
+    if [ -n "$ANCHOR_ID" ]; then
+      ARTIFACT_PATH="$ARTIFACT_ROOT/task-${ANCHOR_ID}-summary.md"
+    else
+      ARTIFACT_PATH="$ARTIFACT_ROOT/implementation-summary.md"
+    fi
+    ;;
+  gc.build.review.v2)
+    ARTIFACT_PATH="$ARTIFACT_ROOT/review-report.md"
+    ;;
+  gc.build.final-report.v1)
+    ARTIFACT_PATH="$ARTIFACT_ROOT/factory-run.md"
+    ;;
+  *)
+    fail_infra "unsupported gc.artifact.schema '$SCHEMA' on $BEAD_ID"
+    ;;
+esac
+[ -f "$ARTIFACT_PATH" ] || fail "artifact $ARTIFACT_PATH (schema=$SCHEMA) does not exist"
 
 VALIDATOR="$SCRIPT_DIR/../validate_build_artifact.py"
 [ -f "$VALIDATOR" ] || fail_infra "validate_build_artifact.py not found at $VALIDATOR"
 
-CTX_JSON="$(resolve_context_json "$SCRIPT_DIR/../gc_ops.py" --bead-id "$BEAD_ID")"
 CTX_STAGE="$(printf '%s' "$CTX_JSON" | jq -r '.stage // ""')"
 if [ -z "$STAGE" ] && [ "$SCHEMA" = "gc.build.plan.v1" ] && [ -n "$CTX_STAGE" ] && [ "$CTX_STAGE" != "plan" ]; then
   # plan-review re-validates the plan stage's artifact, so its own stage and attempt do not apply.

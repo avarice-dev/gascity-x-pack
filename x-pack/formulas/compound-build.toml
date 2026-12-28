@@ -116,7 +116,7 @@ id = "requirements"
 title = "Compound brainstorm requirements"
 needs = ["prepare"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-brainstorm", "gc.build.artifact_schema" = "gc.build.requirements.v1", "gc.build.artifact_path_keys" = "gc.build.requirements_path,gc.var.requirements_path" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-brainstorm", "gc.artifact.schema" = "gc.build.requirements.v1" }
 description_file = "../assets/workflows/compound-build/requirements.md"
 
 [steps.check]
@@ -132,7 +132,7 @@ id = "plan"
 title = "Compound plan"
 needs = ["requirements"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.build.artifact_schema" = "gc.build.plan.v1", "gc.build.artifact_path_keys" = "gc.build.plan_path,gc.var.plan_path" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "gc.build.plan.v1" }
 description_file = "../assets/workflows/compound-build/plan.md"
 
 [steps.check]
@@ -158,7 +158,7 @@ id = "decompose"
 title = "Decompose approved plan and mint convoy"
 needs = ["plan-review"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.build.artifact_schema" = "gc.build.decomposition.v1", "gc.build.artifact_path_keys" = "gc.build.decomposition_path,gc.var.decomposition_path", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "build", "gc.transition.pre_checks" = "build-artifact-valid.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "gc.build.decomposition.v1", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "build", "gc.transition.pre_checks" = "build-artifact-valid.sh" }
 description_file = "../assets/workflows/compound-build/decompose.md"
 
 [steps.check]
@@ -241,7 +241,7 @@ timeout = "10m"
 id = "summarize-implementation"
 title = "Write canonical implementation summary"
 needs = ["implement-tiny", "integrate-implementation"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.build.artifact_schema" = "gc.build.implementation-summary.v1", "gc.build.artifact_path_keys" = "gc.build.implementation_summary_path" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.artifact.schema" = "gc.build.implementation-summary.v1" }
 description_file = "../assets/workflows/compound-build/summarize-implementation.md"
 
 [steps.check]
@@ -256,16 +256,16 @@ timeout = "5m"
 id = "review"
 title = "Compound code review"
 needs = ["summarize-implementation"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.build.artifact_schema" = "gc.build.review.v2", "gc.build.artifact_path_keys" = "gc.build.review_report_path" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-cr-synth", "gc.artifact.schema" = "gc.build.review.v2" }
 expand = "compound-code-review"
-expand_vars = { binding_prefix = "{{binding_prefix}}", artifact_root = "{{artifact_root}}", implementation_target = "{{implementation_target}}", review_mode = "{{review_mode}}", artifact_path_keys = "gc.build.review_report_path" }
+expand_vars = { binding_prefix = "{{binding_prefix}}", artifact_root = "{{artifact_root}}", implementation_target = "{{implementation_target}}", review_mode = "{{review_mode}}" }
 description_file = "../assets/workflows/compound-build/review.md"
 
 [[steps]]
 id = "finalize"
 title = "Compound finalization"
 needs = ["review"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-compound", "gc.build.artifact_schema" = "gc.build.final-report.v1", "gc.build.artifact_path_keys" = "gc.build.final_report_path" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-compound", "gc.artifact.schema" = "gc.build.final-report.v1" }
 expand = "compound-resolution"
 expand_vars = { binding_prefix = "{{binding_prefix}}", review_mode = "{{review_mode}}" }
 description_file = "../assets/workflows/compound-build/finalize.md"

@@ -53,7 +53,7 @@ description_file = "../assets/workflows/compound-resolution/{target}.synthesize-
 id = "{target}"
 title = "Finalize Compound Engineering build result"
 needs = ["{target}.synthesize-resolution"]
-metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.build.artifact_schema" = "gc.build.final-report.v1", "gc.build.artifact_path_keys" = "gc.build.final_report_path" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.artifact.schema" = "gc.build.final-report.v1" }
 description_file = "../assets/workflows/compound-resolution/{target}.md"
 
 [template.check]
