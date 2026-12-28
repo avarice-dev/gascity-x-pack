@@ -54,12 +54,12 @@ name = "x.ce-corr-rev"
 append_fragments = ["code-intel-structural"]
 ```
 
-### 2. Scope Semantic MCP Server to Semantic Roles Only (Optional)
-Gas City `v1.5.1` does not support per-agent `mcp = [...]` filtering in `pack.toml`, so scope a semantic MCP server (such as Serena REPL) to only the 4 semantic roles using a dedicated provider alias in `city.toml`:
-
-- **Claude (`claude` / `claude-acp`):** Create a provider alias (e.g., `[providers.claude-semantic]`) passing `--mcp-config <path-to-serena-repl.json>`, and assign it on `x.mayor`, `x.rig-owner`, `x.ce-plan`, `x.ce-work`.
-- **Codex (`codex`):** Create a provider alias passing `-c mcp_servers.serena...`.
-- **Antigravity (`agy` / `agy acp`):** Create a provider alias passing `--gemini-dir <dir>` whose `config/mcp_config.json` defines the semantic MCP server (leaving the default `~/.gemini/config/mcp_config.json` free of heavy LSP servers for reviewer fan-outs).
+### 2. Wire the Semantic MCP Server (Optional)
+- **Single shared MCP (simplest for Claude + `claude-acp` on `gc v1.5.1` + `herdr`):** Because `gc v1.5.1` `mcp/*.toml` stage1 delivery does not write `.mcp.json` on `herdr` (and skips `session = "acp"`), place the MCP config at `<city>/overlay/.mcp.json` and add `/.mcp.json` to `~/.config/git/ignore`. `gc` overlays `.mcp.json` into the city and rigs on session start/reconcile, so both `claude` and `claude-acp` read it (with `"enableAllProjectMcpServers": true` in `.claude/settings.json`), while structural-tier agents ignore it and never spin up an LSP.
+- **Role-scoped MCP via provider aliases (optional, if you want to hide the MCP from non-semantic roles completely):**
+  - **Claude (`claude`):** Create a provider alias passing `args_append = ["--mcp-config", "<path-to-serena-repl.json>"]` (note: `claude-acp` uses `acp_command`/`acp_args`, not `args_append`, and reads `.mcp.json`).
+  - **Codex (`codex`):** Create a provider alias passing `-c mcp_servers.serena...`.
+  - **Antigravity (`agy` / `agy acp`):** Create a provider alias passing `--gemini-dir <dir>` whose `config/mcp_config.json` defines the semantic MCP server.
 
 Example Serena v2 REPL MCP server entry (single Python REPL tool, lazy LSP startup, no silent main-checkout anchoring):
 
