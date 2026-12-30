@@ -1,0 +1,66 @@
+# Project Agent Instructions (`<project-name>`)
+
+> **Starter template:** Copy this file to `AGENTS.md` at your target rig root and replace the `<...>` placeholders with repo-specific facts. Keep it **under ~120 lines** — if you add a rule, cut a stale one. If you do not want `AGENTS.md` committed upstream, list `/AGENTS.md` in `.git/info/exclude`.
+
+## Repository Layout
+
+| Path | Purpose |
+|---|---|
+| `<src-dir>/` | Core application or library code. |
+| `<test-dir>/` | Unit and integration tests. |
+| `docs/REQUIREMENTS.md` | Canonical Rank-1 system invariants and non-goals (`requirements.v1`). |
+
+## Commands & Verification
+
+Run the narrowest relevant check while iterating, and the full suite before finishing:
+
+```bash
+# Format check (non-mutating)
+<format-check-cmd>
+
+# Lint / static analysis
+<lint-cmd>
+
+# Tests
+<test-cmd>
+```
+
+- **Toolchain:** Use installed host tools by default (`uv run` for Python projects, native `go`/`cargo`/`npm`, etc.). Use rootless Docker only when isolation or an external service (DB, Redis, browser) is needed.
+- **Gate overrides:** Customize auto-discovered gates via `.gc-verify.toml` (or `.gc/verify.toml`) and hygiene exemptions via `.gc-hygiene.toml` (or `.gc/hygiene.toml`). Inspect active gates with `python3 .gc-scripts/gc_ops.py discover-gates --repo .`.
+
+## Conciseness, Comments & Zero Provenance
+
+Write for a reader maintaining the **current code**, not an auditor of how you got there:
+
+- **Comments:** Add a comment **only** for a non-obvious *why* (invariant, external constraint, subtle ordering). Keep inline comments to **1–2 lines**. Never narrate *what* the code does, never write history/changelog comments (*"previously..."*, *"replaces old..."*, *"added for..."*, *"migrated from..."*), and never keep commented-out code.
+- **Zero workflow provenance in tracked files:** Never put workflow IDs (`REQ-*`, `TASK-*`, `US-*`, `AC-*`), bead IDs, `plans/` paths, or AI meta-chatter in source code, tests, docs, or commit messages.
+- **Docs & instruction files:** State what the system does now. Use tables and short snippets instead of paragraphs. Delete obsolete drafts rather than hoarding them.
+- **Cleanup passes must shrink:** When asked to simplify or clean up code or docs, **delete** redundant prose and code — do not rewrite verbose paragraphs into equally long paragraphs.
+
+## Using `docs/REQUIREMENTS.md`
+
+`docs/REQUIREMENTS.md` is a **short contract of load-bearing invariants**, not a design log, changelog, or justification dump:
+
+- **What belongs:** System invariants (`SYS-*`), explicit non-goals (`NG-*`), and component path globs + `verify` commands (`<COMP>-*`).
+- **Hard size discipline:**
+  - `statement`: **1 sentence (<= 200 chars)** stating *what must hold*, testable or verifiable.
+  - `rationale`: **optional, <= 1 sentence**. Omit it whenever the statement is self-evident.
+  - **Never** put implementation details, multi-paragraph bullets, PR/decision history, or defensive caveats in `REQUIREMENTS.md`.
+- **Read-only in automated workflows:** Build, bugfix, and review lanes treat `docs/REQUIREMENTS.md` as read-only. Never edit it to clear a finding; on a Rank-1 conflict, write a proposal under `plans/requirements-proposals/<slug>.yaml` and fail closed.
+- **Validate:**
+  ```bash
+  python3 .gc-scripts/gc_ops.py validate --repo .
+  python3 .gc-scripts/gc_ops.py query --repo . --compact
+  ```
+
+## Code & Change Discipline
+
+- **Simplest complete design:** Prefer editing existing code over adding new abstractions, helpers, flags, or layers unless directly required.
+- **Preserve scope:** Do not perform unrelated refactors, reformatting, or doc edits outside the assigned task.
+- **Git ignore hygiene:** Keep Gas City / agent runtime paths (`/.gc/`, `/.gc-scripts/`, `/.beads/`, `/.claude/`, `/.agents/`, `/plans/`, `/worktrees/`, `/.serena/`, `/.mcp.json`) out of the repo's tracked `.gitignore` — put them in `~/.config/git/ignore` or `.git/info/exclude`.
+- **No PRs or destructive git:** Never open PRs, force-push, or run `git branch -m` / `git checkout -b` inside managed workflow worktrees.
+
+## Repo-Specific Gotchas
+
+- `<Gotcha 1: e.g., generated files and the exact command that regenerates them>`
+- `<Gotcha 2: e.g., environment variables, test fixtures, or ordering constraints>`
