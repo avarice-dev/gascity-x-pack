@@ -23,14 +23,14 @@ default = "ce-work"
 [[steps]]
 id = "prepare-worktree"
 title = "Prepare isolated worktree for doc edit bead"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/docs-sweep-edit/prepare-worktree.md"
 
 [[steps]]
 id = "edit-docs"
 title = "Edit assigned 1-2 docs, verify boundary and hygiene, and close anchor"
 needs = ["prepare-worktree"]
-metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.artifact.schema" = "docs-sweep.edit.v1", "gc.guard.mode" = "gate", "gc.guard.bundle" = "docs", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "docs-sweep-check.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "docs-sweep" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.artifact.schema" = "docs-sweep.edit.v1", "gc.guard.mode" = "gate", "gc.guard.bundle" = "docs", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "docs-sweep-check.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "docs-sweep", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/docs-sweep-edit/edit-docs.md"
 
 [steps.check]
@@ -40,3 +40,10 @@ max_attempts = 3
 mode = "exec"
 path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"
+
+[[steps]]
+id = "body"
+title = "Docs sweep edit body scope"
+needs = ["edit-docs"]
+description = "Scope latch so a failed prepare-worktree aborts edit-docs instead of cascading."
+metadata = { "gc.kind" = "scope", "gc.scope_name" = "docs-sweep-edit", "gc.scope_role" = "body" }

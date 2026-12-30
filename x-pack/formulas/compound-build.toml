@@ -79,7 +79,7 @@ enum = ["false", "true"]
 [[steps]]
 id = "prepare"
 title = "Prepare build context and baseline"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.guard.mode" = "diff-guard", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.var.tier", "gc.transition.skip_values" = "tiny", "gc.transition.skip_step_ref" = "plan-review,prepare-shared-worktree,implement,implement-same-session", "gc.transition.pre_checks" = "repo-guard-check.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.guard.mode" = "diff-guard", "gc.transition.action" = "skip-on-verdict", "gc.transition.verdict_key" = "gc.var.tier", "gc.transition.skip_values" = "tiny", "gc.transition.skip_step_ref" = "plan-review,prepare-shared-worktree,implement,implement-same-session", "gc.transition.pre_checks" = "repo-guard-check.sh", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/prepare.md"
 
 [steps.check]
@@ -95,7 +95,7 @@ id = "requirements"
 title = "Compound brainstorm requirements"
 needs = ["prepare"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-brainstorm", "gc.artifact.schema" = "gc.build.requirements.v1" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-brainstorm", "gc.artifact.schema" = "gc.build.requirements.v1", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/requirements.md"
 
 [steps.check]
@@ -111,7 +111,7 @@ id = "plan"
 title = "Compound plan"
 needs = ["requirements"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "gc.build.plan.v1" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "gc.build.plan.v1", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/plan.md"
 
 [steps.check]
@@ -137,7 +137,7 @@ id = "decompose"
 title = "Decompose approved plan and mint convoy"
 needs = ["plan-review"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "gc.build.decomposition.v1", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "build", "gc.transition.pre_checks" = "build-artifact-valid.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "gc.build.decomposition.v1", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "build", "gc.transition.pre_checks" = "build-artifact-valid.sh", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/decompose.md"
 
 [steps.check]
@@ -153,7 +153,7 @@ id = "implement-tiny"
 title = "Implement tiny change directly in isolated worktree"
 needs = ["prepare"]
 condition = "{{tier}} == tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/implement-tiny.md"
 
 [steps.check]
@@ -169,7 +169,7 @@ id = "prepare-shared-worktree"
 title = "Prepare shared worktree for same-session drain"
 needs = ["prepare", "decompose"]
 condition = "{{drain_policy}} == same-session"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/prepare-shared-worktree.md"
 
 [[steps]]
@@ -177,6 +177,7 @@ id = "implement"
 title = "Drain work items in separate worktrees"
 needs = ["prepare", "decompose"]
 condition = "{{drain_policy}} == separate"
+metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/implement.md"
 
 [steps.drain]
@@ -189,6 +190,7 @@ id = "implement-same-session"
 title = "Drain work items in one shared session"
 needs = ["prepare-shared-worktree"]
 condition = "{{drain_policy}} == same-session"
+metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/implement-same-session.md"
 
 [steps.drain]
@@ -205,7 +207,7 @@ id = "integrate-implementation"
 title = "Integrate implementation commits and run combined verification"
 needs = ["implement", "implement-same-session"]
 condition = "{{tier}} != tiny"
-metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.transition.action" = "integrate", "gc.transition.pre_checks" = "worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.verify.mode" = "integration", "gc.guard.mode" = "gate", "gc.guard.bundle" = "integration", "gc.step.required_checks" = "clean_git", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/integrate-implementation.md"
 
 [steps.check]
@@ -220,7 +222,7 @@ timeout = "10m"
 id = "summarize-implementation"
 title = "Write canonical implementation summary"
 needs = ["implement-tiny", "integrate-implementation"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.artifact.schema" = "gc.build.implementation-summary.v1" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.artifact.schema" = "gc.build.implementation-summary.v1", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-build/summarize-implementation.md"
 
 [steps.check]

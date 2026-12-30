@@ -69,14 +69,14 @@ enum = ["auto", "always", "never"]
 [[steps]]
 id = "prepare"
 title = "Prepare research baseline and validate inputs"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/prepare.md"
 
 [[steps]]
 id = "scope"
 title = "Scope research questions and spike plan"
 needs = ["prepare"]
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.scope.v1", "gc.artifact.file" = "scope.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.scope.v1", "gc.artifact.file" = "scope.md", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/scope.md"
 
 [steps.check]
@@ -92,7 +92,7 @@ id = "light-investigate"
 title = "Single-pass hybrid repo and web investigation"
 needs = ["scope"]
 condition = "{{depth}} == light"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-light.md", "gc.artifact.lane" = "light-hybrid" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-light.md", "gc.artifact.lane" = "light-hybrid", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/light-investigate.md"
 
 [steps.check]
@@ -108,7 +108,7 @@ id = "light-synthesize"
 title = "Synthesize research report or decision brief (light)"
 needs = ["light-investigate"]
 condition = "{{depth}} == light"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.dossier.v1", "gc.artifact.file" = "dossier.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.dossier.v1", "gc.artifact.file" = "dossier.md", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/light-synthesize.md"
 
 [steps.check]
@@ -124,7 +124,7 @@ id = "light-verify"
 title = "Fact-check and citation verification (light)"
 needs = ["light-synthesize"]
 condition = "{{depth}} == light"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.artifact.schema" = "research.review.v1", "gc.artifact.file" = "review-light.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-maint-rev", "gc.artifact.schema" = "research.review.v1", "gc.artifact.file" = "review-light.md", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/light-verify.md"
 
 [steps.check]
@@ -140,7 +140,7 @@ id = "deep-repo-analysis"
 title = "Deep lane: repository architecture and constraints"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-feas-rev", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-repo.md", "gc.artifact.lane" = "repo-analysis" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-feas-rev", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-repo.md", "gc.artifact.lane" = "repo-analysis", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/deep-repo-analysis.md"
 
 [steps.check]
@@ -156,7 +156,7 @@ id = "deep-web-prior-art"
 title = "Deep lane: external documentation, prior art, and benchmarks"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-web.md", "gc.artifact.lane" = "web-prior-art" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-web.md", "gc.artifact.lane" = "web-prior-art", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/deep-web-prior-art.md"
 
 [steps.check]
@@ -172,7 +172,7 @@ id = "deep-risks-tradeoffs"
 title = "Deep lane: limitations, caveats, and practical realities"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-adv-rev", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-risks.md", "gc.artifact.lane" = "risks-tradeoffs" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-adv-rev", "gc.artifact.schema" = "research.evidence.v1", "gc.artifact.file" = "evidence-risks.md", "gc.artifact.lane" = "risks-tradeoffs", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/deep-risks-tradeoffs.md"
 
 [steps.check]
@@ -188,7 +188,7 @@ id = "deep-spike"
 title = "Deep lane: optional empirical spike or benchmark"
 needs = ["scope"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.artifact.schema" = "research.spike.v1", "gc.artifact.file" = "spike.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.artifact.schema" = "research.spike.v1", "gc.artifact.file" = "spike.md", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/deep-spike.md"
 
 [steps.check]
@@ -204,7 +204,7 @@ id = "deep-synthesize"
 title = "Synthesize research report or decision dossier (deep)"
 needs = ["deep-repo-analysis", "deep-web-prior-art", "deep-risks-tradeoffs", "deep-spike"]
 condition = "{{depth}} == deep"
-metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.dossier.v1", "gc.artifact.file" = "dossier.md" }
+metadata = { "gc.run_target" = "{{binding_prefix}}researcher", "gc.artifact.schema" = "research.dossier.v1", "gc.artifact.file" = "dossier.md", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research/deep-synthesize.md"
 
 [steps.check]

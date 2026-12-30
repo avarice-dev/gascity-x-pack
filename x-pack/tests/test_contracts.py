@@ -100,6 +100,8 @@ def _validate_step_scope(
     formula_names: set[str],
     agent_names: set[str],
     meta_refs: dict[str, set[str]],
+    is_expansion: bool = False,
+    is_top_level: bool = False,
 ) -> None:
     seen: set[str] = set()
     needs_map: dict[str, list[str]] = {}
@@ -166,10 +168,26 @@ def _validate_step_scope(
 
         scope_ref = meta.get("gc.scope_ref")
         if isinstance(scope_ref, str) and scope_ref.strip():
-            if scope_ref not in body_ids:
+            if scope_ref not in body_ids and not (is_expansion and scope_ref == "body"):
                 errors.append(f"{label}:{sid}: gc.scope_ref {scope_ref!r} has no matching body step")
             if meta.get("gc.scope_role") == "teardown" and scope_ref not in needs:
                 errors.append(f"{label}:{sid}: teardown step must list {scope_ref!r} in needs")
+
+        if is_top_level:
+            has_body = "body" in body_ids or is_expansion
+            role = meta.get("gc.scope_role")
+            if not is_expansion and len(steps) > 1 and "body" not in body_ids:
+                errors.append(f"{label}: multi-step workflow formula must define a 'body' scope latch")
+            if has_body and "expand" not in step and role not in ("body", "teardown"):
+                if (
+                    meta.get("gc.scope_ref") != "body"
+                    or role != "member"
+                    or meta.get("gc.on_fail") != "abort_scope"
+                ):
+                    errors.append(
+                        f"{label}:{sid}: pre-body step must declare gc.scope_ref='body', "
+                        f"gc.scope_role='member', gc.on_fail='abort_scope' to abort on failure"
+                    )
 
         for chk in [c.strip() for c in str(meta.get("gc.transition.pre_checks") or "").split(",") if c.strip()]:
             if not (SCRIPTS_ROOT / "checks" / chk).is_file():
@@ -270,6 +288,8 @@ class TestPackContracts(unittest.TestCase):
                         formula_names=formula_names,
                         agent_names=agent_names,
                         meta_refs=meta_refs,
+                        is_expansion=(data.get("type") == "expansion"),
+                        is_top_level=True,
                     )
 
             for raw_cmd in _collect_check_scripts(data):

@@ -53,14 +53,14 @@ enum = ["branch", "ff_local", "push"]
 [[steps]]
 id = "prepare"
 title = "Inventory docs, run doc-prescan and stale-refs"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/docs-sweep/prepare.md"
 
 [[steps]]
 id = "audit-and-plan"
 title = "Audit docs, plan 1-2 file batches, and mint edit convoy"
 needs = ["prepare"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "docs-sweep.plan.v1", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "docs-sweep", "gc.transition.pre_checks" = "docs-sweep-check.sh" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.artifact.schema" = "docs-sweep.plan.v1", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "docs-sweep", "gc.transition.pre_checks" = "docs-sweep-check.sh", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/docs-sweep/audit-and-plan.md"
 
 [steps.check]
@@ -75,6 +75,7 @@ timeout = "5m"
 id = "apply-edits"
 title = "Apply doc edits in isolated 1-2 file worker sessions"
 needs = ["audit-and-plan"]
+metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/docs-sweep/apply-edits.md"
 
 [steps.drain]
@@ -86,14 +87,14 @@ member_access = "exclusive"
 id = "integrate-edits"
 title = "Integrate per-bead doc commits onto sweep branch"
 needs = ["apply-edits"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/docs-sweep/integrate-edits.md"
 
 [[steps]]
 id = "review-loop"
 title = "Run bounded docs review and fix loop"
 needs = ["integrate-edits"]
-metadata = { "gc.review.kind" = "docs-sweep" }
+metadata = { "gc.review.kind" = "docs-sweep", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 
 [steps.check]
 max_attempts = 3

@@ -61,14 +61,14 @@ default = "x."
 [[steps]]
 id = "prepare"
 title = "Capture baseline, repo map, and quality gates"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/simplify-sweep/prepare.md"
 
 [[steps]]
 id = "audit-and-plan"
 title = "Audit code, plan disjoint simplification items, and mint convoy"
 needs = ["prepare"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "simplify-sweep" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "simplify-sweep", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/simplify-sweep/audit-and-plan.md"
 
 [steps.check]
@@ -83,6 +83,7 @@ timeout = "5m"
 id = "apply-items"
 title = "Apply simplification items in isolated worker worktrees"
 needs = ["audit-and-plan"]
+metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/simplify-sweep/apply-items.md"
 
 [steps.drain]
@@ -94,14 +95,14 @@ member_access = "exclusive"
 id = "integrate-items"
 title = "Integrate simplified commits onto simplify-sweep branch"
 needs = ["apply-items"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/simplify-sweep/integrate-items.md"
 
 [[steps]]
 id = "review-loop"
 title = "Run bounded simplify-sweep review and fix loop"
 needs = ["integrate-items"]
-metadata = { "gc.review.kind" = "simplify-sweep" }
+metadata = { "gc.review.kind" = "simplify-sweep", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 
 [steps.check]
 max_attempts = 3

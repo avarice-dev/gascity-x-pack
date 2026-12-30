@@ -54,7 +54,7 @@ enum = ["branch", "ff_local", "push"]
 [[steps]]
 id = "reproduce"
 title = "Reproduce bug and confirm Red failure"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "repro-red" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "repro-red", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-bugfix/reproduce.md"
 
 [steps.check]
@@ -69,7 +69,7 @@ timeout = "10m"
 id = "fix"
 title = "Fix root cause with frozen reproducer and confirm Green gates"
 needs = ["reproduce"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green", "gc.step.required_checks" = "clean_git,hygiene_gate" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green", "gc.step.required_checks" = "clean_git,hygiene_gate", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-bugfix/fix.md"
 
 [steps.check]
@@ -84,7 +84,7 @@ timeout = "10m"
 id = "review-and-receipt"
 title = "Review bugfix diff and reproducer integrity"
 needs = ["fix"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "gc.review.kind" = "bugfix" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "gc.review.kind" = "bugfix", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-bugfix/review-and-receipt.md"
 
 [steps.check]

@@ -23,7 +23,7 @@ enum = ["agent", "report"]
 [[template]]
 id = "{target}.inventory-artifacts"
 title = "Inventory Compound Engineering artifacts"
-metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-resolution/{target}.inventory-artifacts.md"
 
 [[template]]
@@ -31,7 +31,7 @@ id = "{target}.verify-resolution-report"
 title = "Verify read-only review resolution (report mode)"
 needs = ["{target}.inventory-artifacts"]
 condition = "{{review_mode}} == report"
-metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-resolution/{target}.verify-resolution-report.md"
 
 [[template]]
@@ -39,21 +39,21 @@ id = "{target}.review-resolution"
 title = "Verify deterministic review ledger and receipt"
 needs = ["{target}.inventory-artifacts"]
 condition = "{{review_mode}} != report"
-metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-resolution/{target}.review-resolution.md"
 
 [[template]]
 id = "{target}.synthesize-resolution"
 title = "Synthesize Compound Engineering resolution"
 needs = ["{target}.verify-resolution-report", "{target}.review-resolution"]
-metadata = { "gc.run_target" = "{binding_prefix}ce-compound" }
+metadata = { "gc.run_target" = "{binding_prefix}ce-compound", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-resolution/{target}.synthesize-resolution.md"
 
 [[template]]
 id = "{target}"
 title = "Finalize Compound Engineering build result"
 needs = ["{target}.synthesize-resolution"]
-metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.artifact.schema" = "gc.build.final-report.v1" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.artifact.schema" = "gc.build.final-report.v1", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-resolution/{target}.md"
 
 [template.check]

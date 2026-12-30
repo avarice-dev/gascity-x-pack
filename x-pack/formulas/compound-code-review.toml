@@ -31,7 +31,7 @@ enum = ["agent", "report"]
 [[template]]
 id = "{target}.compound-code-review-loop"
 title = "Run Compound Engineering code review lanes until approved"
-metadata = { "gc.review.kind" = "implementation" }
+metadata = { "gc.review.kind" = "implementation", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 
 [template.check]
 max_attempts = 4
@@ -195,7 +195,7 @@ description_file = "../assets/workflows/compound-code-review/{target}.apply-revi
 id = "{target}"
 title = "Finalize approved Compound Engineering code review"
 needs = ["{target}.compound-code-review-loop"]
-metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.artifact.schema" = "gc.build.review.v2" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.artifact.schema" = "gc.build.review.v2", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/compound-code-review/{target}.md"
 
 [template.check]

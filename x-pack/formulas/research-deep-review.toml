@@ -18,7 +18,7 @@ default = "x."
 [[template]]
 id = "{target}.review-loop"
 title = "Run deep research adversarial critique and gap-fill loop"
-metadata = { "gc.review.kind" = "research" }
+metadata = { "gc.review.kind" = "research", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 
 [template.check]
 max_attempts = 2
@@ -58,5 +58,5 @@ description_file = "../assets/workflows/research-deep-review/{target}.revise-dos
 id = "{target}"
 title = "Confirm approved deep research review"
 needs = ["{target}.review-loop"]
-metadata = { "gc.run_target" = "{binding_prefix}run-operator" }
+metadata = { "gc.run_target" = "{binding_prefix}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/research-deep-review/{target}.md"

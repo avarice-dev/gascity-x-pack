@@ -23,14 +23,14 @@ default = "ce-work"
 [[steps]]
 id = "prepare-worktree"
 title = "Prepare isolated worktree for simplification item"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/simplify-sweep-item/prepare-worktree.md"
 
 [[steps]]
 id = "simplify"
 title = "Simplify owned files or record unnecessary/deferred disposition"
 needs = ["prepare-worktree"]
-metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.step.required_checks" = "clean_git", "gc.transition.action" = "close-anchor", "gc.transition.mode" = "simplify-sweep" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.step.required_checks" = "clean_git", "gc.transition.action" = "close-anchor", "gc.transition.mode" = "simplify-sweep", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/simplify-sweep-item/simplify.md"
 
 [steps.check]
@@ -40,3 +40,10 @@ max_attempts = 3
 mode = "exec"
 path = ".gc-scripts/checks/transition.sh"
 timeout = "5m"
+
+[[steps]]
+id = "body"
+title = "Simplify sweep item body scope"
+needs = ["simplify"]
+description = "Scope latch so a failed prepare-worktree aborts simplify instead of cascading."
+metadata = { "gc.kind" = "scope", "gc.scope_name" = "simplify-sweep-item", "gc.scope_role" = "body" }
