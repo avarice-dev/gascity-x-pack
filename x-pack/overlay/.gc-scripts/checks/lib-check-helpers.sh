@@ -261,11 +261,10 @@ resolve_context_json() {
   esac
 }
 
-# Safely skip one or more step beads without triggering worker scale-up or leaving
-# stray hold:mayor labels (doctor_hold_label_routed_to.go safe).
-# Runs in a subshell to avoid clobbering caller EXIT traps, preserves pre-existing
-# hold:mayor labels, and stamps gc.outcome before bd close --force so scope-check
-# never observes a closed bead without gc.outcome.
+# Safely skip one or more step beads by stamping gc.outcome and gc.skip_reason
+# before bd close --force so scope-check never observes a closed bead without
+# gc.outcome. Runs in a subshell to avoid leaking shell options to callers.
+# Downstream skipped steps are already dependency-blocked on the active check step.
 # Optional caller env:
 #   BATCH_SKIP_META_ARGS (newline-separated key=value pairs)
 #   BATCH_SKIP_OUTCOME   (defaults to "skipped")
@@ -278,32 +277,7 @@ batch_skip_beads() {
     set -euo pipefail
     local gc_bin="${GC_BIN:-gc}"
     local skip_outcome="${BATCH_SKIP_OUTCOME:-skipped}"
-    local held_ids=()
-    local id kv show_out has_hold release_failed=0
-
-    _batch_skip_release_holds() {
-      local hid attempt released
-      local to_release=("${held_ids[@]+"${held_ids[@]}"}")
-      held_ids=()
-      for hid in "${to_release[@]+"${to_release[@]}"}"; do
-        released=0
-        for attempt in 1 2 3; do
-          if "$gc_bin" bd update "$hid" --remove-label "hold:mayor" >/dev/null 2>&1; then
-            released=1
-            break
-          fi
-          [ "$attempt" -eq 3 ] || sleep 1
-        done
-        if [ "$released" -ne 1 ]; then
-          echo "${CHECK_NAME}: batch_skip_beads: failed to release hold:mayor on $hid after 3 attempts" >&2
-          release_failed=1
-        fi
-      done
-    }
-    trap '_batch_skip_release_holds' EXIT
-    trap 'trap - EXIT; _batch_skip_release_holds; exit 130' INT
-    trap 'trap - EXIT; _batch_skip_release_holds; exit 143' TERM
-    trap 'trap - EXIT; _batch_skip_release_holds; exit 129' HUP
+    local id kv
 
     local extra_meta=()
     if [ -n "${BATCH_SKIP_META_ARGS:-}" ]; then
@@ -312,35 +286,9 @@ batch_skip_beads() {
       done <<< "$BATCH_SKIP_META_ARGS"
     fi
 
-    local rc=0 hold_state=""
+    local rc=0
     for id in "$@"; do
       [ -n "$id" ] || continue
-      has_hold=0
-      if ! show_out="$("$gc_bin" bd show "$id" --json 2>/dev/null)" || [ -z "$show_out" ]; then
-        echo "${CHECK_NAME}: batch_skip_beads: failed to inspect existing labels on $id" >&2
-        rc=1
-        continue
-      fi
-      if ! hold_state="$(printf '%s' "$show_out" | jq -er '
-        (if type == "array" then .[0] else . end)
-        | if ((.labels // []) | index("hold:mayor") != null) then "true" else "false" end
-      ' 2>/dev/null)"; then
-        echo "${CHECK_NAME}: batch_skip_beads: malformed bd show JSON for $id" >&2
-        rc=1
-        continue
-      fi
-      if [ "$hold_state" = "true" ]; then
-        has_hold=1
-      fi
-      if [ "$has_hold" -eq 0 ]; then
-        if "$gc_bin" bd update "$id" --add-label "hold:mayor" >/dev/null; then
-          held_ids+=("$id")
-        else
-          echo "${CHECK_NAME}: batch_skip_beads: failed to add hold:mayor on $id" >&2
-          rc=1
-          continue
-        fi
-      fi
       if ! "$gc_bin" bd update "$id" \
           --set-metadata "gc.outcome=$skip_outcome" \
           --set-metadata "gc.skip_reason=${reason:0:500}" \
@@ -355,11 +303,6 @@ batch_skip_beads() {
       fi
     done
 
-    _batch_skip_release_holds
-    trap - EXIT INT TERM HUP
-    if [ "$release_failed" -ne 0 ]; then
-      exit 1
-    fi
     exit "$rc"
   )
 }

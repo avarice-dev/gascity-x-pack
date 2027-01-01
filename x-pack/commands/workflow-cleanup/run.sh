@@ -61,8 +61,9 @@ from pathlib import Path
 
 from city_dolt import database, endpoint
 from cleanup_stores import (
-    WORKFLOW_KIND, across_tables, city_scopes, dolt_sql, live_workflow_references,
-    load_scope_beads, parse_meta,
+    WORKFLOW_KIND, across_tables, city_scopes, dolt_sql,
+    failed_workflow_references, graph_sqlite_path, live_workflow_references,
+    load_graph_beads, load_scope_beads, pack_formula_names, parse_meta,
 )
 from pack_binding import BindingError, resolve_bindings
 
@@ -70,6 +71,7 @@ city_dir = Path(sys.argv[1]).resolve()
 pack_dir = Path(os.environ.get("PACK_DIR", str(city_dir))).resolve()
 gc_bin = os.environ.get("GC_BIN") or "gc"
 host, port = endpoint(city_dir)
+has_graph_store = graph_sqlite_path(city_dir) is not None
 apply_mode = sys.argv[2] == "1"
 rig_filter = sys.argv[3]
 json_mode = sys.argv[4] == "1"
@@ -112,13 +114,11 @@ if rig_filter:
 def gc_json(args):
     result = subprocess.run(
         [gc_bin, *args, "--city", str(city_dir), "--json"],
-        capture_output=True, text=True, timeout=5,
+        capture_output=True, text=True, timeout=30,
     )
     label = "gc " + " ".join(args)
     if result.returncode:
         raise ValueError(f"{label} exited {result.returncode}: {result.stderr.strip()}")
-    if result.stderr.strip():
-        raise ValueError(f"{label}: {result.stderr.strip()}")
     data = json.loads(result.stdout)
     if not isinstance(data, dict) or data.get("schema_version") != "1" or data.get("ok") is not True:
         raise ValueError(f"{label} returned an invalid or unsuccessful result")
@@ -213,7 +213,7 @@ except (OSError, subprocess.SubprocessError, ValueError) as e:
     refusals.append(f"session census unavailable or incomplete ({e}); skipped worktree and stuck-wisp cleanup")
 
 try:
-    protected_ids = live_workflow_references(all_scopes, host, port)
+    protected_ids = live_workflow_references(all_scopes, host, port, city_dir=city_dir)
 except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, KeyError) as e:
     print(f"workflow-cleanup: cannot verify live workflow references: {e}", file=sys.stderr)
     sys.exit(2)
@@ -233,14 +233,16 @@ for sname, spath in scopes:
         from lib_cleanup_eligibility import find_eligible_cleanup_targets
 
         # 1. Shared eligibility: synthetic convoys only, passing workflows only for source beads.
-        from cleanup_stores import failed_workflow_references, pack_formula_names
-
         owned_formulas = pack_formula_names(pack_dir)
         owned_prefixes = set(bindings.prefixes()) if bindings else None
-        failed_source_ids = failed_workflow_references(all_scopes, host, port)
+        failed_source_ids = failed_workflow_references(all_scopes, host, port, city_dir=city_dir)
+        scope_dolt_ids = {
+            r["id"] for r in across_tables(host, port, db, "id", "1=1", root=spath, city=city_dir)
+            if r.get("id")
+        }
         convoys_elig, sources_elig, elig_refusals = (
             find_eligible_cleanup_targets(
-                load_scope_beads(host, port, db),
+                load_scope_beads(host, port, db, city_dir=city_dir, scope_name=sname, scope_path=spath),
                 min_age_seconds=1800,
                 protected_ids=protected_ids,
                 now_ts=now.timestamp(),
@@ -252,11 +254,15 @@ for sname, spath in scopes:
             else ([], [], [f"{sname}: skipped orphan/source cleanup because pack binding is unresolved"])
         )
         for ref in elig_refusals:
-            refusals.append(f"{sname}:{ref}")
+            ref_id = ref.split(":", 1)[0]
+            if sname == "hq" or not has_graph_store or ref_id in scope_dolt_ids:
+                refusals.append(f"{sname}:{ref}")
 
         failed_convoys = set()
         for item in convoys_elig + sources_elig:
             cid = item["id"]
+            if sname != "hq" and has_graph_store and cid not in scope_dolt_ids:
+                continue
             wf_root = item["workflow_ids"][0] if item["workflow_ids"] else ""
             act = {
                 "kind": f"close_{item['kind']}",
@@ -270,10 +276,10 @@ for sname, spath in scopes:
                     refusals.append(f"{sname}:{cid}: skipped source close because a synthetic convoy failed to close")
                     continue
                 # Fresh eligibility re-check right before mutating.
-                fresh_protected = live_workflow_references(all_scopes, host, port)
-                fresh_failed = failed_workflow_references(all_scopes, host, port)
+                fresh_protected = live_workflow_references(all_scopes, host, port, city_dir=city_dir)
+                fresh_failed = failed_workflow_references(all_scopes, host, port, city_dir=city_dir)
                 fresh_c, fresh_s, _ = find_eligible_cleanup_targets(
-                    load_scope_beads(host, port, db),
+                    load_scope_beads(host, port, db, city_dir=city_dir, scope_name=sname, scope_path=spath),
                     min_age_seconds=1800,
                     protected_ids=fresh_protected,
                     now_ts=datetime.now(timezone.utc).timestamp(),
@@ -297,15 +303,43 @@ for sname, spath in scopes:
         # 2. Stale gc.routed_to pointing to THIS pack's worker agents on closed beads & open workflows.
         # For open workflow roots without gc.execution_routed_to, migrate gc.routed_to -> gc.execution_routed_to
         # (matching workflow-hygiene.sh) so the workflow's only route is never erased.
-        stale_rt_candidates = across_tables(
-            host, port, db,
-            """id, status,
-            JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.routed_to"')) AS rt,
-            COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.execution_routed_to"')), '') AS ert,
-            COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.kind"')), '') AS kind""",
-            f"""(status = 'closed' OR {WORKFLOW_KIND})
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.routed_to"')), '') != ''"""
-        )
+        def _dolt_stale_rt(db=db, spath=spath):
+            return [
+                {**r, "_source": "dolt"}
+                for r in across_tables(
+                    host, port, db,
+                    """id, status,
+                    JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.routed_to"')) AS rt,
+                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.execution_routed_to"')), '') AS ert,
+                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.kind"')), '') AS kind""",
+                    f"""(status = 'closed' OR {WORKFLOW_KIND})
+                    AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.routed_to"')), '') != ''""",
+                    root=spath, city=city_dir,
+                )
+            ]
+
+        def _graph_stale_rt():
+            out_rows = []
+            for g in load_graph_beads(city_dir):
+                meta = g["metadata"]
+                rt = str(meta.get("gc.routed_to") or "").strip()
+                kind = str(meta.get("gc.kind") or "").strip()
+                if rt and (g["status"] == "closed" or kind == "workflow"):
+                    out_rows.append({
+                        "id": g["id"],
+                        "status": g["status"],
+                        "rt": rt,
+                        "ert": str(meta.get("gc.execution_routed_to") or "").strip(),
+                        "kind": kind,
+                        "_source": "graph",
+                    })
+            return out_rows
+
+        stale_by_id = {r["id"]: r for r in _dolt_stale_rt()}
+        if sname == "hq" and has_graph_store:
+            for r in _graph_stale_rt():
+                stale_by_id[r["id"]] = r
+        stale_rt_candidates = list(stale_by_id.values())
         scope = None if sname == "hq" else sname
         stale_rt = [
             row for row in stale_rt_candidates
@@ -314,9 +348,7 @@ for sname, spath in scopes:
         for row in stale_rt:
             bid = row["id"]
             old_rt = (row.get("rt") or "").strip()
-            old_ert = (row.get("ert") or "").strip()
-            old_status = (row.get("status") or "").strip()
-            old_kind = (row.get("kind") or "").strip()
+            row_source = row.get("_source", "dolt")
             act = {
                 "kind": "clear_stale_routed_to",
                 "scope": sname,
@@ -326,18 +358,8 @@ for sname, spath in scopes:
             }
             if apply_mode:
                 # Re-read live status and route metadata right before mutating.
-                fresh_rows = [
-                    r for r in across_tables(
-                        host, port, db,
-                        """id, status,
-                        JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.routed_to"')) AS rt,
-                        COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.execution_routed_to"')), '') AS ert,
-                        COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.kind"')), '') AS kind""",
-                        f"""(status = 'closed' OR {WORKFLOW_KIND})
-                        AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."gc.routed_to"')), '') != ''"""
-                    )
-                    if r.get("id") == bid
-                ]
+                fresh_pool = _graph_stale_rt() if row_source == "graph" else _dolt_stale_rt()
+                fresh_rows = [r for r in fresh_pool if r.get("id") == bid]
                 if not fresh_rows:
                     continue
                 live_row = fresh_rows[0]
@@ -372,8 +394,17 @@ for sname, spath in scopes:
                 wt_roots.append(Path(common.stdout.strip()) / "gc-worktrees")
             wt_dirs = sorted(p for root in wt_roots if root.is_dir() for p in root.iterdir() if p.is_dir())
             if wt_dirs:
-                closed_ids = [r["id"] for r in across_tables(host, port, db, "id", "status = 'closed'")]
-                live_ids = [r["id"] for r in across_tables(host, port, db, "id", "status != 'closed'")]
+                closed_set = {r["id"] for r in across_tables(host, port, db, "id", "status = 'closed'", root=spath, city=city_dir)}
+                live_set = {r["id"] for r in across_tables(host, port, db, "id", "status != 'closed'", root=spath, city=city_dir)}
+                if has_graph_store:
+                    for g in load_graph_beads(city_dir):
+                        if g["status"] == "closed":
+                            closed_set.add(g["id"])
+                        else:
+                            live_set.add(g["id"])
+                            closed_set.discard(g["id"])
+                closed_ids = sorted(closed_set)
+                live_ids = sorted(live_set)
                 def _matches_bead_id(name: str, bid: str) -> bool:
                     # Treat '.' as part of bead IDs so closed parent ab-123 never matches live child ab-123.1.
                     return re.search(rf"(?<![a-zA-Z0-9.]){re.escape(bid)}(?![a-zA-Z0-9.])", name) is not None
@@ -419,10 +450,18 @@ for sname, spath in scopes:
 
         # 4. Stuck wisps >= 6h old (owned by this pack's bindings or formulas)
         if census_ok and bindings:
-            wisps = dolt_sql(
-                host, port, db,
-                "SELECT id, assignee, updated_at, created_at, metadata FROM wisps WHERE status = 'in_progress'"
-            )
+            wisp_by_id = {
+                r["id"]: {**r, "_source": "dolt"}
+                for r in dolt_sql(
+                    host, port, db,
+                    "SELECT id, assignee, updated_at, created_at, metadata FROM wisps WHERE status = 'in_progress'",
+                    root=spath, city=city_dir,
+                )
+            }
+            if sname == "hq" and has_graph_store:
+                for g in load_graph_beads(city_dir, where_sql="b.tier = 'wisp' AND b.status = 'in_progress'"):
+                    wisp_by_id[g["id"]] = {**g, "_source": "graph"}
+            wisps = list(wisp_by_id.values())
             for w in wisps:
                 ts = parse_ts(w.get("updated_at")) or parse_ts(w.get("created_at"))
                 if not ts or (now - ts).total_seconds() < 6 * 3600:
@@ -443,6 +482,7 @@ for sname, spath in scopes:
                     continue
                 if assignee and assignee in live_identities:
                     continue
+                w_source = w.get("_source", "dolt")
                 act = {"kind": "close_stuck_wisp", "scope": sname, "id": w["id"], "assignee": assignee, "applied": False}
                 if apply_mode:
                     # Re-check live wisp state and session census immediately before closing
@@ -454,13 +494,21 @@ for sname, spath in scopes:
                         refusals.append(f"{sname}:{w['id']}: session re-check failed: {e}")
                         actions.append(act)
                         continue
-                    fresh_wisps = [
-                        r for r in dolt_sql(
-                            host, port, db,
-                            "SELECT id, assignee, updated_at, created_at FROM wisps WHERE status = 'in_progress'"
+                    if w_source == "graph":
+                        fresh_wisps = load_graph_beads(
+                            city_dir,
+                            where_sql="b.id = ? AND b.tier = 'wisp' AND b.status = 'in_progress'",
+                            params=(w["id"],),
                         )
-                        if r.get("id") == w["id"]
-                    ]
+                    else:
+                        fresh_wisps = [
+                            r for r in dolt_sql(
+                                host, port, db,
+                                "SELECT id, assignee, updated_at, created_at FROM wisps WHERE status = 'in_progress'",
+                                root=spath, city=city_dir,
+                            )
+                            if r.get("id") == w["id"]
+                        ]
                     w_live = fresh_wisps[0] if fresh_wisps else None
                     w_live_assignee = str((w_live or {}).get("assignee") or "").strip()
                     w_live_ts = (

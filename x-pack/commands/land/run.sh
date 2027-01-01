@@ -58,14 +58,14 @@ repo_dir, branch, target, mode, do_push, json_mode = (
     sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1", sys.argv[6] == "1"
 )
 
-def emit(ok, head="", msg="", code=0):
+def emit(ok, head="", msg="", code=0, pushed=False):
     payload = {
         "ok": ok,
         "repo": repo_dir,
         "branch": branch,
         "target": target,
         "mode": mode,
-        "pushed": False,
+        "pushed": pushed,
         "head": head,
         "message": msg,
     }
@@ -105,18 +105,11 @@ if do_push:
         emit(False, head=head, msg=f"land: merged {branch} -> {target} ({head[:12]}), but push failed: {ps.stderr.strip()}", code=1)
     pushed = True
 
-payload = {
-    "ok": True,
-    "repo": repo_dir,
-    "branch": branch,
-    "target": target,
-    "mode": mode,
-    "pushed": pushed,
-    "head": head,
-    "message": f"landed {branch} -> {target} ({mode}, head={head[:12]}{', pushed' if pushed else ''})",
-}
-if json_mode:
-    print(json.dumps(payload, indent=2))
-else:
-    print(payload["message"])
+emit(
+    True,
+    head=head,
+    msg=f"landed {branch} -> {target} ({mode}, head={head[:12]}{', pushed' if pushed else ''})",
+    code=0,
+    pushed=pushed,
+)
 PY

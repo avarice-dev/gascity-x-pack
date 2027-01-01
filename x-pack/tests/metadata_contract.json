@@ -98,6 +98,10 @@
       "scope": "step",
       "purpose": "Pack-wide Stop-hook incarnation token written by block-work and cleared by guard-unclosed-bead.sh."
     },
+    "gc.blocked_reason": {
+      "scope": "step",
+      "purpose": "Blocker reason written by block-work on split-storage step beads (replaces --append-notes and comments add)."
+    },
     "gc.artifact.file": {
       "scope": "step",
       "purpose": "Filename inside artifact_root validated by artifact check scripts."

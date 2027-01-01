@@ -54,29 +54,24 @@ name = "x.ce-corr-rev"
 append_fragments = ["code-intel-structural"]
 ```
 
-### 2. Semantic MCP Server (`x-pack/overlay/.mcp.json`) & Opt-Out
-- **Default (`x-pack/overlay/.mcp.json`):** Because `gc v1.5.1` `mcp/*.toml` stage1 delivery does not write `.mcp.json` on `herdr` (and skips `session = "acp"`), `x-pack` ships `overlay/.mcp.json` directly with Serena v2 REPL (`--agent-interface repl --context claude-code --add-mode no-onboarding --add-mode no-memories --headless`, no `--project-from-cwd`). `gc` overlays `.mcp.json` into the city and rigs on session start/reconcile so both `claude` and `claude-acp` read it (add `/.mcp.json` and `/.serena/` to `~/.config/git/ignore`).
+### 2. Semantic MCP Server (`x-pack/mcp/serena.toml`) & Opt-Out
+- **Default (`x-pack/mcp/serena.toml`):** `x-pack` registers Serena v2 REPL via the GC MCP catalog (`--agent-interface repl --context claude-code --add-mode no-onboarding --add-mode no-memories --headless`, no `--project-from-cwd`), replacing the legacy overlay `.mcp.json` file. In `gc >= 1.6.0`, the MCP catalog supports `{{.CityName}}` and reload projection onto `.mcp.json` in session workdirs for both `tmux`/Claude and `claude-acp`; non-catalog `.mcp.json` files block projection and trigger `mcp-adoption` warnings. Add `/.mcp.json` and `/.serena/` to `~/.config/git/ignore`.
 - **Opting out of Serena (Claude / `claude-acp`):** If you do not install `serena` or want to disable it on a host or repo without modifying `x-pack`, add `"disabledMcpjsonServers": ["serena"]` (or `"enableAllProjectMcpServers": false`) to `~/.claude/settings.json` or `<repo>/.claude/settings.local.json`.
 - **Other providers (Codex / Antigravity):** Neither reads `.mcp.json`. To wire Serena REPL there, pass `-c mcp_servers.serena...` on Codex or configure `config/mcp_config.json` (optionally scoped via `--gemini-dir`) on Antigravity.
 
-Example Serena v2 REPL MCP server entry (single Python REPL tool, lazy LSP startup, no silent main-checkout anchoring):
+Example `x-pack/mcp/serena.toml` entry (single Python REPL tool, lazy LSP startup, no silent main-checkout anchoring):
 
-```json
-{
-  "mcpServers": {
-    "serena": {
-      "command": "serena",
-      "args": [
-        "start-mcp-server",
-        "--agent-interface", "repl",
-        "--context", "claude-code",
-        "--add-mode", "no-onboarding",
-        "--add-mode", "no-memories",
-        "--headless"
-      ]
-    }
-  }
-}
+```toml
+name = "serena"
+command = "serena"
+args = [
+  "start-mcp-server",
+  "--agent-interface", "repl",
+  "--context", "claude-code",
+  "--add-mode", "no-onboarding",
+  "--add-mode", "no-memories",
+  "--headless",
+]
 ```
 
 ### 3. Language Server Notes (Python, Go, Rust)

@@ -6,7 +6,7 @@ description: Guidance on using host toolchains vs. rootless Docker when isolatio
 # Using Rootless Docker When Isolation Helps
 
 Agents in this Gas City workspace can run installed host toolchains directly, and reach for **rootless Docker** whenever isolation is genuinely useful:
-- **Gas City operational scripts, hooks, doctor checks, and orders** run pure **`python3` stdlib** directly (zero `uv`, zero `PyYAML`, because `v1.5.1` `conditionPATH()` strips `uv`).
+- **Gas City operational scripts, hooks, doctor checks, and orders** run pure **`python3` stdlib** directly (zero `uv`, zero `PyYAML`, because `v1.6.0` `conditionPATH()` strips `uv`).
 - **Rig/repository Python projects** should prefer **`uv`** (`uv run`), so project dependencies stay reproducible and self-contained.
 - **Host toolchains** (`go`, `cargo`/`rustc`, `node`, compilers, etc.) can run directly on the host when installed and appropriate for the rig's `AGENTS.md`.
 - **Rootless Docker** is recommended whenever isolation avoids host clutter or process sprawl (e2e test suites, multi-service stacks, databases/browsers, untrusted experiments, or toolchains not installed on the host).
@@ -14,7 +14,7 @@ Agents in this Gas City workspace can run installed host toolchains directly, an
 ## Host vs. Container Guidance
 
 ### Running Directly on the Host
-- Standard orchestration, utilities, and installed language toolchains: `git`, `gc`, `bd`, `docker`, `jq`, `uv`, `go`, `cargo`/`rustc`, POSIX utilities, and `herdr` *(when used for coordinator sessions)*.
+- Standard orchestration, utilities, and installed language toolchains: `git`, `gc`, `bd`, `docker`, `jq`, `uv`, `go`, `cargo`/`rustc`, POSIX utilities, and `tmux` *(when used for coordinator sessions)*.
 - **Gas City ops:** `python3` stdlib directly (never `uv run`).
 - **Rig/repo Python via `uv run`:** `uv` manages the interpreter and environment itself, so avoid bare `pip install` or hand-rolled `.venv*`.
   - *uv projects* (`pyproject.toml` with `uv.lock` or `[tool.uv]`): `uv run python …` (pass `--project <repo-root>` when the current directory isn't the repo).

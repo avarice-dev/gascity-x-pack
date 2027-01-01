@@ -36,8 +36,11 @@ for ov in overlay_roots:
     if gc_sub.exists() or gc_sub.is_symlink():
         fails.append(f"forbidden overlay subdir {rel_label(gc_sub)} (gc skipRuntimeMirror unconditionally skips .gc/)")
 
-# 2. Validate per-provider/ directory names against Claude / city.toml [providers.*]
-known_providers = {"claude"}
+# 2. Validate per-provider/ directory names against builtin providers / city.toml [providers.*]
+known_providers = {
+    "claude", "antigravity", "codex", "gemini", "cursor",
+    "copilot", "amp", "opencode", "auggie", "pi",
+}
 city_toml = city_dir / "city.toml"
 if city_toml.is_file():
     try:
@@ -120,7 +123,7 @@ gc = os.environ.get("GC_BIN") or "gc"
 def gc_json(*args):
     result = subprocess.run(
         [gc, "--city", str(city_dir), *args, "--json"], cwd=city_dir,
-        capture_output=True, text=True, timeout=10, check=True,
+        capture_output=True, text=True, timeout=30, check=True,
     )
     return json.loads(result.stdout)
 
@@ -201,7 +204,7 @@ def inspect_scopes(compiled, status):
     roots = scope_roots(compiled)
     projections = {}
     for agent in compiled["Agents"]:
-        if runtime not in ("", "herdr", "tmux", "subprocess"):
+        if runtime not in ("", "tmux", "subprocess"):
             continue
         provider = agent["Provider"] or compiled["Workspace"]["Provider"]
         sink = vendor_sinks.get(provider_family(provider, compiled["Providers"]))

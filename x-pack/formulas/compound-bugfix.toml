@@ -51,10 +51,17 @@ description = "Publish strategy (no PRs): branch (keep bugfix/<root-id> locally)
 default = "ff_local"
 enum = ["branch", "ff_local", "push"]
 
+[[scope]]
+name = "compound-bugfix"
+body = "body"
+members = ["reproduce", "fix", "review-and-receipt", "publish"]
+teardown = ["teardown"]
+on_fail = "abort_scope"
+
 [[steps]]
 id = "reproduce"
 title = "Reproduce bug and confirm Red failure"
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "repro-red", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "repro-red" }
 description_file = "../assets/workflows/compound-bugfix/reproduce.md"
 
 [steps.check]
@@ -69,7 +76,7 @@ timeout = "10m"
 id = "fix"
 title = "Fix root cause with frozen reproducer and confirm Green gates"
 needs = ["reproduce"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green", "gc.step.required_checks" = "clean_git,hygiene_gate", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-work", "gc.verify.mode" = "fix-green", "gc.step.required_checks" = "clean_git,hygiene_gate" }
 description_file = "../assets/workflows/compound-bugfix/fix.md"
 
 [steps.check]
@@ -84,7 +91,7 @@ timeout = "10m"
 id = "review-and-receipt"
 title = "Review bugfix diff and reproducer integrity"
 needs = ["fix"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "gc.review.kind" = "bugfix", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-corr-rev", "gc.review.kind" = "bugfix" }
 description_file = "../assets/workflows/compound-bugfix/review-and-receipt.md"
 
 [steps.check]
@@ -99,7 +106,7 @@ timeout = "5m"
 id = "publish"
 title = "Publish bugfix result per publish_mode"
 needs = ["review-and-receipt"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/compound-bugfix/publish.md"
 
 [[steps]]
@@ -107,13 +114,12 @@ id = "body"
 title = "Bugfix workflow body scope"
 needs = ["publish"]
 description = "Terminal scope latch for pre-teardown work so post-settlement teardown runs only after publish and root settlement."
-metadata = { "gc.kind" = "scope", "gc.scope_name" = "compound-bugfix", "gc.scope_role" = "body" }
 
 [[steps]]
 id = "teardown"
 title = "Post-settlement teardown and receipt"
 needs = ["body"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.transition.action" = "teardown" }
 description_file = "../assets/workflows/shared/teardown.md"
 
 [steps.check]

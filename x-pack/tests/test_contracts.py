@@ -100,6 +100,7 @@ def _validate_step_scope(
     formula_names: set[str],
     agent_names: set[str],
     meta_refs: dict[str, set[str]],
+    scopes: Any = None,
     is_expansion: bool = False,
     is_top_level: bool = False,
 ) -> None:
@@ -118,6 +119,53 @@ def _validate_step_scope(
         meta = step.get("metadata") if isinstance(step.get("metadata"), dict) else {}
         if meta.get("gc.scope_role") == "body":
             body_ids.add(sid)
+
+    scoped_bodies: set[str] = set()
+    scoped_members: dict[str, tuple[str, str | None]] = {}
+    scoped_teardowns: dict[str, str] = {}
+    if is_top_level and scopes is not None:
+        if not isinstance(scopes, list) or not all(isinstance(s, dict) for s in scopes):
+            errors.append(f"{label}: [[scope]] must be a TOML list of tables")
+        else:
+            for idx, sc in enumerate(scopes):
+                sname = sc.get("name")
+                if not isinstance(sname, str) or not sname.strip():
+                    errors.append(f"{label}: scope[{idx}] missing non-empty name")
+                    sname = f"scope[{idx}]"
+                body_ref = sc.get("body")
+                if not isinstance(body_ref, str) or not body_ref.strip():
+                    errors.append(f"{label}: scope {sname!r} missing non-empty body")
+                    body_ref = ""
+                elif body_ref not in seen:
+                    errors.append(f"{label}: scope {sname!r} body {body_ref!r} has no matching step")
+                else:
+                    body_ids.add(body_ref)
+                    scoped_bodies.add(body_ref)
+                on_fail = sc.get("on_fail")
+                if on_fail is not None and on_fail != "" and on_fail != "abort_scope":
+                    errors.append(f"{label}: scope {sname!r} invalid on_fail={on_fail!r} (expected 'abort_scope')")
+                    on_fail = None
+                members = sc.get("members")
+                if not isinstance(members, list) or not members or not all(isinstance(m, str) and m.strip() for m in members):
+                    errors.append(f"{label}: scope {sname!r} must declare non-empty members list")
+                else:
+                    for mid in members:
+                        if mid not in seen:
+                            errors.append(f"{label}: scope {sname!r} member {mid!r} has no matching step")
+                        elif mid == body_ref:
+                            errors.append(f"{label}: scope {sname!r} member {mid!r} must not be the body step")
+                        else:
+                            scoped_members[mid] = (body_ref, on_fail or None)
+                teardown = sc.get("teardown")
+                if teardown is not None:
+                    if not isinstance(teardown, list) or not all(isinstance(t, str) and t.strip() for t in teardown):
+                        errors.append(f"{label}: scope {sname!r} teardown must be a list of step ids")
+                    else:
+                        for tid in teardown:
+                            if tid not in seen:
+                                errors.append(f"{label}: scope {sname!r} teardown {tid!r} has no matching step")
+                            else:
+                                scoped_teardowns[tid] = body_ref
 
     # Cycle detection (3-color DFS).
     color: dict[str, int] = {}
@@ -166,27 +214,39 @@ def _validate_step_scope(
             if "{" not in stripped and "}" not in stripped and stripped not in agent_names:
                 errors.append(f"{label}:{sid}: gc.run_target {target!r} has no agent {stripped!r}")
 
-        scope_ref = meta.get("gc.scope_ref")
-        if isinstance(scope_ref, str) and scope_ref.strip():
-            if scope_ref not in body_ids and not (is_expansion and scope_ref == "body"):
-                errors.append(f"{label}:{sid}: gc.scope_ref {scope_ref!r} has no matching body step")
-            if meta.get("gc.scope_role") == "teardown" and scope_ref not in needs:
-                errors.append(f"{label}:{sid}: teardown step must list {scope_ref!r} in needs")
+        effective_scope_ref = meta.get("gc.scope_ref")
+        effective_role = meta.get("gc.scope_role")
+        effective_on_fail = meta.get("gc.on_fail")
+        if sid in scoped_bodies:
+            effective_role = "body"
+        elif sid in scoped_members:
+            effective_scope_ref, scope_on_fail = scoped_members[sid]
+            effective_role = "member"
+            if scope_on_fail:
+                effective_on_fail = scope_on_fail
+        elif sid in scoped_teardowns:
+            effective_scope_ref = scoped_teardowns[sid]
+            effective_role = "teardown"
+
+        if isinstance(effective_scope_ref, str) and effective_scope_ref.strip():
+            if effective_scope_ref not in body_ids and not (is_expansion and effective_scope_ref == "body"):
+                errors.append(f"{label}:{sid}: gc.scope_ref {effective_scope_ref!r} has no matching body step")
+            if effective_role == "teardown" and effective_scope_ref not in needs:
+                errors.append(f"{label}:{sid}: teardown step must list {effective_scope_ref!r} in needs")
 
         if is_top_level:
             has_body = "body" in body_ids or is_expansion
-            role = meta.get("gc.scope_role")
             if not is_expansion and len(steps) > 1 and "body" not in body_ids:
                 errors.append(f"{label}: multi-step workflow formula must define a 'body' scope latch")
-            if has_body and "expand" not in step and role not in ("body", "teardown"):
+            if has_body and "expand" not in step and effective_role not in ("body", "teardown"):
                 if (
-                    meta.get("gc.scope_ref") != "body"
-                    or role != "member"
-                    or meta.get("gc.on_fail") != "abort_scope"
+                    effective_scope_ref != "body"
+                    or effective_role != "member"
+                    or effective_on_fail != "abort_scope"
                 ):
                     errors.append(
                         f"{label}:{sid}: pre-body step must declare gc.scope_ref='body', "
-                        f"gc.scope_role='member', gc.on_fail='abort_scope' to abort on failure"
+                        f"gc.scope_role='member', gc.on_fail='abort_scope' (or via [[scope]]) to abort on failure"
                     )
 
         for chk in [c.strip() for c in str(meta.get("gc.transition.pre_checks") or "").split(",") if c.strip()]:
@@ -288,6 +348,7 @@ class TestPackContracts(unittest.TestCase):
                         formula_names=formula_names,
                         agent_names=agent_names,
                         meta_refs=meta_refs,
+                        scopes=data.get("scope") if "scope" in data else None,
                         is_expansion=(data.get("type") == "expansion"),
                         is_top_level=True,
                     )
@@ -555,6 +616,13 @@ class TestPackContracts(unittest.TestCase):
             if not (path.parent / "prompt.template.md").is_file():
                 errors.append(f"{path.parent.relative_to(PACK_ROOT)}: missing prompt.template.md")
 
+            if path.parent.name not in ("mayor", "rig-owner"):
+                for forbidden in ("max_session_age", "max_session_age_jitter", "work_query"):
+                    if forbidden in data:
+                        errors.append(
+                            f"{path.relative_to(PACK_ROOT)}: worker agent must not set {forbidden!r}"
+                        )
+
             cmd_strings: list[str] = []
             for key in ("work_query", "scale_check"):
                 if isinstance(data.get(key), str):
@@ -612,3 +680,23 @@ class TestPackContracts(unittest.TestCase):
                                 f"with needs={child.get('needs')}"
                             )
         self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_v160_migration_contracts(self) -> None:
+        pack_data = tomllib.loads((PACK_ROOT / "pack.toml").read_text(encoding="utf-8"))
+        self.assertEqual((pack_data.get("pack") or {}).get("requires_gc"), ">=1.6.0")
+
+        serena_path = PACK_ROOT / "mcp" / "serena.toml"
+        self.assertTrue(serena_path.is_file(), "expected x-pack/mcp/serena.toml")
+        serena_data = tomllib.loads(serena_path.read_text(encoding="utf-8"))
+        self.assertEqual(serena_data.get("name"), "serena")
+
+        removed_paths = (
+            "overlay/.mcp.json",
+            "commands/herdr-recover",
+            "orders/herdr-enter-recovery.toml",
+            "assets/scripts/herdr-enter-recovery.sh",
+            "overlay/.gc-scripts/worker-work-query.sh",
+            "overlay/.gc-scripts/worker-scale-check.sh",
+        )
+        still_present = [rel for rel in removed_paths if os.path.lexists(PACK_ROOT / rel)]
+        self.assertEqual(still_present, [], f"removed v1.6.0 path(s) still exist: {still_present}")

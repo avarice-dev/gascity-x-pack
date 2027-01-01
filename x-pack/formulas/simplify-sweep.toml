@@ -58,17 +58,31 @@ default = "ce-work"
 description = "Import binding prefix including the trailing dot (auto-supplied for same-binding targets; set explicitly for cross-binding or custom cook)."
 default = "x."
 
+[[scope]]
+name = "simplify-sweep"
+body = "body"
+members = [
+  "prepare",
+  "audit-and-plan",
+  "apply-items",
+  "integrate-items",
+  "review-loop",
+  "finalize",
+]
+teardown = ["teardown"]
+on_fail = "abort_scope"
+
 [[steps]]
 id = "prepare"
 title = "Capture baseline, repo map, and quality gates"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/simplify-sweep/prepare.md"
 
 [[steps]]
 id = "audit-and-plan"
 title = "Audit code, plan disjoint simplification items, and mint convoy"
 needs = ["prepare"]
-metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "simplify-sweep", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}ce-plan", "gc.transition.action" = "mint-convoy", "gc.transition.mode" = "simplify-sweep" }
 description_file = "../assets/workflows/simplify-sweep/audit-and-plan.md"
 
 [steps.check]
@@ -83,7 +97,6 @@ timeout = "5m"
 id = "apply-items"
 title = "Apply simplification items in isolated worker worktrees"
 needs = ["audit-and-plan"]
-metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
 description_file = "../assets/workflows/simplify-sweep/apply-items.md"
 
 [steps.drain]
@@ -95,14 +108,14 @@ member_access = "exclusive"
 id = "integrate-items"
 title = "Integrate simplified commits onto simplify-sweep branch"
 needs = ["apply-items"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/simplify-sweep/integrate-items.md"
 
 [[steps]]
 id = "review-loop"
 title = "Run bounded simplify-sweep review and fix loop"
 needs = ["integrate-items"]
-metadata = { "gc.review.kind" = "simplify-sweep", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.review.kind" = "simplify-sweep" }
 
 [steps.check]
 max_attempts = 3
@@ -148,7 +161,7 @@ description_file = "../assets/workflows/simplify-sweep/resolve-findings.md"
 id = "finalize"
 title = "Verify simplify-sweep branch and publish per publish_mode"
 needs = ["review-loop"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/simplify-sweep/finalize.md"
 
 [[steps]]
@@ -156,13 +169,12 @@ id = "body"
 title = "Code sweep body scope"
 needs = ["finalize"]
 description = "Terminal scope latch for pre-teardown work so workflow-finalize waits on finalize and post-settlement teardown runs only after root settlement."
-metadata = { "gc.kind" = "scope", "gc.scope_name" = "simplify-sweep", "gc.scope_role" = "body" }
 
 [[steps]]
 id = "teardown"
 title = "Post-settlement teardown and receipt"
 needs = ["body"]
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.transition.action" = "teardown" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.kind" = "cleanup", "gc.transition.action" = "teardown" }
 description_file = "../assets/workflows/shared/teardown.md"
 
 [steps.check]

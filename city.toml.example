@@ -1,7 +1,8 @@
-# Sample Gas City `city.toml` for `x-pack` (Gas City 1.5.x)
+# Sample Gas City `city.toml` for `x-pack` (Gas City v1.6.0)
 #
-# `x-pack` is provider-, model-, and session-agnostic: its 28 agent definitions
-# intentionally omit provider, model, session mode, and idle-sleep settings.
+# `x-pack` is provider-, model-, and session-agnostic: its 27 agent definitions
+# (25 workers + mayor + rig-owner) intentionally omit provider, model, session mode,
+# and idle-sleep settings.
 # Copy this file to `<city>/city.toml` and adapt the provider names, models,
 # Dolt port, and rigs for your environment.
 #
@@ -10,9 +11,6 @@
 
 [workspace]
 provider = "claude"
-# Prefix session_template if you run multiple cities on the same host
-# (e.g. "mycity-{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}").
-session_template = "{{if .Dir}}{{.Agent}}{{else}}city-{{.Agent}}{{end}}"
 
 [workspace.env]
 CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
@@ -26,7 +24,7 @@ CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
 # ---------------------------------------------------------------------------
 # Providers
 # ---------------------------------------------------------------------------
-# Split persistent interactive coordinators (herdr, supports_acp = false) from
+# Split persistent interactive coordinators (tmux, supports_acp = false) from
 # ephemeral worker/reviewer seats (ACP, supports_acp = true). You can also add
 # other providers (e.g. builtin:codex, builtin:antigravity) and route specific
 # roles to them via `[[patches.agent]]` below.
@@ -64,16 +62,42 @@ permission_mode = "unrestricted"
 # Sessions, Daemon & Event Rotation
 # ---------------------------------------------------------------------------
 [session]
-provider = "herdr"
-progress_stall_timeout = "10m"
+provider = "tmux"
 
 [session.acp]
 handshake_timeout = "60s"
 nudge_busy_timeout = "60s"
+# Grace period before force-stopping an ACP session and timeout for cancelling
+# an in-flight turn.
+stop_grace = "10s"
+cancel_timeout = "10s"
 
 [daemon]
-nudge_dispatcher = "supervisor"
+session_reconciler = "v2"
 tick_debounce = "1s"
+
+# ---------------------------------------------------------------------------
+# Split Storage (v1.6.0)
+# ---------------------------------------------------------------------------
+# Keep work beads in external Dolt and infrastructure classes in `.gc/store`
+# SQLite. Existing unsplit cities must run `gc storage split --fleet-stopped`
+# first.
+[storage.classes]
+work = "work"
+graph = "infra"
+sessions = "infra"
+messaging = "infra"
+orders = "infra"
+nudges = "infra"
+
+[storage.bindings.infra]
+provider = "sqlite-beads"
+path = ".gc/store"
+
+# Optional v1.6.0 beads settings:
+# [beads]
+# proxied_idle_timeout = "5m"
+# native_transport = "auto" # "off" | "auto"
 
 [beads.policies.order_tracking]
 delete_after_close = "1h"
@@ -84,6 +108,12 @@ max_size_bytes = 52428800
 check_interval_records = 10000
 check_interval_seconds = 21600
 archive_retain_age = "168h"
+
+# Optional v1.6.0 events mirror (writes a secondary JSONL copy):
+# [events.mirror]
+# path = "/abs/path/to/events-mirror.jsonl" # must be absolute; relative disables mirror
+# mode = "0600"                              # octal permissions "0001"-"0777"
+# max_size_bytes = 52428800
 
 # ---------------------------------------------------------------------------
 # Orders
@@ -133,16 +163,17 @@ port = 3307
 # name = "my-project"
 # prefix = "mp"
 # default_branch = "main"
+# default_merge_strategy = "local" # "direct" | "mr" | "local"
 
 # ---------------------------------------------------------------------------
 # Agent Patches
 # ---------------------------------------------------------------------------
-# Persistent interactive coordinators stay on Herdr (`sleep_after_idle = "off"`).
+# Persistent interactive coordinators stay on tmux (`sleep_after_idle = "off"`).
 #
 # Optional code-intelligence opt-in (see `x-pack/skills/code-intelligence/SKILL.md`):
 # - Add `append_fragments = ["code-intel-semantic"]` on `x.mayor`, `x.rig-owner`,
 #   `x.ce-plan`, `x.ce-work`, code-reading reviewers, `x.ce-brainstorm`, and
-#   `x.researcher` (uses `x-pack/overlay/.mcp.json` Serena REPL + `ast-grep`).
+#   `x.researcher` (uses `x-pack/mcp/serena.toml` Serena REPL + `ast-grep`).
 # - Add `append_fragments = ["code-intel-structural"]` on artifact/ops/plan-review
 #   roles (`x.run-operator`, `x.ce-cr-synth`, `x.ce-pr-synth`, `x.ce-compound`,
 #   `x.ce-deploy-ver`, `x.ce-coher-rev`, `x.ce-feas-rev`, `x.ce-scope-rev`,
@@ -151,7 +182,7 @@ port = 3307
 name = "x.mayor"
 sleep_after_idle = "off"
 
-# Rig-scoped patches (`rig = "*"`) are commented out because `gc v1.5.1`
+# Rig-scoped patches (`rig = "*"`) are commented out because `gc v1.6.0`
 # requires at least one rig in `[[rigs]]` before `rig = "*"` patches can load.
 # Uncomment this section after running `gc rig add <path> --start-suspended`.
 # [[patches.agent]]

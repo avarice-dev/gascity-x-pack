@@ -55,61 +55,27 @@ import sys
 import tomllib
 from pathlib import Path
 
-from city_dolt import database, endpoint, sql_rows, sql_text
+from city_dolt import database, endpoint, sql_text
+from cleanup_stores import city_scopes, dolt_sql, graph_sqlite_path, load_graph_beads, parse_meta
 
-city_dir = Path(sys.argv[1])
+city_dir = Path(sys.argv[1]).resolve()
 gc_bin = os.environ.get("GC_BIN") or "gc"
 host, port = endpoint(city_dir)
 rig_filter = sys.argv[2]
 root_id = sys.argv[3]
 json_mode = sys.argv[4] == "1"
 
-def dolt_sql(db: str, query: str):
-    cmd = [
-        "dolt", "--host", host, "--port", port,
-        "--user", "root", "--password", "", "--no-tls",
-        "--use-db", db, "sql", "-r", "json", "-q", query,
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-    if res.returncode != 0:
-        raise RuntimeError(res.stderr.strip() or res.stdout.strip())
-    return sql_rows(res.stdout)
+# Discover active scopes (hq + non-suspended rigs)
+scopes = city_scopes(city_dir)
 
-def parse_meta(val):
-    if isinstance(val, dict):
-        return val
-    if isinstance(val, str) and val.strip():
-        try:
-            d = json.loads(val)
-            return d if isinstance(d, dict) else {}
-        except Exception:
-            return {}
-    return {}
-
-# Discover scopes (hq + rigs)
-scopes = [("hq", city_dir)]
-seen_scopes = {"hq"}
-site_toml = city_dir / ".gc" / "site.toml"
-if site_toml.is_file():
-    s = tomllib.loads(site_toml.read_text())
-    for r in s.get("rig") or s.get("rigs") or []:
-        rname = r.get("name")
-        rpath_raw = r.get("path")
-        if not rname or not rpath_raw or rname in seen_scopes:
-            continue
-        scopes.append((rname, city_dir / rpath_raw))
-        seen_scopes.add(rname)
+rig_prefixes = {}
 city_toml = city_dir / "city.toml"
 if city_toml.is_file():
     try:
-        c = tomllib.loads(city_toml.read_text())
+        c = tomllib.loads(city_toml.read_text(encoding="utf-8"))
         for r in c.get("rigs") or []:
-            rname = r.get("name")
-            rpath_raw = r.get("path")
-            if not rname or not rpath_raw or rname in seen_scopes:
-                continue
-            scopes.append((rname, city_dir / rpath_raw))
-            seen_scopes.add(rname)
+            if r.get("name") and r.get("prefix"):
+                rig_prefixes[r["name"]] = r["prefix"]
     except (OSError, tomllib.TOMLDecodeError):
         pass
 
@@ -122,7 +88,7 @@ if rig_filter:
 def gc_result(args):
     result = subprocess.run(
         [gc_bin, *args, "--city", str(city_dir), "--json"],
-        capture_output=True, text=True, timeout=15,
+        capture_output=True, text=True, timeout=30,
     )
     if result.returncode:
         raise ValueError(f"gc {' '.join(args)}: {result.stderr.strip() or result.stdout.strip()}")
@@ -152,24 +118,163 @@ except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as e:
     print(f"workflow-status: failed reading sessions: {e}", file=sys.stderr)
     sys.exit(2)
 
+has_graph_store = graph_sqlite_path(city_dir) is not None
+graph_beads = []
+if has_graph_store:
+    try:
+        graph_beads = load_graph_beads(city_dir)
+    except Exception as e:
+        print(f"workflow-status: failed reading graph store: {e}", file=sys.stderr)
+        sys.exit(2)
+
+def _graph_matches_rig(bead, target_rig):
+    if not target_rig:
+        return True
+    meta = bead["metadata"]
+    vrig = str(meta.get("gc.var.rig_name") or "").strip()
+    if vrig:
+        return vrig == target_rig
+    ert = str(meta.get("gc.execution_routed_to") or "").strip()
+    if "/" in ert:
+        return ert.split("/", 1)[0] == target_rig
+    pfx = rig_prefixes.get(target_rig)
+    if pfx and bead["id"].startswith(f"{pfx}-"):
+        return True
+    return target_rig == "hq"
+
 workflows = []
 human_gates = []
 alerts = []
+seen_gate_ids = set()
+seen_root_ids = set()
 found_requested = False
+
+# Split-city human mail lives in the messaging infra store, not Dolt work tables.
+try:
+    mail_data = gc_result(["mail", "inbox", "human"])
+    messages = mail_data.get("messages") if isinstance(mail_data, dict) else None
+    if not isinstance(messages, list):
+        raise ValueError("invalid mail inbox result")
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        mid = msg.get("id")
+        if not mid or mid in seen_gate_ids:
+            continue
+        seen_gate_ids.add(mid)
+        human_gates.append({
+            "scope": "hq",
+            "id": mid,
+            "title": msg.get("subject") or msg.get("title") or "",
+            "type": "message",
+            "assignee": "human",
+            "status": "open",
+        })
+        alerts.append(f"hq: open human mail {mid} ({msg.get('subject') or msg.get('title') or ''})")
+except (OSError, subprocess.SubprocessError, ValueError) as e:
+    print(f"workflow-status: failed reading human mail inbox: {e}", file=sys.stderr)
+    sys.exit(2)
+
+ready_ids_cache = None
+def _get_ready_ids():
+    global ready_ids_cache
+    if ready_ids_cache is not None:
+        return ready_ids_cache
+    ready = gc_result(["ready", "--limit", "0", "--metadata-field", "gc.root_bead_id"])
+    if not isinstance(ready, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in ready
+    ):
+        raise ValueError("invalid ready-work result")
+    ready_ids_cache = {row["id"] for row in ready}
+    return ready_ids_cache
+
+def _process_root(sname, rr, dolt_query_both=None):
+    global found_requested
+    rid = rr.get("id")
+    if not rid or rid in seen_root_ids:
+        return
+    seen_root_ids.add(rid)
+    found_requested = True
+    rmeta = parse_meta(rr.get("metadata"))
+    step_by_id = {}
+    if dolt_query_both is not None:
+        root_value = sql_text(rid)
+        for st in dolt_query_both(
+            f"id != {root_value} "
+            f"AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.\"gc.root_bead_id\"')) = {root_value}"
+        ):
+            step_by_id[st["id"]] = st
+    for gb in graph_beads:
+        if gb["id"] != rid and gb["metadata"].get("gc.root_bead_id") == rid:
+            step_by_id[gb["id"]] = gb
+    steps = list(step_by_id.values())
+    ready_ids = _get_ready_ids()
+
+    convoy_ids = []
+    for ck in ("gc.input_convoy_id", "gc.var.convoy_id", "gc.mint.convoy_id"):
+        cv = rmeta.get(ck)
+        if isinstance(cv, str) and cv and cv not in convoy_ids:
+            convoy_ids.append(cv)
+
+    active_steps = []
+    ready_steps = []
+    waiting_steps = []
+    open_steps = 0
+    stalled = False
+
+    for st in steps:
+        st_status = st.get("status") or ""
+        if st_status == "closed":
+            continue
+        open_steps += 1
+        smeta = parse_meta(st.get("metadata"))
+        item = {
+            "id": st.get("id"),
+            "title": st.get("title"),
+            "status": st_status,
+            "assignee": st.get("assignee") or "",
+            "run_target": smeta.get("gc.run_target") or smeta.get("gc.routed_to") or "",
+        }
+        if st_status == "in_progress":
+            active_steps.append(item)
+            if item["assignee"] not in active_session_ids:
+                stalled = True
+                alerts.append(f"{sname}:{rid}: step {item['id']} in_progress with no live session ({item['assignee']})")
+        elif st_status == "open" and item["id"] in ready_ids:
+            ready_steps.append(item)
+        else:
+            waiting_steps.append(item)
+
+    if rr.get("status") != "closed" and open_steps == 0:
+        stalled = True
+        alerts.append(f"{sname}:{rid}: open workflow root has 0 open child steps (orphaned/stalled)")
+
+    workflows.append({
+        "scope": sname,
+        "id": rid,
+        "title": rr.get("title"),
+        "status": rr.get("status"),
+        "convoys": convoy_ids,
+        "active_steps": active_steps,
+        "ready_steps": ready_steps,
+        "waiting_steps": waiting_steps,
+        "stalled": stalled,
+    })
 
 for sname, spath in scopes:
     try:
         db = database(spath, host, port)
-        def query_both(where_sql: str, db=db):
+        def query_both(where_sql: str, db=db, spath=spath):
             return [
                 row for tbl in ("issues", "wisps") for row in dolt_sql(
-                    db, "SELECT id, title, status, issue_type, assignee, updated_at, metadata "
-                    f"FROM {tbl} WHERE {where_sql}"
+                    host, port, db,
+                    "SELECT id, title, status, issue_type, assignee, updated_at, metadata "
+                    f"FROM {tbl} WHERE {where_sql}",
+                    root=spath, city=city_dir,
                 )
             ]
 
-        # Open human mail / gates (issues + wisps)
-        seen_gate_ids = set()
+        # Open human gates / human-assigned beads (issues + wisps)
         mail_rows = query_both(
             "status != 'closed' AND (assignee = 'human' OR issue_type = 'gate')"
         )
@@ -196,84 +301,46 @@ for sname, spath in scopes:
                 "AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.\"gc.kind\"')) = 'workflow'"
             )
 
-        ready_ids = set()
-        if root_rows:
-            args = ["bd"]
-            if sname != "hq":
-                args += ["--rig", sname]
-            ready = gc_result(args + ["ready", "--limit", "0", "--include-ephemeral",
-                                      "--has-metadata-key", "gc.root_bead_id"])
-            if not isinstance(ready, list) or any(
-                not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in ready
-            ):
-                raise ValueError("invalid ready-work result")
-            ready_ids = {row["id"] for row in ready}
-
         for rr in root_rows:
-            found_requested = True
-            rid = rr.get("id")
-            rmeta = parse_meta(rr.get("metadata"))
-            root_value = sql_text(rid)
-
-            # Child steps referencing gc.root_bead_id = rid (issues + wisps)
-            steps = query_both(
-                f"id != {root_value} "
-                f"AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.\"gc.root_bead_id\"')) = {root_value}"
-            )
-
-            # Convoys / anchors linked via gc.input_convoy_id or dependencies
-            convoy_ids = []
-            for ck in ("gc.input_convoy_id", "gc.var.convoy_id", "gc.mint.convoy_id"):
-                cv = rmeta.get(ck)
-                if isinstance(cv, str) and cv and cv not in convoy_ids:
-                    convoy_ids.append(cv)
-
-            active_steps = []
-            ready_steps = []
-            waiting_steps = []
-            open_steps = 0
-            stalled = False
-
-            for st in steps:
-                st_status = st.get("status") or ""
-                if st_status == "closed":
-                    continue
-                open_steps += 1
-                smeta = parse_meta(st.get("metadata"))
-                item = {
-                    "id": st.get("id"),
-                    "title": st.get("title"),
-                    "status": st_status,
-                    "assignee": st.get("assignee") or "",
-                    "run_target": smeta.get("gc.run_target") or smeta.get("gc.routed_to") or "",
-                }
-                if st_status == "in_progress":
-                    active_steps.append(item)
-                    if item["assignee"] not in active_session_ids:
-                        stalled = True
-                        alerts.append(f"{sname}:{rid}: step {item['id']} in_progress with no live session ({item['assignee']})")
-                elif st_status == "open" and item["id"] in ready_ids:
-                    ready_steps.append(item)
-                else:
-                    waiting_steps.append(item)
-
-            if rr.get("status") != "closed" and open_steps == 0:
-                stalled = True
-                alerts.append(f"{sname}:{rid}: open workflow root has 0 open child steps (orphaned/stalled)")
-
-            workflows.append({
-                "scope": sname,
-                "id": rid,
-                "title": rr.get("title"),
-                "status": rr.get("status"),
-                "convoys": convoy_ids,
-                "active_steps": active_steps,
-                "ready_steps": ready_steps,
-                "waiting_steps": waiting_steps,
-                "stalled": stalled,
-            })
+            _process_root(sname, rr, query_both)
     except Exception as e:
         print(f"workflow-status: failed querying {sname}: {e}", file=sys.stderr)
+        sys.exit(2)
+
+# Split-city graph store: gates, workflow roots, and steps.
+if has_graph_store:
+    try:
+        for gb in graph_beads:
+            if gb["status"] != "closed" and (gb["assignee"] == "human" or gb["issue_type"] == "gate"):
+                if not _graph_matches_rig(gb, rig_filter):
+                    continue
+                mid = gb["id"]
+                if mid not in seen_gate_ids:
+                    seen_gate_ids.add(mid)
+                    scope_label = str(gb["metadata"].get("gc.var.rig_name") or rig_filter or "hq")
+                    human_gates.append({
+                        "scope": scope_label,
+                        "id": mid,
+                        "title": gb["title"],
+                        "type": gb["issue_type"],
+                        "assignee": gb["assignee"],
+                        "status": gb["status"],
+                    })
+                    alerts.append(f"{scope_label}: open human gate/mail {mid} ({gb['title']})")
+        for gb in graph_beads:
+            if gb["metadata"].get("gc.kind") != "workflow":
+                continue
+            if root_id:
+                if gb["id"] != root_id:
+                    continue
+            elif gb["status"] == "closed":
+                continue
+            if not _graph_matches_rig(gb, rig_filter):
+                continue
+            scope_label = str(gb["metadata"].get("gc.var.rig_name") or rig_filter or "hq")
+            _process_root(scope_label, gb)
+    except Exception as e:
+        print(f"workflow-status: failed inspecting graph store: {e}", file=sys.stderr)
         sys.exit(2)
 
 if root_id and not found_requested:

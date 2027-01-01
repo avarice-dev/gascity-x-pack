@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Claude Code PreToolUse hook (Bash):
-# Block raw `bd close` / `gc bd close` calls without --reason or on uninspectable
+# Block raw `bd close`/`bd done` / `gc bd close`/`gc bd done` calls without --reason or on uninspectable
 # beads, workflow/epic/molecule containers, or beads assigned to another session.
 set -eu
 
@@ -24,9 +24,9 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || tr
 
 [ -n "$CMD" ] || allow_exit
 
-# Fast-path: exit immediately with zero python3 spawn unless command may invoke bd close.
+# Fast-path: exit immediately with zero python3 spawn unless command may invoke bd close/done.
 case "$CMD" in
-  *bd*close*) ;;
+  *bd*close*|*bd*done*) ;;
   *) allow_exit ;;
 esac
 
@@ -157,8 +157,9 @@ SHELL_NAMES = {"sh", "bash", "dash", "zsh", "ksh"}
 
 GC_VAL_FLAGS = {"--city", "--city-name", "--city-url", "--context", "--rig", "--json-schema"}
 BD_VAL_FLAGS = {
-    "-r", "--reason", "--reason-file", "--rig", "--actor", "--db", "--database", "--session",
-    "-C", "--directory", "--city", "--city-name", "--city-url", "--context",
+    "-r", "--reason", "--reason-file", "-m", "--message", "--resolution", "--comment",
+    "--rig", "--actor", "--db", "--database", "--session", "--if-revision",
+    "-C", "--directory", "-R", "--remote", "--city", "--city-name", "--city-url", "--context",
     "--dolt-auto-commit", "--cpu-profile", "--mem-profile",
 }
 BD_BOOL_FLAGS = {
@@ -362,7 +363,7 @@ while work and steps < max_steps:
         else:
             i += 1
 
-    if i >= len(seg) or seg[i] != "close":
+    if i >= len(seg) or seg[i] not in ("close", "done"):
         continue
     i += 1
 
@@ -376,12 +377,12 @@ while work and steps < max_steps:
                 end_of_opts = True
                 i += 1
                 continue
-            if tok in ("-r", "--reason", "--reason-file"):
+            if tok in ("-r", "--reason", "--reason-file", "-m", "--message", "--resolution", "--comment"):
                 if i + 1 < len(seg) and seg[i + 1].strip():
                     has_reason = True
                 i += 2
                 continue
-            if tok.startswith("--reason=") or tok.startswith("-r=") or tok.startswith("--reason-file="):
+            if tok.startswith(("--reason=", "-r=", "--reason-file=", "-m=", "--message=", "--resolution=", "--comment=")):
                 val = tok.split("=", 1)[1]
                 if val.strip():
                     has_reason = True
@@ -403,7 +404,7 @@ while work and steps < max_steps:
                 short = tok[1:]
                 consumed_next = False
                 for idx_c, ch in enumerate(short):
-                    if ch == "r":
+                    if ch in ("r", "m"):
                         rest = short[idx_c + 1 :]
                         if rest.startswith("="):
                             if rest[1:].strip():
@@ -416,7 +417,7 @@ while work and steps < max_steps:
                                 has_reason = True
                             consumed_next = True
                         break
-                    if ch == "C":
+                    if ch in ("C", "R"):
                         if not short[idx_c + 1 :] and i + 1 < len(seg):
                             consumed_next = True
                         break

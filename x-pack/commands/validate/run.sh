@@ -183,19 +183,17 @@ if py_fails:
 else:
     record("python-syntax", "pass", f"{checked_python} Python files and embedded blocks compiled", 0)
 
-# 3. JSON validity on overlay/hook files
-json_targets = [
-    pack_dir / "overlay" / "per-provider" / "claude" / ".claude" / "settings.json",
-]
+# 3. JSON validity on all overlay JSON files
+overlay_dir = pack_dir / "overlay"
+json_targets = sorted(overlay_dir.rglob("*.json")) if overlay_dir.is_dir() else []
 json_fails = []
+if not json_targets:
+    json_fails.append("no *.json files found under overlay/")
 for jf in json_targets:
-    if not jf.is_file():
-        json_fails.append(f"missing {rel_label(jf)}")
-    else:
-        try:
-            json.loads(jf.read_text())
-        except Exception as e:
-            json_fails.append(f"{rel_label(jf)}: {e}")
+    try:
+        json.loads(jf.read_text(encoding="utf-8"))
+    except Exception as e:
+        json_fails.append(f"{rel_label(jf)}: {e}")
 
 if json_fails:
     record("overlay-json", "fail", "; ".join(json_fails), 1)
@@ -329,7 +327,7 @@ else:
     try:
         st = subprocess.run(
             [gc_bin, "status", "--city", str(city_dir), "--json"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=30,
         )
         if st.returncode == 0 and st.stdout.strip():
             st_data = json.loads(st.stdout)
@@ -352,6 +350,10 @@ else:
         [gc_bin, "doctor", "--city", str(city_dir), "--json"],
         capture_output=True, text=True,
     )
+    # Audited v1.6.0 doctor checks — none are supervisor-only, so all stay enforced when stopped:
+    # bd-version-range, bd-schema, shared-bead-store, legacy-delivery, daemon-session-reconciler,
+    # v2-demand-ready, mcp-adoption, dolt-compact-state, scale-check-work-query-correspondence,
+    # work-store-full-scan.
     STOPPED_CITY_CHECKS = {
         "controller",
         "supervisor-http-api",

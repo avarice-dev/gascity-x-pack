@@ -86,7 +86,18 @@ def check_required_claude_hooks(data, label: str):
         if not any(needle in c for c in cmds_by_ev.get(ev, [])):
             fails.append(f"{label}: {ev} missing required hook script {needle}")
 
-c_src = load_json(src_claude, "source claude overlay")
+overlay_dir = pack_dir / "overlay"
+overlay_json = {}
+if overlay_dir.is_dir():
+    for jp in sorted(overlay_dir.rglob("*.json")):
+        if not jp.is_file():
+            continue
+        rel = jp.relative_to(pack_dir)
+        overlay_json[jp.resolve()] = load_json(jp, str(rel))
+
+c_src = overlay_json.get(src_claude.resolve())
+if not src_claude.is_file():
+    fails.append(f"missing source claude overlay: {src_claude}")
 check_hook_commands(c_src, "source claude overlay")
 check_required_claude_hooks(c_src, "source claude overlay")
 

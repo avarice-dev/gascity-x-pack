@@ -6,20 +6,20 @@ Provider-agnostic Gas City v2 **mono-pack** bundling persistent coordinator and 
 
 | Path | Purpose |
 |---|---|
-| [`x-pack/`](x-pack/README.md) | The self-contained Gas City v2 pack (28 provider-agnostic agents, 13 formulas, 8 orders, 8 commands, 10 doctor checks, hooks, and 14 skills). |
-| [`city.toml.example`](city.toml.example) | Portable starter `city.toml` covering the critical city-level settings not captured in a pack (providers, ACP/Herdr split, external Dolt, event rotation, order skips/overrides, and `[[patches.agent]]` bindings). |
+| [`x-pack/`](x-pack/README.md) | The self-contained Gas City v2 pack (27 provider-agnostic agents: 25 workers + mayor + rig-owner, 13 formulas, 7 orders, 7 commands, 10 doctor checks, hooks, and 14 skills). |
+| [`city.toml.example`](city.toml.example) | Portable starter `city.toml` covering the critical city-level settings not captured in a pack (providers, ACP/tmux split, split storage, external Dolt, event rotation, order skips/overrides, and `[[patches.agent]]` bindings). |
 | [`REQUIREMENTS.md.example`](REQUIREMENTS.md.example) | Sanitized starter `docs/REQUIREMENTS.md` (`requirements.v1` schema) showing the canonical frontmatter, component globs/verify commands, and `SYS-*` / `NG-*` / `<COMP>-*` contract validated by `gc_ops.py`. |
 | [`AGENTS.md.example`](AGENTS.md.example) | Generalized starter `AGENTS.md` for target rigs covering commands/gates, comment and prose conciseness, zero-provenance rules, `docs/REQUIREMENTS.md` discipline, and git-ignore hygiene. |
 
-Provider, model, session mode (`herdr` vs `acp`), and idle-drain settings are intentionally managed at the city level via `[[patches.agent]]` in `city.toml`, so a single pack works for single-provider and multi-provider cities alike.
+Provider, model, session mode (`tmux` vs `acp`), and idle-drain settings are intentionally managed at the city level via `[[patches.agent]]` in `city.toml`, so a single pack works for single-provider and multi-provider cities alike.
 
 ## Branches & Gas City Compatibility
 
 | Branch | Purpose |
 |---|---|
 | `main` | Active development. |
-| `release/1.5` | Compatibility line for Gas City `1.5.x` (current). |
-| `release/1.6` | Compatibility line for Gas City `1.6.x` (created when Gas City `1.6` releases). |
+| `release/1.5` | Compatibility line for Gas City `1.5.x`. |
+| `release/1.6` | Compatibility line for Gas City `1.6.x` (current). |
 
 ## Getting Started
 

@@ -24,17 +24,23 @@ default = "x."
 description = "Worker role (base name; binding prefix applied automatically)."
 default = "ce-work"
 
+[[scope]]
+name = "compound-work"
+body = "body"
+members = ["prepare-worktree", "implement"]
+on_fail = "abort_scope"
+
 [[steps]]
 id = "prepare-worktree"
 title = "Prepare isolated item worktree"
-metadata = { "gc.run_target" = "{{binding_prefix}}run-operator", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}run-operator" }
 description_file = "../assets/workflows/compound-work/prepare-worktree.md"
 
 [[steps]]
 id = "implement"
 title = "Implement work item, verify gates, and close anchor"
 needs = ["prepare-worktree"]
-metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.artifact.schema" = "gc.build.implementation-summary.v1", "gc.verify.mode" = "item", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "build", "gc.scope_ref" = "body", "gc.scope_role" = "member", "gc.on_fail" = "abort_scope" }
+metadata = { "gc.run_target" = "{{binding_prefix}}{{worker_target}}", "gc.artifact.schema" = "gc.build.implementation-summary.v1", "gc.verify.mode" = "item", "gc.guard.mode" = "gate", "gc.guard.bundle" = "work", "gc.transition.action" = "close-anchor", "gc.transition.pre_checks" = "build-artifact-valid.sh,worktree-commit-hygiene.sh,verify-project.sh,repo-guard-check.sh", "gc.step.required_checks" = "clean_git", "gc.transition.mode" = "build" }
 description_file = "../assets/workflows/compound-work/implement.md"
 
 [steps.check]
@@ -50,4 +56,3 @@ id = "body"
 title = "Compound work item body scope"
 needs = ["implement"]
 description = "Scope latch so a failed prepare-worktree aborts implement instead of cascading."
-metadata = { "gc.kind" = "scope", "gc.scope_name" = "compound-work", "gc.scope_role" = "body" }

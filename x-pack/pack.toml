@@ -2,7 +2,7 @@
 name = "x-pack"
 version = "0.1.0"
 description = "Compound Engineering multi-agent workflows, coordinators, operational orders, CLI commands, doctor checks, and skills for Gas City"
-requires_gc = ">=1.5.1"
+requires_gc = ">=1.6.0"
 schema = 2
 
 [agent_defaults]

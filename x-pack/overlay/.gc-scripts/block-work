@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Record a blocker comment and note on this session's active step bead without closing it.
+# Record a blocker reason and claim marker on this session's active step bead without closing it.
 # Usage:
 #   block-work [-h|--help] [--meta key=value]... [--] "<blocker reason (>= 10 chars)>"
 set -euo pipefail
@@ -103,18 +103,18 @@ if [ -z "$BEAD_ID" ]; then
   exit 1
 fi
 
-# Batch all metadata updates (including blocker marker) into one guarded gc_bd update call
-# before adding the comment so a reassignment race writes nothing to another worker's bead.
+# Batch all metadata updates (including blocker marker and reason) into one guarded gc_bd update call
+# so a reassignment race writes nothing to another worker's bead.
 UPDATE_ARGS=()
 for kv in "${META_ARGS[@]}"; do
   [ -n "$kv" ] || continue
   UPDATE_ARGS+=(--set-metadata "$kv")
 done
 UPDATE_ARGS+=(--set-metadata "$BLOCKED_CLAIM_KEY=$(claim_token)")
+UPDATE_ARGS+=(--set-metadata "gc.blocked_reason=$REASON")
 
-if ! gc_bd update "$BEAD_ID" --if-status=in_progress --if-assignee="$STEP_ASSIGNEE" --append-notes "BLOCKED: $REASON" "${UPDATE_ARGS[@]}" >/dev/null; then
+if ! gc_bd update "$BEAD_ID" --if-status=in_progress --if-assignee="$STEP_ASSIGNEE" "${UPDATE_ARGS[@]}" >/dev/null; then
   echo "ERROR: step bead $BEAD_ID is no longer in_progress for this assignee; refusing to record blocker" >&2
   exit 1
 fi
-gc_bd comments add "$BEAD_ID" "BLOCKED: $REASON"
 echo "Recorded blocker on $BEAD_ID (bead remains open/in_progress). You may end your turn."

@@ -66,10 +66,12 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from city_dolt import database, endpoint, sql_rows
+from city_dolt import database, dolt_sql_command, endpoint, sql_rows
+from cleanup_stores import graph_sqlite_path
 
 city_dir = Path(sys.argv[1])
 host, port = endpoint(city_dir)
+is_split = graph_sqlite_path(city_dir) is not None
 data_dir = Path(sys.argv[2])
 json_mode = sys.argv[3] == "1"
 do_gc = sys.argv[4] == "1"
@@ -80,6 +82,8 @@ report = {
     "service_active": "unknown",
     "sql_ok": False,
     "latency_ms": None,
+    "storage_mode": "split" if is_split else "single",
+    "counts_scope": "work-store (Dolt)",
     "data_dir": str(data_dir),
     "disk_usage": None,
     "databases": {},
@@ -90,14 +94,8 @@ report = {
 }
 
 def dolt_sql(db: str, query: str, timeout: int = 30):
-    cmd = [
-        "dolt", "--host", host, "--port", port,
-        "--user", "root", "--password", "", "--no-tls",
-    ]
-    if db:
-        cmd += ["--use-db", db]
-    cmd += ["sql", "-r", "json", "-q", query]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    cmd, env = dolt_sql_command(host, port, query, db=db or None, fmt="json", city=city_dir)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     return res.returncode, res.stdout.strip(), res.stderr.strip()
 
 # 1. systemd unit check
@@ -347,7 +345,7 @@ if do_gc:
         try:
             st = subprocess.run(
                 [gc_bin, "status", "--city", str(city_dir), "--json"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=30,
             )
             if st.returncode == 0 and st.stdout.strip():
                 payload = json.loads(st.stdout)
@@ -394,7 +392,10 @@ else:
     print(f"Service:  gascity-dolt.service ({report['service_active']})")
     print(f"SQL:      {host}:{port} ({'ok' if report['sql_ok'] else 'FAILED'}, {report['latency_ms']}ms)")
     print(f"Disk:     {report['disk_usage'] or 'unknown'} ({report['data_dir'] if report['disk_usage'] else 'no local DB directory'})")
-    print("Databases:")
+    if is_split:
+        print("Databases (work-store Dolt counts only; graph/sessions/messaging/orders/nudges live in .gc/store):")
+    else:
+        print("Databases (work-store Dolt counts):")
     for db, info in report["databases"].items():
         iss = ", ".join(f"{k}={v}" for k, v in sorted((info["issues"] or {}).items())) or ("unavailable" if info["issues"] is None else "none")
         wsp = ", ".join(f"{k}={v}" for k, v in sorted((info["wisps"] or {}).items())) or ("unavailable" if info["wisps"] is None else "none")

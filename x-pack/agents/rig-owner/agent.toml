@@ -1,3 +1,2 @@
 scope = "rig"
-pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
 option_defaults = { effort = "high" }

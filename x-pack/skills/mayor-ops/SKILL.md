@@ -42,7 +42,7 @@ In commands below, `<binding>` denotes the import binding under which this pack 
    | `docs-sweep` | `mode=full\|fact-check\|simplify`, `scope` (space-separated paths/globs or `all`), `include_archive=true`, `worker_target`, `artifact_root` (optional) | `docs/archive/README.md` stays editable even when `include_archive=false`. |
    | `simplify-sweep` | `mode=sweep\|audit\|diff`, `compare_ref`, `max_items` (default `5`), `base_ref`, `worker_target`, `artifact_root` (optional) | Defaults to `publish_mode=branch` (others default to `ff_local`); `mode=diff` requires `compare_ref`; `ff_local` requires `base_ref` to resolve to a local branch. |
 
-   > **Note on `worker_target` inheritance:** Gas City v1.5.1 `[steps.drain]` only auto-inherits `binding_prefix` — it does **not** forward parent launch vars such as `worker_target` to drained child workflows (`compound-work`, `compound-work-item`, `docs-sweep-edit`, `simplify-sweep-item`). `--var worker_target=...` applies only to in-formula and `expand_vars`-forwarded steps (`implement-tiny`, `integrate-implementation`, `apply-review-findings`, `fix-findings`, `resolve-findings`).
+   > **Note on `worker_target` inheritance:** Gas City v1.6.0 `[steps.drain]` only auto-inherits `binding_prefix` — it does **not** forward parent launch vars such as `worker_target` to drained child workflows (`compound-work`, `compound-work-item`, `docs-sweep-edit`, `simplify-sweep-item`). `--var worker_target=...` applies only to in-formula and `expand_vars`-forwarded steps (`implement-tiny`, `integrate-implementation`, `apply-review-findings`, `fix-findings`, `resolve-findings`).
 4. **Launch formulas (inspect target agents via `gc agent list --json` and formula vars via `gc formula show <formula-name> --json`):**
    ```bash
    gc sling <target-agent> <bead-or-convoy-id> --on <formula-name> \
@@ -87,22 +87,26 @@ python3 <rig>/.gc-scripts/gc_ops.py doc-prescan --repo <rig>
 
 ### Mayor ↔ Rig-Owner coordination signals
 - **Rig status & rollups:** Persistent `rig-owner` agents refresh `<rig>/.gc/status.txt` and write `rollup` beads (`severity:escalate` or `severity:info`, `rig:<name>`, `ref:<id>`) every ~3h. Inspect with `gc bd --rig <rig> list --label rollup --status open` or `cat <rig>/.gc/status.txt`.
-- **Hold label:** Open beads labeled `hold:mayor` are flagged by `gc doctor` (`check-acp-and-ralph`) so held items aren't forgotten.
+- **Manual pauses & `hold:mayor`:** Use `--status=blocked` for manual pauses. Workers rely on `gc 1.6.0` native split-safe `work_query` with no custom `hold:mayor` dispatch filtering; any open beads still labeled `hold:mayor` are surfaced by `gc doctor` (`check-acp-and-ralph`).
 
 ## 3. City Operations Commands (`gc <binding> <cmd>`) & Env Knobs
 
-Always prefer first-class commands over hand-rolled `gc bd` / `jq` / `herdr` pipelines. Discover all installed pack commands and flags live via `gc <binding> --help` and `gc <binding> <command> --help`. Commonly used flags:
+Always prefer first-class commands over hand-rolled `gc bd` / `jq` / `tmux` pipelines. Discover all installed pack commands and flags live via `gc <binding> --help` and `gc <binding> <command> --help`. Commonly used flags:
 - `gc <binding> workflow-status [root-id] [--rig <name>] [--json]` (also inspects closed roots)
 - `gc <binding> workflow-cleanup [--rig <name>] [--apply] [--json]` (dry-run by default)
 - `gc <binding> explain <bead-id> [--rig <name>] [--json]`
 - `gc <binding> rig-audit [--rig <name>] [--json]`
-- `gc <binding> dolt-status [--backup <abs-dir>] [--gc [--force]] [--json]` (`--backup` runs before `--gc`)
-- `gc <binding> herdr-recover [--apply] [--json]`
+- `gc <binding> dolt-status [--backup <abs-dir>] [--gc [--force]] [--json]` (`--backup` runs before `--gc`; back up `.gc/store` alongside Dolt)
 - Worker/hook helpers: `finish-work --allow-dirty` / `--meta k=v`, `block-work --meta k=v`, `workflow-meta --step get|set|dump`.
+
+v1.6.0 runtime prerequisites & constraints:
+- **Versions & storage:** `gc >= 1.6.0`, `bd >= 1.4.0, < 1.6.0` (verified on `1.5.1`), `Dolt >= 2.6.0`; run one-way `bd migrate schema` before `gc storage split --fleet-stopped`; keep one live city per bead store; back up `.gc/store` alongside Dolt.
+- **Reconciler v2 & MCP:** `max_session_age` is forbidden; `[session] progress_stall_timeout` is deprecated/ignored under v2; omit `[daemon] nudge_dispatcher = "supervisor"` on new split cities (keep only while draining legacy nudges); MCP servers live in `x-pack/mcp/serena.toml` (not a non-catalog `.mcp.json`).
+- **Active lookups & split reads:** Use `gc session list --state open` (never `--state all`), `gc ready`, and `gc beads list --format=json` for workflow/step beads (`gc bd ready` is refused on split cities).
 
 Key tunable `GC_*` environment variables (set in `city.toml` `[workspace.env]` or per-command):
 - **Orders:** `GC_DOCKER_PRUNE_UNLABELED=1` (opt `docker-cleanup` into host-wide pruning of unlabeled stopped containers/images >24h), `GC_STALLED_BEAD_THRESHOLD_SECONDS` (`1200`) / `GC_STALLED_BEAD_RENOTIFY_SECONDS` (`3600`) / `GC_STALLED_BEAD_RECIPIENT`, `GC_NOTIFY_WF_RECIPIENT` / `GC_NOTIFY_WF_LOOKBACK` (`5m`) / `GC_NOTIFY_WF_RETENTION` (`2h`), `GC_WORKFLOW_HYGIENE_CLEANUP_SECONDS` (`14400`), `GC_TRIAGE_NUDGE_TIMEOUT` (`15`).
-- **Hooks & overrides:** `GC_SKIP_HYGIENE=1` (bypass `hygiene_gate` in `finish-work`), `GC_STOP_HOOK_MAX` (`1`, max consecutive Stop-hook blocks on an open step bead), `GC_AUTO_TRUST_PROVIDERS=0` (disable `~/.claude.json` workspace auto-trust).
+- **Hooks & overrides:** `GC_SKIP_HYGIENE=1` (bypass `hygiene_gate` in `finish-work`), `GC_STOP_HOOK_MAX` (`1`, max consecutive Stop-hook blocks on an open step bead).
 
 ## 4. Definition-of-Done Checklists
 
@@ -110,16 +114,16 @@ Whenever you add, edit, or delete **any** city config, agent, order, formula, sc
 
 ### Adding or editing a persistent repo-owner or city agent (`<pack>/agents/<name>/`)
 - [ ] Name matches `^[a-z][a-z0-9_-]{0,17}$`; both `agent.toml` and `prompt.template.md` exist.
-- [ ] `pre_start` points to `{{.ConfigDir}}/assets/scripts/pre-start-trust.sh` and `install_agent_hooks` matches `provider`.
+- [ ] `install_agent_hooks` matches `provider` (`gc v1.6.0` handles Claude workspace trust dialogs natively; no `pre_start` trust script is needed).
 - [ ] If rig-scoped, set `scope = "rig"` and register a `[[named_session]]` in `pack.toml` (`mode = "on_demand"` or `"always"`; never combine `[[named_session]]` with `min_active_sessions`, and never set `sleep_after_idle` on `mode = "always"`).
 - [ ] `prompt.template.md` embeds `{{ template "gc-city-operator" . }}` (`docker-tools` is auto-appended via `pack.toml` `[agent_defaults]`) and instructs reading the rig's `AGENTS.md`.
 - [ ] Verified rendered prompt with `gc prime --strict <binding>.<name>` (or `<rig>/<binding>.<name>` if rig-scoped).
 
 ### Adding or editing a rig worker agent (`<pack>/agents/<name>/`)
-- [ ] Name matches `^[a-z][a-z0-9_-]{0,17}$` (keeps `<rig>-<name>` <= 32 chars for Herdr).
+- [ ] Name matches `^[a-z][a-z0-9_-]{0,17}$` (keeps `<rig>-<name>` concise for `tmux` session names).
 - [ ] Both `agent.toml` and `prompt.template.md` exist; no YAML `---` frontmatter in `prompt.template.md`.
 - [ ] Keep `x-pack/agents/*/agent.toml` provider/model/session/sleep_after_idle-agnostic; bind runtime choices in `city.toml` `[[patches.agent]]`. Never put secrets in `city.toml`.
-- [ ] Include the shared worker keys required by `doctor/check-agents-and-prompts/run.sh` (use a sibling `agent.toml` as reference).
+- [ ] Include the shared worker keys required by `doctor/check-agents-and-prompts/run.sh` (use a sibling `agent.toml` as reference). Do **not** set `max_session_age` (forbidden by Reconciler v2; omit `max_session_age_jitter` too). Omit `work_query` and `scale_check` to rely on `gc 1.6.0`'s native split-safe query (no custom `hold:mayor` dispatch filtering; use `--status=blocked` for manual pauses).
 - [ ] Verified rendered prompt with `gc prime --strict <rig>/<binding>.<name>`.
 
 ### Adding or editing an order (`<pack>/orders/<name>.toml`)

@@ -41,7 +41,7 @@ agents = cfg.get("Agents") or []
 
 name_re = re.compile(r"^[a-z][a-z0-9_-]{0,17}$")
 claude_model_re = re.compile(r"^claude-[0-9a-zA-Z._-]+$")
-valid_efforts = {"low", "medium", "high"}
+valid_efforts = {"low", "medium", "high", "xhigh"}
 hook_map = {
     "claude": "claude",
     "codex": "codex",
@@ -120,7 +120,7 @@ for a in agents:
 
     effort = opt.get("effort") or ""
     if effort and effort not in valid_efforts:
-        fails.append(f"agent {name!r} ({prov}) has invalid option_defaults.effort={effort!r} (want low|medium|high)")
+        fails.append(f"agent {name!r} ({prov}) has invalid option_defaults.effort={effort!r} (want low|medium|high|xhigh)")
 
 # 2. Verify the shared worker keys on x-pack/agents/*/agent.toml
 # Classify rig worker pools independently of work_query (exclude city-scoped agents
@@ -140,9 +140,8 @@ for pt_path in (city_dir / "pack.toml", pack_dir / "pack.toml"):
             pass
 
 required_worker_keys = [
-    "scope", "pre_start", "work_query",
+    "scope",
     "auto_reclaim_stale_claims", "assigned_work_defer_limit",
-    "max_session_age", "max_session_age_jitter",
 ]
 if local_agents_dir.is_dir():
     for adir in sorted(p for p in local_agents_dir.iterdir() if p.is_dir()):
@@ -152,6 +151,8 @@ if local_agents_dir.is_dir():
         data = tomllib.loads(atoml.read_text())
         if data.get("scope") == "city" or adir.name in named_session_templates:
             continue  # city coordinator or persistent named-session owner — not a rig worker pool
+        if "max_session_age" in data:
+            fails.append(f"x-pack/agents/{adir.name}/agent.toml sets forbidden max_session_age (rejected by Session Reconciler v2)")
         missing = [k for k in required_worker_keys if k not in data]
         if missing:
             fails.append(f"x-pack/agents/{adir.name}/agent.toml missing shared keys: {', '.join(missing)}")

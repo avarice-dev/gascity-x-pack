@@ -1,11 +1,7 @@
 description = "Compound Engineering code reviewer for institutional learnings"
 scope = "rig"
-pre_start = ['"{{.ConfigDir}}/assets/scripts/pre-start-trust.sh"']
-work_query = '"{{.RigRoot}}/.gc-scripts/worker-work-query.sh" "{{.Agent}}"'
 auto_reclaim_stale_claims = true
 assigned_work_defer_limit = 5
-max_session_age = "4h"
-max_session_age_jitter = "20m"
 
 [option_defaults]
 effort = "low"

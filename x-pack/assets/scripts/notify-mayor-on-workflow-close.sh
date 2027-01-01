@@ -150,6 +150,21 @@ queue_retry() {
     fi
 }
 
+MAX_NUDGE_BYTES=15360
+
+truncate_nudge() {
+    local msg="$1"
+    local suffix=$'\n[truncated]'
+    local byte_len
+    byte_len="$(LC_ALL=C printf '%s' "$msg" | wc -c)"
+    if [ "$byte_len" -le "$MAX_NUDGE_BYTES" ]; then
+        printf '%s' "$msg"
+        return 0
+    fi
+    local keep=$((MAX_NUDGE_BYTES - ${#suffix}))
+    printf '%s' "$msg" | python3 -c 'import sys; data = sys.stdin.buffer.read(); keep = int(sys.argv[1]); suffix = sys.argv[2].encode("utf-8"); sys.stdout.buffer.write(data[:keep].decode("utf-8", "ignore").encode("utf-8") + suffix)' "$keep" "$suffix"
+}
+
 if [ -n "$CANDIDATE_IDS" ]; then
     while IFS= read -r bead_id; do
         [ -n "$bead_id" ] || continue
@@ -161,7 +176,7 @@ if [ -n "$CANDIDATE_IDS" ]; then
 
         set_rig_args "$bead_id"
         # Two-step capture: check bd show exit code explicitly before jq parsing.
-        if ! RAW_BEAD="$("$GC_BIN" --city "$CITY" bd show "$bead_id" ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} --json 2>/dev/null)"; then
+        if ! RAW_BEAD="$("$GC_BIN" --city "$CITY" bd ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} show "$bead_id" --json 2>/dev/null)"; then
             queue_retry "$bead_id" "$MAX_EMPTY_RETRIES" "failed to read bead"
             continue
         fi
@@ -207,6 +222,7 @@ Final report: $FINAL_REPORT"
         [ -n "$REASON" ] && MSG="$MSG
 Close reason: $REASON"
 
+        MSG="$(truncate_nudge "$MSG")"
         if ensure_mayor_recipient && "$GC_BIN" --city "$CITY" session nudge "$RECIPIENT" "$MSG" >/dev/null; then
             STATE="$(printf '%s' "$STATE" | jq -c --arg k "$bead_id" --arg now "$NOW" '.sent[$k] = $now')"
             NOTIFIED=$((NOTIFIED + 1))

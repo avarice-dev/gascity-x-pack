@@ -114,7 +114,7 @@ def pack_sessions(city_dir, pack_dir, agent, gc_bin="gc"):
     """Open sessions backed by this pack's `<binding>.<agent>` template."""
     bindings = resolve_bindings(city_dir, pack_dir, gc_bin)
     matches = []
-    for session in _gc_list(gc_bin, city_dir, ["session", "list", "--state", "all"], "sessions"):
+    for session in _gc_list(gc_bin, city_dir, ["session", "list", "--state", "open"], "sessions"):
         template = session.get("template") or ""
         rig, _, leaf = template.rpartition("/")
         binding, _, name = leaf.rpartition(".")

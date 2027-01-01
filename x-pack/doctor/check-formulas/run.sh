@@ -158,6 +158,42 @@ def check_step_targets(steps, fname, defaults_list):
         if isinstance(st.get("loop"), dict) and isinstance(st["loop"].get("body"), list):
             check_step_targets(st["loop"]["body"], fname, defaults_list)
 
+def check_scopes(scopes, step_ids, fname):
+    if scopes is None:
+        return
+    if not isinstance(scopes, list) or not all(isinstance(s, dict) for s in scopes):
+        fails.append(f"{fname}: [[scope]] must be a TOML array of tables")
+        return
+    for idx, sc in enumerate(scopes):
+        sname = sc.get("name")
+        if not isinstance(sname, str) or not sname.strip():
+            fails.append(f"{fname}: scope[{idx}] missing non-empty name")
+            sname = f"scope[{idx}]"
+        body = sc.get("body")
+        if not isinstance(body, str) or not body.strip():
+            fails.append(f"{fname}: scope {sname!r} missing non-empty body step id")
+        elif body not in step_ids:
+            fails.append(f"{fname}: scope {sname!r} body {body!r} has no matching step")
+        members = sc.get("members")
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) and m.strip() for m in members):
+            fails.append(f"{fname}: scope {sname!r} must declare non-empty members list")
+        else:
+            for m in members:
+                if m not in step_ids:
+                    fails.append(f"{fname}: scope {sname!r} member {m!r} has no matching step")
+        teardown = sc.get("teardown")
+        if teardown is not None:
+            if not isinstance(teardown, list) or not all(isinstance(t, str) and t.strip() for t in teardown):
+                fails.append(f"{fname}: scope {sname!r} teardown must be a list of step ids")
+            else:
+                for t in teardown:
+                    if t not in step_ids:
+                        fails.append(f"{fname}: scope {sname!r} teardown {t!r} has no matching step")
+        on_fail = sc.get("on_fail")
+        if on_fail is not None and on_fail != "" and on_fail != "abort_scope":
+            fails.append(f"{fname}: scope {sname!r} unsupported on_fail={on_fail!r} (expected 'abort_scope')")
+
+
 fdir = pack_dir / "formulas"
 formulas = sorted(fdir.glob("*.toml"))
 if not formulas:
@@ -195,8 +231,12 @@ for fp in formulas:
         defaults_list = [dict(base_defaults, binding_prefix=b) for b in pack_bindings]
     else:
         defaults_list = [base_defaults]
-    check_step_targets(data.get("steps") or [], fp.name, defaults_list)
-    check_step_targets(data.get("template") or [], fp.name, defaults_list)
+    steps = data.get("steps") or []
+    templates = data.get("template") or []
+    top_ids = {st.get("id") for st in (steps + templates) if isinstance(st, dict) and isinstance(st.get("id"), str)}
+    check_scopes(data.get("scope"), top_ids, fp.name)
+    check_step_targets(steps, fp.name, defaults_list)
+    check_step_targets(templates, fp.name, defaults_list)
 
 if fails:
     print(f"Formulas check failed ({len(fails)} issue(s)): " + "; ".join(fails[:3]))

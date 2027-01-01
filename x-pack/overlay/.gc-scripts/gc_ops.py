@@ -3028,8 +3028,9 @@ def _workflow_worktree_claims(root_id: str, root: Mapping[str, Any]) -> tuple[se
             for p in item_paths:
                 if os.path.isabs(p):
                     recorded_heads.setdefault(os.path.realpath(p), set()).add(sha)
+    # Step beads live in the relocated graph store on split cities: use split-aware _list_root_beads().
     # Step beads count for their ids only: their work_dir can be any agent's checkout.
-    steps = _list_beads("--metadata-field", f"gc.root_bead_id={root_id}")
+    steps = _list_root_beads(root_id)
     ids = {root_id} | {str(b["id"]) for b in [*items, *steps] if b.get("id")}
     return ids, {os.path.realpath(p) for p in paths if os.path.isabs(p)}, recorded_heads
 
@@ -3048,7 +3049,7 @@ def _live_session_dirs() -> list[str]:
             os.path.realpath(path)
             for row in sessions
             if not (row.get("closed") or row.get("state") == "closed")
-            # worker_dir is the process cwd; the supervisor API reports work_dir only.
+            # Include both work_dir and worker_dir (the process cwd).
             for path in (row.get("work_dir"), row.get("worker_dir"))
             if path
         ]
@@ -3733,7 +3734,6 @@ def cmd_mint_convoy(args: argparse.Namespace) -> int:
         return EXIT_OK
 
     convoy_meta: dict[str, str] = {
-        "gc.root_bead_id": root_id,
         "gc.mint.mode": mode,
         "gc.mint.namespace": ns,
         "gc.parent_workflow_id": root_id,
@@ -4185,8 +4185,7 @@ def _extract_enclosing_attempt(step_meta: Mapping[str, Any]) -> str:
     """Attempt of the innermost enclosing loop, then GC_ITERATION, then the bead's own attempt."""
     matches = _SCOPE_ITER_RE.findall(_meta_str(step_meta, "gc.scope_ref"))
     if not matches:
-        # gc v1.5.1 re-spawns a nested ralph's first iteration (outer iteration 2+) without a
-        # scope_ref and with gc.attempt=1; only its step_ref names the enclosing iteration.
+        # Fallback: derive the enclosing iteration from gc.step_ref when gc.scope_ref is absent.
         matches = _SCOPE_ITER_RE.findall(re.sub(r"\.(?:iteration|attempt)\.\d+$", "", _meta_str(step_meta, "gc.step_ref")))
     if matches:
         return matches[-1]
@@ -4798,8 +4797,8 @@ def _owner_bead(
     own_ref, own_step = _meta_str(check_meta, "gc.step_ref"), _meta_str(check_meta, "gc.step_id")
     if not own_ref or not own_step:
         raise ValueError("the check step has no gc.step_ref / gc.step_id to bind the owner step to")
-    # gc v1.5.1 prefixes the formula name onto a control's ref but not onto first-iteration bodies,
-    # and on attempt >= 2 passes the iteration subject bead whose ref already ends in .iteration.<N>.
+    # A control bead's step_ref may carry the formula-name prefix while a first-iteration body does not;
+    # on attempt >= 2 the check may receive the iteration subject bead already suffixed with .iteration.<N>.
     iter_suffix = f".iteration.{attempt}"
     step_id_clean = own_step[: -len(iter_suffix)] if own_step.endswith(iter_suffix) else own_step
     bases = list(dict.fromkeys((own_ref, own_step)))
@@ -5391,13 +5390,19 @@ def _set_root_meta(root_id: str, updates: Sequence[str]) -> None:
 
 
 def _current_root_id() -> str:
+    # Delegate to current-bead, which resolves split-storage active steps via lib-worker-env.sh.
     proc = subprocess.run(
         [str(Path(__file__).resolve().parent / "current-bead"), "--json"], capture_output=True, text=True, check=False
     )
+    if proc.returncode != 0:
+        raise OpsError(f"could not resolve the workflow root bead: {proc.stderr.strip() or proc.stdout.strip()}")
     try:
-        return str(json.loads(proc.stdout)["metadata"]["gc.root_bead_id"])
+        root_id = json.loads(proc.stdout)["metadata"]["gc.root_bead_id"]
     except (ValueError, KeyError, TypeError) as exc:
         raise OpsError(f"could not resolve the workflow root bead: {proc.stderr.strip()}") from exc
+    if not isinstance(root_id, str) or not root_id.strip():
+        raise OpsError("active step bead has no gc.root_bead_id metadata")
+    return root_id.strip()
 
 
 def cmd_publish(args: argparse.Namespace) -> int:

@@ -1,10 +1,10 @@
 # x-pack
 
-`x-pack` is a Gas City v2 **mono-pack** with provider-, model-, and session-agnostic agent roles: import it, and bind runtime settings (`provider`, `model`, `session = "acp"` or `"herdr"`, `sleep_after_idle`) in `city.toml` via `[[patches.agent]]`. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
+`x-pack` is a Gas City v2 **mono-pack** with provider-, model-, and session-agnostic agent roles: import it, and bind runtime settings (`provider`, `model`, `session = "acp"` or `"tmux"`, `sleep_after_idle`) in `city.toml` via `[[patches.agent]]`. Beyond the built-in `core` and `bd` packs, it needs only the [prerequisites](IMPLEMENT.md#prerequisites). It bundles:
 
-- 28 agnostic agent roles (coordinator, rig-owner, operator, researchers, skill workers, and structured JSON reviewers)
+- 27 agnostic agent roles (25 workers + mayor + rig-owner)
 - 13 Compound Engineering build, bugfix, review, docs, simplification, and research formulas
-- 8 city-scoped operational orders, 8 CLI commands, and 10 doctor checks
+- 7 city-scoped operational orders, 7 CLI commands, and 10 doctor checks
 - `python3` operational CLI (`overlay/.gc-scripts/gc_ops.py`, stdlib + `PyYAML`) and POSIX `sh` hook/check wrappers
 - Claude Code hook overlay and 14 bundled skills
 
@@ -34,7 +34,7 @@ To adopt `x-pack` in a city, follow [IMPLEMENT.md](IMPLEMENT.md).
 
 ### Consolidated Tooling (`overlay/.gc-scripts/`)
 
-All Gas City operational scripts, formula `[steps.check]` gates, hooks, orders, and doctor checks run **`python3` directly (stdlib + `PyYAML`, zero `uv`)** because `gc v1.5.1` `conditionPATH()` strips `uv`. Target-repo Python work (project tests, linters, `discover-gates` output for Python rigs, and `tests/run.py`) stays **`uv`-first**.
+All Gas City operational scripts, formula `[steps.check]` gates, hooks, orders, and doctor checks run **`python3` directly (stdlib + `PyYAML`, zero `uv`)** because `gc v1.6.0` `conditionPATH()` strips `uv`. Target-repo Python work (project tests, linters, `discover-gates` output for Python rigs, and `tests/run.py`) stays **`uv`-first**.
 
 - **`gc_ops.py`** — operational CLI (stdlib + `PyYAML`) covering requirements (`resolve`, `validate`, `query`, `diff-guard`), hygiene (`stale-refs`, `gate`, `audit`), language-agnostic verification (`discover-gates`, `run-gates`, `validate-verify-evidence`), anchor completion (`complete-anchor`), hooks (`hook-pre`, `hook-post`), review/docs/sweep tooling (`select-lanes`, `review-ledger`, `doc-prescan`, `integrate-docs`, `integrate-code`, `prepare-sweep`, `validate-context`, `validate-verdict`, `findings-mechanics`), workflow utilities (`repo-map`, `receipt`, `teardown`, `mint-convoy`, `resolve-context`, `evaluate-approval`, `publish`).
 - **`finish-work`** — closes the session's own step bead; `gc.step.required_checks` (`clean_git`, `hygiene_gate`) selects the checks it runs first.
@@ -72,7 +72,6 @@ Replace `x` with your chosen `[imports.<binding>]` name if you import under anot
 | `workflow-cleanup` | Dry-run or clean up orphaned convoys, stale routes, closed-bead worktrees, and stale `in_progress` wisps |
 | `rig-audit` | Audit rig registration, routes, Dolt endpoints, hook overlays, `gc_ops.py audit --summary`, `doc-prescan`, and unmerged branches |
 | `dolt-status` | Inspect external Dolt latency, DB counts, disk usage, backups, and GC |
-| `herdr-recover` | Detect and recover stalled Herdr startup prompts |
 
 ### Doctor Checks (`doctor/`)
 
@@ -87,14 +86,13 @@ Cooldown intervals are minimum eligibility windows between runs, not wall-clock 
 | `docker-cleanup` | cooldown 4h | Prune stopped `gc.managed=true` containers and unused networks | Yes: removes Docker resources |
 | `external-dolt-compactor` | cooldown 6h | Delegate to `gc dolt compact` to flatten history past `gc-compact-base` and run GC | Yes: rewrites history |
 | `external-dolt-health` | cooldown 15m | Probe Dolt reachability, bead counts, and endpoint parity (`reserved_dispatch = false`) | No |
-| `herdr-enter-recovery` | event `session.woke` | Recover a stalled Herdr startup prompt (fast-exits `0` if no Herdr markers exist) | Yes: sends Enter / deletes markers |
 | `notify-mayor-on-stalled-bead` | cooldown 15m | Detect stalled workflow beads (including ACP sessions without transcripts), ACP silence, and claim contention; wake mayor via `gc session nudge` | Nudges mayor |
 | `notify-mayor-on-workflow-close` | event `bead.closed` | Notify mayor on closed workflows and failed drain/finalize steps via `gc session nudge` (bounded retries) | Nudges mayor |
 | `rig-owner-triage` | cooldown 3h | Nudge active/asleep rig-owners on non-suspended rigs to survey (`timeout = "120s"`) | Wakes sessions |
 | `workflow-hygiene` | cooldown 15m | Clear stale `gc.routed_to`, migrate open workflow roots, run 4h stale-source-bead cleanup, and audit orphaned worktrees | Yes: edits/closes beads |
 
 > [!NOTE]
-> **Event log rotation:** Never truncate `.gc/events.jsonl` in place — resetting sequence numbers to `1` leaves GC's event-triggered orders (`bead.closed`, `session.woke`) stuck behind old `seq:<N>` tracking cursors. Always use `gc events rotate` or `[events.rotation]` in `city.toml` so sequence numbers stay monotonic.
+> **Event log rotation:** Never truncate `.gc/events.jsonl` in place — resetting sequence numbers to `1` leaves GC's event-triggered orders (`bead.closed`) stuck behind old `seq:<N>` tracking cursors. Always use `gc events rotate` or `[events.rotation]` in `city.toml` so sequence numbers stay monotonic.
 
 ### Agents (`agents/`)
 

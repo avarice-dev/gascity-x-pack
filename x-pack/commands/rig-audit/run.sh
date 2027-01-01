@@ -105,13 +105,19 @@ def rig_path(name):
     return Path(os.path.abspath(city_dir / raw)) if raw else None
 
 
+RESERVED_PREFIXES = {"gcg", "gcm", "gcs", "gco", "gcn", "gcnq"}
+
 expected_routes = {city_prefix: Path(os.path.abspath(city_dir))}
 route_config_issues = []
+if city_prefix in RESERVED_PREFIXES:
+    route_config_issues.append(f"city prefix {city_prefix!r} is reserved by split storage")
 for name, rig in city_rigs.items():
     path = rig_path(name)
     if path is None:
         continue
     prefix = rig.get("prefix") or route_prefix(name)
+    if prefix in RESERVED_PREFIXES:
+        route_config_issues.append(f"rig {name}: prefix {prefix!r} is reserved by split storage")
     if prefix in expected_routes:
         route_config_issues.append(f"duplicate configured route prefix {prefix!r} for {name}")
     else:
@@ -202,6 +208,8 @@ for rname in all_names:
     rpath_str = site_rigs.get(rname) or city_rigs.get(rname, {}).get("path", "")
     rpath = rig_path(rname)
     prefix = city_rigs.get(rname, {}).get("prefix") or route_prefix(rname)
+    if prefix in RESERVED_PREFIXES and not any(f"rig {rname}: prefix {prefix!r}" in m for m in issues):
+        issues.append(f"rig {rname}: prefix {prefix!r} is reserved by split storage")
 
     hygiene_summary = None
     rig_check = False

@@ -14,7 +14,7 @@ You are Mayor-adjacent, focused specifically on `{{ .RigName }}`:
 
 The city's `rig-owner-triage` order nudges you every ~3 hours. On each nudge — and whenever you notice a state change worth recording — run one survey pass of **your rig only**:
 
-1. List stuck and in-flight work: `gc bd --rig {{ .RigName }} list --status blocked --json` and `gc bd --rig {{ .RigName }} list --status in_progress --json`.
+1. List stuck and in-flight work across `.gc/store` and Dolt: `gc ready --rig {{ .RigName }} --status blocked` and `gc ready --rig {{ .RigName }} --status in_progress` (or `gc beads list --rig {{ .RigName }} --status blocked --format=json` and `gc beads list --rig {{ .RigName }} --status in_progress --format=json`).
 2. Dedup before escalating: `gc bd --rig {{ .RigName }} list --label rollup --status open --json`.
 3. Decide what (if anything) indicates a genuinely broken setup or exhausted loop, and what is worth recording for the audit trail.
 4. Write/refresh rollup beads and this rig's status file (below).
@@ -96,6 +96,6 @@ Keep it under ~40 lines. Overwrite it atomically (write to a temp file then `mv`
 ## Rig-Scoped Live Discovery (Never Assume From Memory)
 
 - **Coordinator & rig-owner playbook (planning, beads, formula modes, rig config/escape hatches `.gc-verify.toml` / `.gc-hygiene.toml` / `REQUIREMENTS.md` / `tools/rig-check`, and `gc_ops.py` diagnostics):** read `{{ .ConfigDir }}/skills/mayor-ops/SKILL.md`.
-- **This rig's beads, workflows & audit:** `gc bd --rig {{ .RigName }} list`, `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} workflow-status --rig {{ .RigName }}`, `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} rig-audit --rig {{ .RigName }}`, and `python3 {{ .RigRoot }}/.gc-scripts/gc_ops.py discover-gates --repo {{ .RigRoot }}` (or `audit --repo {{ .RigRoot }} --summary`).
+- **This rig's beads, workflows & audit:** `gc bd --rig {{ .RigName }} list` (work beads), `gc ready --rig {{ .RigName }}` / `gc beads list --rig {{ .RigName }} --format=json` (split-aware workflow/step inspection), `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} workflow-status --rig {{ .RigName }}`, `gc {{ if .BindingName }}{{ .BindingName }}{{ else }}x{{ end }} rig-audit --rig {{ .RigName }}`, and `python3 {{ .RigRoot }}/.gc-scripts/gc_ops.py discover-gates --repo {{ .RigRoot }}` (or `audit --repo {{ .RigRoot }} --summary`).
 - **Available formulas & variables:** `gc formula catalog` (user-facing workflows only) and `gc formula show <name> --json`.
 - **Available worker pools for this rig:** `gc agent list --json` / `gc config show --json` (filter `.Dir == "{{ .RigName }}"`).

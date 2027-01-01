@@ -2,7 +2,7 @@
 # Shared POSIX-sh helper for worker wrappers and hooks.
 # Provides:
 #   worker_identities       - print all non-empty session identity values in priority order (deduped)
-#   gc_bd <args...>         - invoke `gc bd` (or `bd` when BEADS_DIR set & gc unavailable),
+#   gc_bd <args...>         - invoke `gc bd` (fails with exit 127 if gc is missing; never falls back to bare bd),
 #                             keeping stdout/stderr separate and stripping `^gc bd: ` banners on --json
 #   find_active_step_bead   - print compact JSON for this session's first in_progress non-container step bead
 #                             (returns 1 = none, 2 = ambiguous, 3 = query failed)
@@ -52,12 +52,8 @@ gc_bd() {
     else
       "${GC_BIN:-gc}" bd "$@"
     fi
-  elif [ -n "${BEADS_DIR:-}" ] && command -v bd >/dev/null 2>&1; then
-    bd "$@"
-  elif command -v bd >/dev/null 2>&1; then
-    bd "$@"
   else
-    echo "ERROR: neither gc nor bd found on PATH" >&2
+    echo "ERROR: ${GC_BIN:-gc} not found on PATH" >&2
     return 127
   fi
 }
@@ -84,14 +80,21 @@ RUNNABLE_STEP_JQ='
 '
 
 find_active_step_bead() {
+  _ensure_valid_cwd || return 3
+  if ! command -v "${GC_BIN:-gc}" >/dev/null 2>&1; then
+    echo "lib-worker-env: ${GC_BIN:-gc} not found on PATH" >&2
+    return 3
+  fi
   _all="[]"
   for _id in $(worker_identities); do
-    if ! _raw=$(gc_bd list --include-ephemeral --status=in_progress --assignee="$_id" --json --limit=0 2>/dev/null) || [ -z "$_raw" ]; then
+    # Use split-aware `gc beads list` with GC_NO_API=1 for fresh cross-store reads
+    # covering city, rig, and relocated .gc/store graph beads (never `gc bd list`).
+    if ! _raw=$(GC_NO_API=1 "${GC_BIN:-gc}" beads list --assignee="$_id" --status=in_progress --format=json 2>/dev/null) || [ -z "$_raw" ]; then
       echo "lib-worker-env: in_progress bead query failed for $_id" >&2
       return 3
     fi
     if ! _chunk=$(printf '%s\n' "$_raw" \
-      | jq -ec 'if type == "array" then [ .[] | '"$RUNNABLE_STEP_JQ"' ] else error("expected array") end' 2>/dev/null); then
+      | jq -ec '(if type == "array" then . elif type == "object" and (.beads | type == "array") then .beads else error("expected array") end) | [ .[] | '"$RUNNABLE_STEP_JQ"' ]' 2>/dev/null); then
       echo "lib-worker-env: unreadable bead query result for $_id" >&2
       return 3
     fi

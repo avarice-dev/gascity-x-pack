@@ -1238,6 +1238,57 @@ class TestSimplifySweep(unittest.TestCase):
             self.assertEqual(nc_rec["verify_status"], "not-applicable")
             self.assertEqual(nc_rec["publish_outcome"], "skipped")
 
+    def test_mint_convoy_metadata_omits_root_bead_id_and_sets_parent_workflow_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            art = Path(tmp) / "artifacts"
+            art.mkdir()
+            plan = art / "plan.md"
+            plan.write_text(
+                "---\nschema: simplify-sweep.plan.v1\nitems:\n"
+                "  - id: SIMP-01\n    title: Clean a\n    files: [src/a.py]\n---\n\n"
+                "### SIMP-01\nSimplify src/a.py.\n",
+                encoding="utf-8",
+            )
+            calls: list[tuple[str, ...]] = []
+            next_id = 0
+
+            def fake_bd(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+                nonlocal next_id
+                calls.append(args)
+                stdout = ""
+                if args and args[0] == "create":
+                    next_id += 1
+                    stdout = json.dumps({"id": f"bd-{next_id}"})
+                return subprocess.CompletedProcess(args=["gc", "bd", *args], returncode=0, stdout=stdout, stderr="")
+
+            root_meta = {
+                "gc.var.mode": "apply",
+                "gc.var.max_items": "5",
+                "gc.context.artifact_root": str(art),
+            }
+            with (
+                mock.patch.object(gc_ops, "_fetch_root_metadata", return_value=root_meta),
+                mock.patch.object(gc_ops, "_gc_bd_run", side_effect=fake_bd),
+            ):
+                rc, out, err = _run_gc_ops(
+                    "mint-convoy", "--root", "r-meta", "--plan", str(plan),
+                    "--mode", "simplify-sweep", "--artifact-root", str(art), "--format", "json",
+                )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out)["convoy_id"], "bd-1")
+
+            convoy_creates = [c for c in calls if c[:1] == ("create",) and "-t" in c and c[c.index("-t") + 1] == "convoy"]
+            self.assertEqual(len(convoy_creates), 1)
+            convoy_meta = json.loads(convoy_creates[0][convoy_creates[0].index("--metadata") + 1])
+            self.assertNotIn("gc.root_bead_id", convoy_meta)
+            self.assertEqual(convoy_meta.get("gc.parent_workflow_id"), "r-meta")
+
+            task_creates = [c for c in calls if c[:1] == ("create",) and "-t" in c and c[c.index("-t") + 1] == "task"]
+            self.assertEqual(len(task_creates), 1)
+            task_meta = json.loads(task_creates[0][task_creates[0].index("--metadata") + 1])
+            self.assertNotIn("gc.root_bead_id", task_meta)
+            self.assertEqual(task_meta.get("gc.parent_workflow_id"), "r-meta")
+
 
 class TestCollectFullRepoFilesAndRepoMap(unittest.TestCase):
     def test_git_repo_respects_gitignore_runtime_skips_and_ignore_paths(self) -> None:
@@ -1771,6 +1822,7 @@ class TestBugfixCanonicalFlow(unittest.TestCase):
                 }
                 with (
                     mock.patch.object(gc_ops, "_list_beads", return_value=[]),
+                    mock.patch.object(gc_ops, "_list_root_beads", return_value=[]),
                     mock.patch.object(gc_ops, "_live_session_dirs", return_value=[]),
                 ):
                     # Unmerged worktree must be preserved.

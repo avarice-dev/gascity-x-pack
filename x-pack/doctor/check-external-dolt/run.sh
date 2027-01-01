@@ -6,6 +6,8 @@ export PACK_DIR="${GC_PACK_DIR:-$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd
 
 rc=0
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PACK_DIR/assets" python3 - "$CITY_DIR" <<'PY' || rc=$?
+import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -22,11 +24,33 @@ except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
     sys.exit(2)
 
 fails = []
+MIN_DOLT_VERSION = (2, 6, 0)
+dolt_password = (
+    os.environ["DOLT_PASSWORD"]
+    if "DOLT_PASSWORD" in os.environ
+    else os.environ.get("BEADS_DOLT_PASSWORD", "")
+)
+
+# 0. Verify Dolt CLI version >= 2.6.0
+try:
+    ver_res = subprocess.run(["dolt", "version"], capture_output=True, text=True, timeout=5)
+    ver_out = (ver_res.stdout or ver_res.stderr or "").strip()
+    m = re.search(r"\bdolt version\s+v?(\d+)\.(\d+)\.(\d+)", ver_out)
+    if ver_res.returncode != 0 or not m:
+        fails.append(f"cannot determine Dolt version (need >=2.6.0): {ver_out or f'exit {ver_res.returncode}'}")
+    else:
+        parsed_ver = tuple(int(g) for g in m.groups())
+        if parsed_ver < MIN_DOLT_VERSION:
+            fails.append(
+                f"Dolt version {parsed_ver[0]}.{parsed_ver[1]}.{parsed_ver[2]} is below required >=2.6.0"
+            )
+except (OSError, subprocess.SubprocessError) as e:
+    fails.append(f"Dolt CLI version check failed (need >=2.6.0): {e}")
 
 def dolt_sql(query: str):
     cmd = [
         "dolt", "--host", host, "--port", port,
-        "--user", "root", "--password", "", "--no-tls",
+        "--user", "root", "--password", dolt_password, "--no-tls",
         "sql", "-r", "csv", "-q", query,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)

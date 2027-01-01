@@ -1,5 +1,5 @@
 [order]
-description = "Clear stale gc.routed_to, run 4h stale-source-bead cleanup, and audit orphaned worktrees"
+description = "Run 4h stale-source-bead cleanup and audit orphaned worktrees"
 scope = "city"
 trigger = "cooldown"
 interval = "15m"

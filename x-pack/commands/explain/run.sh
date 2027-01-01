@@ -47,9 +47,10 @@ import sys
 
 city_dir, gc_bin, bead_id, rig_name, json_mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1"
 
-cmd = [gc_bin, "--city", city_dir, "bd", "show", bead_id, "--json"]
+cmd = [gc_bin, "--city", city_dir, "bd"]
 if rig_name:
     cmd.extend(["--rig", rig_name])
+cmd.extend(["show", bead_id, "--json"])
 
 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
 if proc.returncode != 0:
